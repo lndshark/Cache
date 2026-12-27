@@ -24,6 +24,7 @@ import {
 } from '../types';
 import { CsvImportModal } from './CsvImportModal';
 import { AutoSyncRequest, MetadataSyncPanel } from './MetadataSyncPanel';
+import { ConfirmActionModal } from './ConfirmActionModal';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
 interface SettingsViewProps {
@@ -60,6 +61,7 @@ interface SettingsViewProps {
     onProgress?: (done: number, total: number) => void
   ) => Promise<void>;
   onSaveItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
   databasePanel?: ReactNode;
   storageModeLabel?: string;
   canManageProviderKeys?: boolean;
@@ -89,6 +91,7 @@ export function SettingsView({
   onExportJson,
   onImportItems,
   onSaveItem,
+  onClearCollection,
   databasePanel,
   storageModeLabel,
   canManageProviderKeys = false,
@@ -111,6 +114,7 @@ export function SettingsView({
   // Import modal & post-import sync state
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [autoSyncRequest, setAutoSyncRequest] = useState<AutoSyncRequest | null>(null);
+  const [clearTarget, setClearTarget] = useState<'all' | CollectionType | null>(null);
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
     books: existingItems.filter((i) => i.collectionType === 'books').length,
@@ -548,6 +552,119 @@ export function SettingsView({
         autoSyncRequest={autoSyncRequest}
         onAutoSyncHandled={() => setAutoSyncRequest(null)}
       />
+
+      {/* Collection Management & Reset */}
+      {canEdit && onClearCollection && (
+        <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="inline-flex items-center gap-2 font-display text-base font-semibold text-[#F1F3F5]">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              Collection Management
+            </h2>
+            <p className="text-xs text-[#98A2B3] leading-relaxed">
+              Clear an individual collection or reset your entire vault to start over. All deletions permanently remove items and linked loan records. Export a backup above first if you may want them later.
+            </p>
+          </div>
+
+          <div className="divide-y divide-[#1E232C] border border-[#252B36] rounded-lg bg-[#0D0F12]">
+            {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((col) => {
+              const count = typeCounts[col];
+              return (
+                <div
+                  key={col}
+                  className="px-4 py-3 flex items-center justify-between gap-4"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#F1F3F5]">
+                      {COLLECTION_META[col].label}
+                    </p>
+                    <p className="text-[11px] font-mono tabular-nums text-[#667085]">
+                      {count.toLocaleString()} item{count === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={count === 0}
+                    onClick={() => setClearTarget(col)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#98A2B3] hover:text-rose-400 hover:border-rose-500/40 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Collection
+                  </button>
+                </div>
+              );
+            })}
+
+            <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-4 bg-rose-500/[0.04]">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#F1F3F5]">Reset All Collections</p>
+                <p className="text-xs text-[#98A2B3]">
+                  Delete all {existingItems.length.toLocaleString()} item{existingItems.length === 1 ? '' : 's'} across every collection and start fresh.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={existingItems.length === 0 && customFieldDefs.length === 0}
+                onClick={() => setClearTarget('all')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-500 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete All &amp; Start Over
+              </button>
+            </div>
+          </div>
+
+          <ConfirmActionModal
+            open={clearTarget !== null}
+            title={
+              clearTarget === 'all'
+                ? 'Delete all collections and start over?'
+                : clearTarget
+                  ? `Delete entire ${COLLECTION_META[clearTarget].label} collection?`
+                  : ''
+            }
+            description={
+              clearTarget === 'all'
+                ? `This permanently deletes all ${existingItems.length.toLocaleString()} items and linked loan records across every collection.`
+                : clearTarget
+                  ? `This permanently deletes all ${typeCounts[clearTarget].toLocaleString()} items and linked loan records in ${COLLECTION_META[clearTarget].label}.`
+                  : ''
+            }
+            confirmLabel={
+              clearTarget === 'all'
+                ? 'Delete All & Start Over'
+                : clearTarget
+                  ? `Delete ${COLLECTION_META[clearTarget].label}`
+                  : 'Delete'
+            }
+            requireText={
+              clearTarget === 'all'
+                ? 'DELETE ALL'
+                : clearTarget
+                  ? COLLECTION_META[clearTarget].label.toUpperCase()
+                  : undefined
+            }
+            optionalCheckboxLabel={
+              clearTarget === 'all'
+                ? 'Also remove all custom field definitions'
+                : clearTarget
+                  ? `Also remove custom fields scoped to ${COLLECTION_META[clearTarget].label}`
+                  : undefined
+            }
+            onCancel={() => setClearTarget(null)}
+            onConfirm={async ({ checkboxChecked }) => {
+              if (!clearTarget) return;
+              const scope = clearTarget;
+              await onClearCollection(scope, checkboxChecked);
+              flash(
+                scope === 'all'
+                  ? 'All collections cleared — ready to start over.'
+                  : `${COLLECTION_META[scope].label} collection cleared.`
+              );
+            }}
+          />
+        </section>
+      )}
 
       {/* External Metadata Services & Server-Side Keys */}
       <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">

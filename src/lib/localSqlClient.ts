@@ -234,6 +234,36 @@ export async function deleteLocalSqlItem(id: string): Promise<void> {
   });
 }
 
+export async function bulkDeleteLocalSqlItems(ids: string[]): Promise<{ deletedCount: number }> {
+  let deletedCount = 0;
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    const res = await apiJson<{ ok: boolean; deletedCount?: number }>(
+      '/api/local/items/bulk-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids: chunk }),
+      }
+    );
+    deletedCount += Number(res?.deletedCount ?? chunk.length);
+  }
+  return { deletedCount };
+}
+
+export async function deleteLocalSqlCollection(
+  scope: 'all' | 'books' | 'movies' | 'comics' | 'music' | 'games',
+  includeCustomFields = false
+): Promise<{ deletedCount: number }> {
+  const sp = includeCustomFields ? '?includeCustomFields=true' : '';
+  const res = await apiJson<{ ok: boolean; deletedCount?: number }>(
+    `/api/local/collections/${encodeURIComponent(scope)}${sp}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  return { deletedCount: Number(res?.deletedCount ?? 0) };
+}
+
 export async function bulkImportLocalSqlItems(
   items: CollectionItem[],
   customFieldDefs: CustomFieldDef[] = []

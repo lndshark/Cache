@@ -311,6 +311,58 @@ export async function removeCollectionItem(familyId: string, itemId: string): Pr
   }
 }
 
+export async function bulkRemoveCollectionItems(
+  familyId: string,
+  itemIds: string[],
+  loanIdsToDelete: string[] = []
+): Promise<number> {
+  const refs = [
+    ...itemIds.map((id) => doc(db, 'families', familyId, 'items', id)),
+    ...loanIdsToDelete.map((id) => doc(db, 'families', familyId, 'loans', id)),
+  ];
+  const path = `families/${familyId}/items`;
+  try {
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of refs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+    return itemIds.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return 0;
+  }
+}
+
+export async function clearCollectionInFirestore(
+  familyId: string,
+  itemIds: string[],
+  loanIds: string[],
+  customFieldIds: string[] = []
+): Promise<number> {
+  const refs = [
+    ...itemIds.map((id) => doc(db, 'families', familyId, 'items', id)),
+    ...loanIds.map((id) => doc(db, 'families', familyId, 'loans', id)),
+    ...customFieldIds.map((id) => doc(db, 'families', familyId, 'customFieldDefs', id)),
+  ];
+  const path = `families/${familyId}/items`;
+  try {
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of refs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+    return itemIds.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return 0;
+  }
+}
+
 export async function batchSeedItems(
   familyId: string,
   uid: string,

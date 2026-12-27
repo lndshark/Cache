@@ -50,6 +50,8 @@ import {
   acceptFamilyInviteByCode,
   batchImportItems,
   batchSeedItems,
+  bulkRemoveCollectionItems,
+  clearCollectionInFirestore,
   createFamilyInvite,
   createLoan,
   deleteCustomFieldDef,
@@ -68,10 +70,12 @@ import {
   updateUserPreferences,
 } from './lib/vaultService';
 import {
+  bulkDeleteLocalSqlItems,
   bulkImportLocalSqlItems,
   changeOwnPassword,
   createLocalSqlLoan,
   createLocalUser,
+  deleteLocalSqlCollection,
   deleteLocalSqlCustomField,
   deleteLocalSqlItem,
   deleteLocalUser,
@@ -457,6 +461,88 @@ export default function App() {
       setItems((prev) => prev.filter((x) => x.id !== item.id));
     }
     setSelectedItem(null);
+  };
+
+  const handleBulkDeleteItems = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const linkedLoanIds = loans.filter((l) => idSet.has(l.itemId)).map((l) => l.id);
+
+    if (isCloudMode) {
+      await bulkRemoveCollectionItems(activeFamilyId, ids, linkedLoanIds);
+    } else if (isSqlMode) {
+      await bulkDeleteLocalSqlItems(ids);
+      setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
+      setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
+    } else {
+      setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
+      setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
+    }
+
+    if (selectedItem && idSet.has(selectedItem.id)) setSelectedItem(null);
+    if (editingItem?.id && idSet.has(editingItem.id)) {
+      setFormOpen(false);
+      setEditingItem(null);
+    }
+  };
+
+  const handleClearCollection = async (
+    scope: 'all' | CollectionType,
+    includeCustomFields = false
+  ) => {
+    const targetItems =
+      scope === 'all' ? items : items.filter((i) => i.collectionType === scope);
+    const targetItemIds = targetItems.map((i) => i.id);
+    const targetIdSet = new Set(targetItemIds);
+    const targetLoanIds = loans.filter((l) => targetIdSet.has(l.itemId)).map((l) => l.id);
+    const targetFieldIds = includeCustomFields
+      ? customFieldDefs
+          .filter((f) => scope === 'all' || f.collectionType === scope)
+          .map((f) => f.id)
+      : [];
+    const targetFieldSet = new Set(targetFieldIds);
+
+    if (isCloudMode) {
+      await clearCollectionInFirestore(
+        activeFamilyId,
+        targetItemIds,
+        targetLoanIds,
+        targetFieldIds
+      );
+    } else if (isSqlMode) {
+      await deleteLocalSqlCollection(scope, includeCustomFields);
+      setItems((prev) =>
+        scope === 'all' ? [] : prev.filter((i) => i.collectionType !== scope)
+      );
+      setLoans((prev) =>
+        scope === 'all' ? [] : prev.filter((l) => !targetIdSet.has(l.itemId))
+      );
+      if (includeCustomFields) {
+        setCustomFieldDefs((prev) =>
+          scope === 'all' ? [] : prev.filter((f) => f.collectionType !== scope)
+        );
+      }
+    } else {
+      setItems((prev) =>
+        scope === 'all' ? [] : prev.filter((i) => i.collectionType !== scope)
+      );
+      setLoans((prev) =>
+        scope === 'all' ? [] : prev.filter((l) => !targetIdSet.has(l.itemId))
+      );
+      if (includeCustomFields) {
+        setCustomFieldDefs((prev) =>
+          scope === 'all' ? [] : prev.filter((f) => !targetFieldSet.has(f.id))
+        );
+      }
+    }
+
+    if (selectedItem && (scope === 'all' || targetIdSet.has(selectedItem.id))) {
+      setSelectedItem(null);
+    }
+    if (editingItem && (scope === 'all' || (editingItem.id && targetIdSet.has(editingItem.id)))) {
+      setFormOpen(false);
+      setEditingItem(null);
+    }
   };
 
   const handleLoadSamples = async () => {
@@ -1046,6 +1132,7 @@ export default function App() {
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
               onImportItems={handleImportItems}
               onSaveItem={handleSaveItem}
+              onClearCollection={handleClearCollection}
             />
           ) : (
             <CollectionBrowser
@@ -1070,6 +1157,8 @@ export default function App() {
               }}
               onOpenScanner={() => setScannerOpen(true)}
               onLoadSamples={handleLoadSamples}
+              onBulkDeleteItems={handleBulkDeleteItems}
+              onClearCollection={handleClearCollection}
             />
           )}
         </main>

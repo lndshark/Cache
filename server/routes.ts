@@ -865,6 +865,90 @@ export function createLocalSqlRouter(): Router {
     }
   });
 
+  router.post('/local/items/bulk-delete', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .map((x) => cleanId(x))
+          .filter((id): id is string => Boolean(id))
+      )
+    ).slice(0, 500);
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid item ID.' });
+      return;
+    }
+
+    try {
+      const db = await storageManager.getAdapter();
+      const familyId = req.localUser!.familyId;
+      const placeholders = ids.map(() => '?').join(', ');
+      await db.run(`DELETE FROM loans WHERE family_id = ? AND item_id IN (${placeholders})`, [
+        familyId,
+        ...ids,
+      ]);
+      const result = await db.run(
+        `DELETE FROM items WHERE family_id = ? AND id IN (${placeholders})`,
+        [familyId, ...ids]
+      );
+      res.json({ ok: true, deletedCount: Number((result as any)?.changes ?? ids.length) });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete selected items.' });
+    }
+  });
+
+  router.delete('/local/collections/:scope', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const scope = String(req.params.scope || '').toLowerCase();
+    if (!VALID_FIELD_SCOPES.has(scope)) {
+      res.status(400).json({ error: 'Invalid collection scope.' });
+      return;
+    }
+    const includeCustomFields = String(req.query.includeCustomFields || '').toLowerCase() === 'true';
+
+    try {
+      const db = await storageManager.getAdapter();
+      const familyId = req.localUser!.familyId;
+
+      if (scope === 'all') {
+        await db.run('DELETE FROM loans WHERE family_id = ?', [familyId]);
+        const result = await db.run('DELETE FROM items WHERE family_id = ?', [familyId]);
+        if (includeCustomFields) {
+          await db.run('DELETE FROM custom_field_defs WHERE family_id = ?', [familyId]);
+        }
+        res.json({ ok: true, deletedCount: Number((result as any)?.changes ?? 0) });
+        return;
+      }
+
+      const matchingRows = await db.all<{ id: string }>(
+        'SELECT id FROM items WHERE family_id = ? AND collection_type = ?',
+        [familyId, scope]
+      );
+      const ids = matchingRows.map((r) => String(r.id)).filter(Boolean);
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        const ph = chunk.map(() => '?').join(', ');
+        await db.run(`DELETE FROM loans WHERE family_id = ? AND item_id IN (${ph})`, [
+          familyId,
+          ...chunk,
+        ]);
+      }
+      const result = await db.run(
+        'DELETE FROM items WHERE family_id = ? AND collection_type = ?',
+        [familyId, scope]
+      );
+      if (includeCustomFields) {
+        await db.run(
+          'DELETE FROM custom_field_defs WHERE family_id = ? AND collection_type = ?',
+          [familyId, scope]
+        );
+      }
+      res.json({ ok: true, deletedCount: Number((result as any)?.changes ?? ids.length) });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete collection.' });
+    }
+  });
+
   router.post('/local/items/bulk', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
     const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 500) : [];
     const customFields = Array.isArray(req.body?.customFieldDefs)

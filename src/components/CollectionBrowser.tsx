@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
+  Check,
+  CheckSquare,
   GalleryVerticalEnd,
   Heart,
   LayoutGrid,
@@ -9,6 +11,9 @@ import {
   ScanBarcode,
   Search,
   Sparkles,
+  Square,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
   COLLECTION_META,
@@ -23,6 +28,7 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface CollectionBrowserProps {
   items: CollectionItem[];
@@ -37,6 +43,8 @@ interface CollectionBrowserProps {
   onOpenAdd: () => void;
   onOpenScanner: () => void;
   onLoadSamples: () => void;
+  onBulkDeleteItems?: (ids: string[]) => Promise<void>;
+  onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -54,6 +62,8 @@ export function CollectionBrowser({
   onOpenAdd,
   onOpenScanner,
   onLoadSamples,
+  onBulkDeleteItems,
+  onClearCollection,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
@@ -64,9 +74,36 @@ export function CollectionBrowser({
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
+  // Multi-select & bulk management state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [clearCollectionConfirmOpen, setClearCollectionConfirmOpen] = useState(false);
+
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
   }, [activeCollection, wishlistOnly, search, statusFilter, typeFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
+
+  useEffect(() => {
+    // Exit selection mode and clear picks when switching collection/wishlist tabs
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }, [activeCollection, wishlistOnly]);
+
+  useEffect(() => {
+    // Prune any IDs that no longer exist in the current item list
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(items.map((i) => i.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
 
   const scopedItems = useMemo(() => {
     if (wishlistOnly) {
@@ -206,6 +243,46 @@ export function CollectionBrowser({
     : activeCollection === 'all'
       ? 'All Collections'
       : COLLECTION_META[activeCollection].label;
+
+  const toggleItemSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleCardClick = (item: CollectionItem) => {
+    if (selectMode && canEdit) {
+      toggleItemSelected(item.id);
+    } else {
+      onSelectItem(item);
+    }
+  };
+
+  const allFilteredSelected =
+    filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredItems.map((i) => i.id)));
+    }
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const clearConfirmPhrase =
+    wishlistOnly
+      ? 'WISHLIST'
+      : activeCollection === 'all'
+        ? 'DELETE ALL'
+        : COLLECTION_META[activeCollection].label.toUpperCase();
 
   return (
     <div className="space-y-6">
@@ -477,7 +554,36 @@ export function CollectionBrowser({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canEdit && onBulkDeleteItems && scopedItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectMode
+                  ? 'bg-[#D99B26]/15 border-[#D99B26]/70 text-[#E6AC3C]'
+                  : 'bg-[#151920] border-[#252B36] text-[#F1F3F5] hover:border-[#D99B26]'
+              }`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              {selectMode ? 'Done' : 'Select'}
+            </button>
+          )}
+
+          {canEdit && scopedItems.length > 0 && (onClearCollection || (wishlistOnly && onBulkDeleteItems)) && (
+            <button
+              type="button"
+              onClick={() => setClearCollectionConfirmOpen(true)}
+              title={wishlistOnly ? 'Clear entire wishlist' : `Delete all ${headingLabel.toLowerCase()} and start over`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#98A2B3] hover:text-rose-400 hover:border-rose-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {wishlistOnly ? 'Clear Wishlist' : activeCollection === 'all' ? 'Reset Vault' : `Clear ${COLLECTION_META[activeCollection].label}`}
+              </span>
+            </button>
+          )}
+
           <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
             <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
             <select
@@ -524,6 +630,60 @@ export function CollectionBrowser({
           </div>
         </div>
       </div>
+
+      {/* Multi-Select Bulk Action Bar */}
+      {selectMode && canEdit && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#151920] border border-[#D99B26]/50 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="font-mono tabular-nums font-semibold text-[#E6AC3C]">
+              {selectedIds.size.toLocaleString()} selected
+            </span>
+            <button
+              type="button"
+              onClick={toggleSelectAllFiltered}
+              className="inline-flex items-center gap-1.5 text-[#F1F3F5] hover:text-[#E6AC3C] cursor-pointer"
+            >
+              {allFilteredSelected ? (
+                <CheckSquare className="w-3.5 h-3.5 text-[#D99B26]" />
+              ) : (
+                <Square className="w-3.5 h-3.5 text-[#98A2B3]" />
+              )}
+              {allFilteredSelected
+                ? 'Deselect all'
+                : `Select all matching (${filteredItems.length.toLocaleString()})`}
+            </button>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+              >
+                Clear selection
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBulkDeleteConfirmOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Selected ({selectedIds.size.toLocaleString()})
+            </button>
+            <button
+              type="button"
+              onClick={exitSelectMode}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              Done
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Empty State */}
       {scopedItems.length === 0 ? (
@@ -579,82 +739,120 @@ export function CollectionBrowser({
       ) : viewLayout === 'grid' ? (
         /* Grid View */
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
-          {visibleItems.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => onSelectItem(item)}
-              className="group text-left flex flex-col bg-[#151920] border border-[#252B36] rounded-xl overflow-hidden hover:border-[#D99B26]/70 transition-colors cursor-pointer"
-            >
-              <CoverArtwork
-                title={item.title}
-                creator={item.creator}
-                collectionType={item.collectionType}
-                coverUrl={item.coverUrl}
-                aspect="portrait"
-              />
-              <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
-                <div className="space-y-0.5">
-                  <p className="text-[11px] text-[#98A2B3] truncate">
-                    {COLLECTION_META[item.collectionType].singular}
-                    {item.releaseYear ? ` · ${item.releaseYear}` : ''}
-                    {item.loanedTo ? ' · Loaned' : ''}
-                    {item.status === 'wishlist' ? (
-                      <span className="text-[#E6AC3C]"> · Wishlist</span>
-                    ) : null}
-                  </p>
-                  <h3 className="font-display text-sm font-semibold text-[#F1F3F5] line-clamp-1 group-hover:text-[#E6AC3C] transition-colors">
-                    {item.title}
-                  </h3>
-                  <p className="text-xs text-[#98A2B3] line-clamp-1">
-                    {item.creator || item.publisher || '—'}
-                  </p>
-                </div>
-                <div className="pt-2 flex items-center justify-between text-xs border-t border-[#1E232C] mt-2">
-                  <span className="text-[#667085] truncate">{CONDITION_LABELS[item.condition]}</span>
-                  <span className="font-mono tabular-nums font-medium text-[#F1F3F5] shrink-0">
-                    {formatMoney(item.currentValue, currency)}
+          {visibleItems.map((item) => {
+            const isSelected = selectMode && selectedIds.has(item.id);
+            return (
+              <button
+                key={item.id}
+                onClick={() => handleCardClick(item)}
+                aria-pressed={selectMode ? isSelected : undefined}
+                className={`group relative text-left flex flex-col bg-[#151920] border rounded-xl overflow-hidden transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
+                    : 'border-[#252B36] hover:border-[#D99B26]/70'
+                }`}
+              >
+                {selectMode && canEdit && (
+                  <span
+                    className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center shadow ${
+                      isSelected
+                        ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
+                        : 'bg-[#0D0F12]/85 border-[#667085] text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
                   </span>
+                )}
+                <CoverArtwork
+                  title={item.title}
+                  creator={item.creator}
+                  collectionType={item.collectionType}
+                  coverUrl={item.coverUrl}
+                  aspect="portrait"
+                />
+                <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
+                  <div className="space-y-0.5">
+                    <p className="text-[11px] text-[#98A2B3] truncate">
+                      {COLLECTION_META[item.collectionType].singular}
+                      {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                      {item.loanedTo ? ' · Loaned' : ''}
+                      {item.status === 'wishlist' ? (
+                        <span className="text-[#E6AC3C]"> · Wishlist</span>
+                      ) : null}
+                    </p>
+                    <h3 className="font-display text-sm font-semibold text-[#F1F3F5] line-clamp-1 group-hover:text-[#E6AC3C] transition-colors">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-[#98A2B3] line-clamp-1">
+                      {item.creator || item.publisher || '—'}
+                    </p>
+                  </div>
+                  <div className="pt-2 flex items-center justify-between text-xs border-t border-[#1E232C] mt-2">
+                    <span className="text-[#667085] truncate">{CONDITION_LABELS[item.condition]}</span>
+                    <span className="font-mono tabular-nums font-medium text-[#F1F3F5] shrink-0">
+                      {formatMoney(item.currentValue, currency)}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       ) : viewLayout === 'gallery' ? (
         /* Gallery View — large cover-forward wall */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {visibleItems.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => onSelectItem(item)}
-              className="group text-left flex flex-col rounded-xl overflow-hidden border border-[#252B36] hover:border-[#D99B26]/70 transition-colors cursor-pointer bg-[#151920]"
-            >
-              <CoverArtwork
-                title={item.title}
-                creator={item.creator}
-                collectionType={item.collectionType}
-                coverUrl={item.coverUrl}
-                aspect="portrait"
-              />
-              <div className="p-4 border-t border-[#1E232C] flex-1 flex flex-col justify-between gap-1.5">
-                <div>
-                  <p className="text-xs text-[#D99B26] font-medium">
-                    {COLLECTION_META[item.collectionType].singular}
-                    {item.format ? ` · ${item.format}` : ''}
-                    {item.status === 'wishlist' ? ' · Wishlist' : ''}
-                  </p>
-                  <h3 className="font-display text-lg font-semibold text-[#F1F3F5] mt-0.5 line-clamp-1">
-                    {item.title}
-                  </h3>
-                </div>
-                <div className="flex items-center justify-between text-xs text-[#98A2B3]">
-                  <span className="truncate">{item.creator || '—'}</span>
-                  <span className="font-mono tabular-nums text-[#F1F3F5] shrink-0 ml-3">
-                    {formatMoney(item.currentValue, currency)}
+          {visibleItems.map((item) => {
+            const isSelected = selectMode && selectedIds.has(item.id);
+            return (
+              <button
+                key={item.id}
+                onClick={() => handleCardClick(item)}
+                aria-pressed={selectMode ? isSelected : undefined}
+                className={`group relative text-left flex flex-col rounded-xl overflow-hidden border transition-colors cursor-pointer bg-[#151920] ${
+                  isSelected
+                    ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
+                    : 'border-[#252B36] hover:border-[#D99B26]/70'
+                }`}
+              >
+                {selectMode && canEdit && (
+                  <span
+                    className={`absolute top-3 left-3 z-10 w-6 h-6 rounded-md border flex items-center justify-center shadow ${
+                      isSelected
+                        ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
+                        : 'bg-[#0D0F12]/85 border-[#667085] text-transparent'
+                    }`}
+                  >
+                    <Check className="w-4 h-4" />
                   </span>
+                )}
+                <CoverArtwork
+                  title={item.title}
+                  creator={item.creator}
+                  collectionType={item.collectionType}
+                  coverUrl={item.coverUrl}
+                  aspect="portrait"
+                />
+                <div className="p-4 border-t border-[#1E232C] flex-1 flex flex-col justify-between gap-1.5">
+                  <div>
+                    <p className="text-xs text-[#D99B26] font-medium">
+                      {COLLECTION_META[item.collectionType].singular}
+                      {item.format ? ` · ${item.format}` : ''}
+                      {item.status === 'wishlist' ? ' · Wishlist' : ''}
+                    </p>
+                    <h3 className="font-display text-lg font-semibold text-[#F1F3F5] mt-0.5 line-clamp-1">
+                      {item.title}
+                    </h3>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-[#98A2B3]">
+                    <span className="truncate">{item.creator || '—'}</span>
+                    <span className="font-mono tabular-nums text-[#F1F3F5] shrink-0 ml-3">
+                      {formatMoney(item.currentValue, currency)}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       ) : (
         /* High-Density List View */
@@ -662,6 +860,22 @@ export function CollectionBrowser({
           <table className="w-full text-left border-collapse min-w-[760px]">
             <thead>
               <tr className="border-b border-[#252B36] text-xs font-medium text-[#98A2B3]">
+                {selectMode && canEdit && (
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllFiltered}
+                      aria-label={allFilteredSelected ? 'Deselect all matching items' : 'Select all matching items'}
+                      className={`w-4 h-4 rounded border flex items-center justify-center cursor-pointer ${
+                        allFilteredSelected
+                          ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
+                          : 'border-[#667085] text-transparent hover:border-[#D99B26]'
+                      }`}
+                    >
+                      <Check className="w-3 h-3" />
+                    </button>
+                  </th>
+                )}
                 <th className="py-3 px-4">Title</th>
                 <th className="py-3 px-3">Type</th>
                 <th className="py-3 px-3">Year</th>
@@ -672,22 +886,39 @@ export function CollectionBrowser({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E232C] text-sm">
-              {visibleItems.map((item) => (
-                <tr
-                  key={item.id}
-                  onClick={() => onSelectItem(item)}
-                  className="hover:bg-[#1C212A] transition-colors cursor-pointer"
-                >
-                  <td className="py-2.5 px-4">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 shrink-0 rounded overflow-hidden">
-                        <CoverArtwork
-                          title={item.title}
-                          collectionType={item.collectionType}
-                          coverUrl={item.coverUrl}
-                          aspect="portrait"
-                        />
-                      </div>
+              {visibleItems.map((item) => {
+                const isSelected = selectMode && selectedIds.has(item.id);
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={() => handleCardClick(item)}
+                    className={`transition-colors cursor-pointer ${
+                      isSelected ? 'bg-[#D99B26]/10' : 'hover:bg-[#1C212A]'
+                    }`}
+                  >
+                    {selectMode && canEdit && (
+                      <td className="py-2.5 pl-4 pr-2 w-10">
+                        <span
+                          className={`w-4 h-4 rounded border flex items-center justify-center ${
+                            isSelected
+                              ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
+                              : 'border-[#667085] text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" />
+                        </span>
+                      </td>
+                    )}
+                    <td className="py-2.5 px-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-8 shrink-0 rounded overflow-hidden">
+                          <CoverArtwork
+                            title={item.title}
+                            collectionType={item.collectionType}
+                            coverUrl={item.coverUrl}
+                            aspect="portrait"
+                          />
+                        </div>
                       <div className="min-w-0">
                         <p className="font-medium text-[#F1F3F5] truncate">{item.title}</p>
                         <p className="text-xs text-[#98A2B3] truncate">{item.creator || '—'}</p>
@@ -721,7 +952,8 @@ export function CollectionBrowser({
                     {formatMoney(item.currentValue, currency)}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -750,6 +982,64 @@ export function CollectionBrowser({
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        open={bulkDeleteConfirmOpen}
+        title={`Delete ${selectedIds.size.toLocaleString()} selected item${selectedIds.size === 1 ? '' : 's'}?`}
+        description="This permanently removes the selected items and any associated loan records. This action cannot be undone."
+        confirmLabel={`Delete ${selectedIds.size.toLocaleString()} Item${selectedIds.size === 1 ? '' : 's'}`}
+        onCancel={() => setBulkDeleteConfirmOpen(false)}
+        onConfirm={async () => {
+          if (!onBulkDeleteItems) return;
+          await onBulkDeleteItems(Array.from(selectedIds));
+          exitSelectMode();
+        }}
+      />
+
+      <ConfirmActionModal
+        open={clearCollectionConfirmOpen}
+        title={
+          wishlistOnly
+            ? 'Clear entire wishlist?'
+            : activeCollection === 'all'
+              ? 'Delete all collections and start over?'
+              : `Delete entire ${COLLECTION_META[activeCollection].label} collection?`
+        }
+        description={
+          wishlistOnly
+            ? `This permanently deletes all ${scopedItems.length.toLocaleString()} wishlist items shown here. This cannot be undone.`
+            : `This permanently deletes all ${scopedItems.length.toLocaleString()} item${scopedItems.length === 1 ? '' : 's'} and linked loan records in ${
+                activeCollection === 'all' ? 'every collection' : COLLECTION_META[activeCollection].label
+              }. Export a backup first if you may want them later.`
+        }
+        confirmLabel={
+          wishlistOnly
+            ? 'Clear Wishlist'
+            : activeCollection === 'all'
+              ? 'Delete All & Start Over'
+              : `Delete ${COLLECTION_META[activeCollection].label}`
+        }
+        requireText={clearConfirmPhrase}
+        optionalCheckboxLabel={
+          !wishlistOnly
+            ? activeCollection === 'all'
+              ? 'Also remove all custom field definitions'
+              : `Also remove custom fields scoped to ${COLLECTION_META[activeCollection].label}`
+            : undefined
+        }
+        onCancel={() => setClearCollectionConfirmOpen(false)}
+        onConfirm={async ({ checkboxChecked }) => {
+          if (wishlistOnly && onBulkDeleteItems) {
+            await onBulkDeleteItems(scopedItems.map((i) => i.id));
+            exitSelectMode();
+            return;
+          }
+          if (onClearCollection) {
+            await onClearCollection(activeCollection, checkboxChecked);
+            exitSelectMode();
+          }
+        }}
+      />
     </div>
   );
 }
