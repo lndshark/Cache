@@ -469,7 +469,7 @@ function deduplicateResults(items: MetadataCandidate[]): MetadataCandidate[] {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '1mb' }));
 
   // Minimal security headers compatible with iframe preview
   app.use((_req, res, next) => {

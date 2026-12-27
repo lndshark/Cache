@@ -47,6 +47,7 @@ import {
 } from './lib/firebase';
 import {
   acceptFamilyInviteByCode,
+  batchImportItems,
   batchSeedItems,
   createFamilyInvite,
   createLoan,
@@ -92,7 +93,7 @@ import {
   saveEncryptedSnapshot,
   saveLastBackupTimestamp,
 } from './lib/offlineCache';
-import { exportItemsToCsv, exportVaultToJson } from './lib/exportImport';
+import { exportCollectionClzCsv, exportItemsToCsv, exportVaultToJson } from './lib/exportImport';
 import { buildSampleCustomFields, buildSampleItems } from './lib/seedData';
 import { useOnlineStatus } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
@@ -238,7 +239,7 @@ export default function App() {
     const fid = profile.familyId;
 
     const unsubItems = onSnapshot(
-      query(collection(db, 'families', fid, 'items'), limit(250)),
+      query(collection(db, 'families', fid, 'items'), limit(5000)),
       (snap) => {
         setItems(snap.docs.map((d) => mapItemDoc(d.id, d.data())));
       },
@@ -637,16 +638,40 @@ export default function App() {
     }
   };
 
-  const handleImportItems = async (imported: CollectionItem[]) => {
+  const handleImportItems = async (
+    imported: CollectionItem[],
+    incomingFieldDefs: CustomFieldDef[] = [],
+    onProgress?: (done: number, total: number) => void
+  ) => {
     if (isCloudMode) {
-      for (const item of imported) {
-        await saveCollectionItem(activeFamilyId, activeUid, item, true);
-      }
+      await batchImportItems(
+        activeFamilyId,
+        activeUid,
+        imported,
+        incomingFieldDefs,
+        customFieldDefs,
+        onProgress
+      );
     } else if (isSqlMode) {
-      await bulkImportLocalSqlItems(imported);
+      const chunkSize = 150;
+      for (let i = 0; i < imported.length; i += chunkSize) {
+        const chunk = imported.slice(i, i + chunkSize);
+        await bulkImportLocalSqlItems(chunk, i === 0 ? incomingFieldDefs : []);
+        onProgress?.(Math.min(i + chunk.length, imported.length), imported.length);
+      }
       await loadSqlVault();
     } else {
+      if (incomingFieldDefs.length > 0) {
+        setCustomFieldDefs((prev) => {
+          const existing = new Set(prev.map((d) => `${d.collectionType}|${d.fieldKey.toLowerCase()}`));
+          const additions = incomingFieldDefs.filter(
+            (d) => !existing.has(`${d.collectionType}|${d.fieldKey.toLowerCase()}`)
+          );
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      }
       setItems((prev) => [...imported, ...prev]);
+      onProgress?.(imported.length, imported.length);
     }
   };
 
@@ -891,6 +916,7 @@ export default function App() {
               items={items}
               currency={activeCurrency}
               onExportCsv={() => exportItemsToCsv(items)}
+              onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
             />
           ) : activeSection === 'family' ? (
@@ -992,6 +1018,7 @@ export default function App() {
               encryptionEnabled={profile?.encryptionEnabled ?? true}
               hasCustomPassphrase={Boolean(sessionPassphrase)}
               customFieldDefs={customFieldDefs}
+              existingItems={items}
               canEdit={canEdit}
               familyId={activeFamilyId}
               ownerId={activeUid}
@@ -1001,6 +1028,7 @@ export default function App() {
               onAddCustomField={handleAddCustomField}
               onDeleteCustomField={handleDeleteCustomField}
               onExportCsv={() => exportItemsToCsv(items)}
+              onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
               onImportItems={handleImportItems}
             />

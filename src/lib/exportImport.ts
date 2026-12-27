@@ -8,12 +8,211 @@ import {
   makeSafeId,
 } from '../types';
 
-function neutralizeCsvCell(value: unknown): string {
+export type DetectedImportFormat =
+  | 'clz_comics_csv'
+  | 'clz_music_csv'
+  | 'clz_books_csv'
+  | 'clz_games_csv'
+  | 'clz_movies_csv'
+  | 'cache_csv'
+  | 'generic_csv'
+  | 'cache_json';
+
+export interface ImportParseResult {
+  format: DetectedImportFormat;
+  formatLabel: string;
+  items: CollectionItem[];
+  customFieldDefs: CustomFieldDef[];
+  skippedRows: number;
+  inFileDuplicateCount: number;
+  existingDuplicateCount: number;
+  duplicateIds: Set<string>;
+  totalCoverPrice: number;
+  totalEstimatedValue: number;
+  hasValuationColumnsPopulated: boolean;
+}
+
+const MAX_IMPORT_ROWS = 10000;
+
+const MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+};
+
+const CLZ_COMIC_HEADERS = [
+  'Series',
+  'Issue',
+  'Variant Description',
+  'Publisher',
+  'Release Date',
+  'Format',
+  'Added Date',
+  'Cover Price',
+  'CovrPrice Value',
+  'My Value',
+  'Value',
+] as const;
+
+const CLZ_MUSIC_HEADERS = [
+  'Artist',
+  'Artist Sort',
+  'Title',
+  'Release Date',
+  'Discs',
+  'Tracks',
+  'Length',
+  'Genre',
+  'Label',
+  'Added Date',
+] as const;
+
+const CLZ_BOOKS_HEADERS = [
+  'Author',
+  'Title',
+  'ISBN',
+  'Format',
+  'Pages',
+  'Publisher',
+  'Publication Date',
+  'Genre',
+  'Added Date',
+] as const;
+
+const CLZ_GAMES_HEADERS = [
+  'Platform',
+  'Title',
+  'Release Date',
+  'Publisher',
+  'Developer',
+  'Genre',
+  'Added Date',
+] as const;
+
+const CLZ_MOVIES_HEADERS = [
+  'Title',
+  'Release Date',
+  'Genres',
+  'Runtime',
+  'Director',
+  'Format',
+  'Distributor',
+  'Added Date',
+] as const;
+
+const CLZ_COMIC_FIELD_DEFS: Array<{
+  fieldKey: string;
+  label: string;
+  fieldType: CustomFieldDef['fieldType'];
+}> = [
+  { fieldKey: 'series', label: 'Series', fieldType: 'text' },
+  { fieldKey: 'issue', label: 'Issue', fieldType: 'text' },
+  { fieldKey: 'variantDescription', label: 'Variant Description', fieldType: 'text' },
+  { fieldKey: 'releaseDate', label: 'Release Date', fieldType: 'text' },
+  { fieldKey: 'addedDate', label: 'Added Date', fieldType: 'text' },
+  { fieldKey: 'coverPrice', label: 'Cover Price', fieldType: 'number' },
+  { fieldKey: 'covrPriceValue', label: 'CovrPrice Value', fieldType: 'number' },
+  { fieldKey: 'myValue', label: 'My Value', fieldType: 'number' },
+];
+
+const CLZ_MUSIC_FIELD_DEFS: Array<{
+  fieldKey: string;
+  label: string;
+  fieldType: CustomFieldDef['fieldType'];
+}> = [
+  { fieldKey: 'artistSort', label: 'Artist Sort', fieldType: 'text' },
+  { fieldKey: 'releaseDate', label: 'Release Date', fieldType: 'text' },
+  { fieldKey: 'discs', label: 'Discs', fieldType: 'number' },
+  { fieldKey: 'tracks', label: 'Tracks', fieldType: 'number' },
+  { fieldKey: 'length', label: 'Length', fieldType: 'text' },
+  { fieldKey: 'addedDate', label: 'Added Date', fieldType: 'text' },
+];
+
+const CLZ_BOOKS_FIELD_DEFS: Array<{
+  fieldKey: string;
+  label: string;
+  fieldType: CustomFieldDef['fieldType'];
+}> = [
+  { fieldKey: 'pages', label: 'Pages', fieldType: 'number' },
+  { fieldKey: 'publicationDate', label: 'Publication Date', fieldType: 'text' },
+  { fieldKey: 'addedDate', label: 'Added Date', fieldType: 'text' },
+];
+
+const CLZ_GAMES_FIELD_DEFS: Array<{
+  fieldKey: string;
+  label: string;
+  fieldType: CustomFieldDef['fieldType'];
+}> = [
+  { fieldKey: 'platform', label: 'Platform', fieldType: 'text' },
+  { fieldKey: 'releaseDate', label: 'Release Date', fieldType: 'text' },
+  { fieldKey: 'addedDate', label: 'Added Date', fieldType: 'text' },
+];
+
+const CLZ_MOVIES_FIELD_DEFS: Array<{
+  fieldKey: string;
+  label: string;
+  fieldType: CustomFieldDef['fieldType'];
+}> = [
+  { fieldKey: 'releaseDate', label: 'Release Date', fieldType: 'text' },
+  { fieldKey: 'runtime', label: 'Runtime (min)', fieldType: 'number' },
+  { fieldKey: 'addedDate', label: 'Added Date', fieldType: 'text' },
+];
+
+function stripFormulaGuard(val: string): string {
+  // Reverse spreadsheet formula-injection prefix produced by Cache exports
+  return /^'[=+\-@\t\r]/.test(val) ? val.slice(1) : val;
+}
+
+function neutralizeCsvCell(value: unknown, allowNegativeToken = false): string {
   const str = String(value ?? '');
   const trimmed = str.replace(/\r?\n/g, ' ');
+  const isSafeNegative = allowNegativeToken && /^-\d+(\.\d+)?[A-Za-z0-9\-/]*$/.test(trimmed);
   // Guard against spreadsheet formula injection
-  const safe = /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
+  const safe =
+    !isSafeNegative && /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
   return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function formatClzCsvCell(value: unknown, quoteIfNonEmpty = false, allowNegativeToken = false): string {
+  const str = String(value ?? '');
+  if (str === '') return '';
+  const trimmed = str.replace(/\r?\n/g, ' ');
+  const isSafeNegative = allowNegativeToken && /^-\d+(\.\d+)?[A-Za-z0-9\-/]*$/.test(trimmed);
+  const safe =
+    !isSafeNegative && /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
+  const escaped = safe.replace(/"/g, '""');
+  if (quoteIfNonEmpty || /[",\r\n]/.test(safe)) {
+    return `"${escaped}"`;
+  }
+  return escaped;
+}
+
+function formatClzPrice(value: unknown): string {
+  if (value === undefined || value === null || value === '') return '';
+  const num = typeof value === 'number' ? value : parseCurrency(value);
+  if (num === undefined || !Number.isFinite(num)) return '';
+  return num.toFixed(2);
 }
 
 export function exportItemsToCsv(items: CollectionItem[]): void {
@@ -57,6 +256,310 @@ export function exportItemsToCsv(items: CollectionItem[]): void {
   triggerDownload(csv, `cache-export-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
 }
 
+function deriveComicSeriesAndIssue(item: CollectionItem): { series: string; issue: string } {
+  const cf = item.customFields || {};
+  const hasStoredSeries = typeof cf.series === 'string' && cf.series.trim().length > 0;
+  const hasStoredIssue = cf.issue !== undefined && cf.issue !== null && String(cf.issue).trim() !== '';
+
+  if (hasStoredSeries) {
+    return {
+      series: String(cf.series).trim(),
+      issue: hasStoredIssue ? String(cf.issue).trim() : '',
+    };
+  }
+
+  // Fallback for comics entered manually rather than imported from CLZ CSV
+  const match = item.title.match(/^(.*?)\s+#([A-Za-z0-9\-./()]+)$/);
+  if (match) {
+    return { series: match[1].trim(), issue: match[2].trim() };
+  }
+  return { series: item.title.trim(), issue: '' };
+}
+
+function formatIsoToClzDate(iso: string): string {
+  const m = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso.trim();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const idx = Number(m[2]) - 1;
+  if (idx < 0 || idx > 11) return iso.trim();
+  return `${months[idx]} ${m[3]}, ${m[1]}`;
+}
+
+/**
+ * Generates a CLZ Comics-compatible 11-column CSV matching:
+ * Series,Issue,"Variant Description",Publisher,"Release Date",Format,"Added Date","Cover Price","CovrPrice Value","My Value",Value
+ */
+export function buildComicsClzCsv(items: CollectionItem[]): string {
+  const comics = items.filter((i) => i.collectionType === 'comics');
+  const headerLine = CLZ_COMIC_HEADERS.map((h) => (h.includes(' ') ? `"${h}"` : h)).join(',');
+
+  const rows = comics.map((item) => {
+    const cf = item.customFields || {};
+    const { series, issue } = deriveComicSeriesAndIssue(item);
+    const variant =
+      typeof cf.variantDescription === 'string' && cf.variantDescription !== ''
+        ? cf.variantDescription
+        : item.subtitle || '';
+    const publisher = item.publisher || '';
+    const releaseDate =
+      typeof cf.releaseDate === 'string' && cf.releaseDate !== ''
+        ? cf.releaseDate
+        : item.releaseYear
+          ? String(item.releaseYear)
+          : '';
+    const format = item.format || '';
+    const addedDate =
+      typeof cf.addedDate === 'string' && cf.addedDate !== ''
+        ? cf.addedDate
+        : item.purchaseDate
+          ? formatIsoToClzDate(item.purchaseDate)
+          : '';
+
+    const coverPrice =
+      cf.coverPrice !== undefined && cf.coverPrice !== ''
+        ? formatClzPrice(cf.coverPrice)
+        : item.purchasePrice > 0
+          ? formatClzPrice(item.purchasePrice)
+          : '';
+    const covrPriceValue =
+      cf.covrPriceValue !== undefined && cf.covrPriceValue !== ''
+        ? formatClzPrice(cf.covrPriceValue)
+        : '';
+    const myValue =
+      cf.myValue !== undefined && cf.myValue !== ''
+        ? formatClzPrice(cf.myValue)
+        : '';
+    const explicitValue =
+      cf.clzValue !== undefined && cf.clzValue !== ''
+        ? formatClzPrice(cf.clzValue)
+        : item.metadataSource === 'CLZ Comics CSV'
+          ? ''
+          : item.currentValue > 0
+            ? formatClzPrice(item.currentValue)
+            : '';
+
+    return [
+      formatClzCsvCell(series),
+      formatClzCsvCell(issue, false, true),
+      formatClzCsvCell(variant, variant.length > 0),
+      formatClzCsvCell(publisher, publisher.length > 0),
+      formatClzCsvCell(releaseDate, releaseDate.includes(' ')),
+      formatClzCsvCell(format),
+      formatClzCsvCell(addedDate, addedDate.includes(' ')),
+      formatClzCsvCell(coverPrice, false, true),
+      formatClzCsvCell(covrPriceValue, false, true),
+      formatClzCsvCell(myValue, false, true),
+      formatClzCsvCell(explicitValue, false, true),
+    ].join(',');
+  });
+
+  return [headerLine, ...rows].join('\n');
+}
+
+export function exportComicsClzCsv(items: CollectionItem[]): void {
+  const csv = buildComicsClzCsv(items);
+  triggerDownload(csv, `cache-comics-clz-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+function getFullGenre(item: CollectionItem): string {
+  const cf = item.customFields || {};
+  if (typeof cf.genresFull === 'string' && cf.genresFull.trim() !== '') {
+    return cf.genresFull.trim();
+  }
+  return item.genre || '';
+}
+
+function getClzDateField(item: CollectionItem, key: 'releaseDate' | 'publicationDate'): string {
+  const cf = item.customFields || {};
+  if (typeof cf[key] === 'string' && String(cf[key]).trim() !== '') {
+    return String(cf[key]).trim();
+  }
+  return item.releaseYear ? String(item.releaseYear) : '';
+}
+
+function getClzAddedDate(item: CollectionItem): string {
+  const cf = item.customFields || {};
+  if (typeof cf.addedDate === 'string' && cf.addedDate.trim() !== '') {
+    return cf.addedDate.trim();
+  }
+  return item.purchaseDate ? formatIsoToClzDate(item.purchaseDate) : '';
+}
+
+function formatClzHeaderLine(headers: readonly string[]): string {
+  return headers.map((h) => (h.includes(' ') ? `"${h}"` : h)).join(',');
+}
+
+/**
+ * Generates a CLZ Music-compatible CSV matching:
+ * Artist,"Artist Sort",Title,"Release Date",Discs,Tracks,Length,Genre,Label,"Added Date"
+ */
+export function buildMusicClzCsv(items: CollectionItem[]): string {
+  const albums = items.filter((i) => i.collectionType === 'music');
+  const headerLine = formatClzHeaderLine(CLZ_MUSIC_HEADERS);
+
+  const rows = albums.map((item) => {
+    const cf = item.customFields || {};
+    const artist = item.creator || '';
+    const artistSort =
+      typeof cf.artistSort === 'string' && cf.artistSort.trim() !== ''
+        ? cf.artistSort.trim()
+        : artist;
+    const releaseDate = getClzDateField(item, 'releaseDate');
+    const discs = cf.discs !== undefined && cf.discs !== '' ? String(cf.discs) : '';
+    const tracks = cf.tracks !== undefined && cf.tracks !== '' ? String(cf.tracks) : '';
+    const length = typeof cf.length === 'string' ? cf.length.trim() : '';
+    const genre = getFullGenre(item);
+    const label = item.publisher || '';
+    const addedDate = getClzAddedDate(item);
+
+    return [
+      formatClzCsvCell(artist, artist.length > 0),
+      formatClzCsvCell(artistSort, artistSort.length > 0),
+      formatClzCsvCell(item.title, item.title.length > 0),
+      formatClzCsvCell(releaseDate, releaseDate.includes(' ')),
+      formatClzCsvCell(discs, false, true),
+      formatClzCsvCell(tracks, false, true),
+      formatClzCsvCell(length),
+      formatClzCsvCell(genre, genre.includes(' ') || genre.includes('|')),
+      formatClzCsvCell(label),
+      formatClzCsvCell(addedDate, addedDate.includes(' ')),
+    ].join(',');
+  });
+
+  return [headerLine, ...rows].join('\n');
+}
+
+export function exportMusicClzCsv(items: CollectionItem[]): void {
+  const csv = buildMusicClzCsv(items);
+  triggerDownload(csv, `cache-albums-clz-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+/**
+ * Generates a CLZ Books-compatible CSV matching:
+ * Author,Title,ISBN,Format,Pages,Publisher,"Publication Date",Genre,"Added Date"
+ */
+export function buildBooksClzCsv(items: CollectionItem[]): string {
+  const books = items.filter((i) => i.collectionType === 'books');
+  const headerLine = formatClzHeaderLine(CLZ_BOOKS_HEADERS);
+
+  const rows = books.map((item) => {
+    const cf = item.customFields || {};
+    const author = item.creator || '';
+    const isbn = item.barcode || '';
+    const format = item.format || '';
+    const pages = cf.pages !== undefined && cf.pages !== '' ? String(cf.pages) : '';
+    const publisher = item.publisher || '';
+    const pubDate = getClzDateField(item, 'publicationDate');
+    const genre = getFullGenre(item);
+    const addedDate = getClzAddedDate(item);
+
+    return [
+      formatClzCsvCell(author, author.length > 0),
+      formatClzCsvCell(item.title, item.title.length > 0),
+      formatClzCsvCell(isbn),
+      formatClzCsvCell(format),
+      formatClzCsvCell(pages, false, true),
+      formatClzCsvCell(publisher, publisher.length > 0),
+      formatClzCsvCell(pubDate, pubDate.includes(' ')),
+      formatClzCsvCell(genre, genre.includes(' ') || genre.includes('|')),
+      formatClzCsvCell(addedDate, addedDate.includes(' ')),
+    ].join(',');
+  });
+
+  return [headerLine, ...rows].join('\n');
+}
+
+export function exportBooksClzCsv(items: CollectionItem[]): void {
+  const csv = buildBooksClzCsv(items);
+  triggerDownload(csv, `cache-books-clz-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+/**
+ * Generates a CLZ Games-compatible CSV matching:
+ * Platform,Title,"Release Date",Publisher,Developer,Genre,"Added Date"
+ */
+export function buildGamesClzCsv(items: CollectionItem[]): string {
+  const games = items.filter((i) => i.collectionType === 'games');
+  const headerLine = formatClzHeaderLine(CLZ_GAMES_HEADERS);
+
+  const rows = games.map((item) => {
+    const cf = item.customFields || {};
+    const platform =
+      typeof cf.platform === 'string' && cf.platform.trim() !== ''
+        ? cf.platform.trim()
+        : item.format || '';
+    const releaseDate = getClzDateField(item, 'releaseDate');
+    const publisher = item.publisher || '';
+    const developer = item.creator || '';
+    const genre = getFullGenre(item);
+    const addedDate = getClzAddedDate(item);
+
+    return [
+      formatClzCsvCell(platform, platform.length > 0),
+      formatClzCsvCell(item.title, item.title.includes(' ')),
+      formatClzCsvCell(releaseDate, releaseDate.includes(' ')),
+      formatClzCsvCell(publisher),
+      formatClzCsvCell(developer, developer.length > 0),
+      formatClzCsvCell(genre, genre.includes(' ') || genre.includes('|')),
+      formatClzCsvCell(addedDate, addedDate.includes(' ')),
+    ].join(',');
+  });
+
+  return [headerLine, ...rows].join('\n');
+}
+
+export function exportGamesClzCsv(items: CollectionItem[]): void {
+  const csv = buildGamesClzCsv(items);
+  triggerDownload(csv, `cache-games-clz-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+/**
+ * Generates a CLZ Movies-compatible CSV matching:
+ * Title,"Release Date",Genres,Runtime,Director,Format,Distributor,"Added Date"
+ */
+export function buildMoviesClzCsv(items: CollectionItem[]): string {
+  const movies = items.filter((i) => i.collectionType === 'movies');
+  const headerLine = formatClzHeaderLine(CLZ_MOVIES_HEADERS);
+
+  const rows = movies.map((item) => {
+    const cf = item.customFields || {};
+    const releaseDate = getClzDateField(item, 'releaseDate');
+    const genres = getFullGenre(item);
+    const runtime =
+      cf.runtime !== undefined && cf.runtime !== '' ? String(cf.runtime) : '';
+    const director = item.creator || '';
+    const format = item.format || '';
+    const distributor = item.publisher || '';
+    const addedDate = getClzAddedDate(item);
+
+    return [
+      formatClzCsvCell(item.title, item.title.length > 0),
+      formatClzCsvCell(releaseDate, releaseDate.includes(' ')),
+      formatClzCsvCell(genres, genres.includes(' ') || genres.includes('|')),
+      formatClzCsvCell(runtime, false, true),
+      formatClzCsvCell(director, director.length > 0),
+      formatClzCsvCell(format),
+      formatClzCsvCell(distributor),
+      formatClzCsvCell(addedDate, addedDate.includes(' ')),
+    ].join(',');
+  });
+
+  return [headerLine, ...rows].join('\n');
+}
+
+export function exportMoviesClzCsv(items: CollectionItem[]): void {
+  const csv = buildMoviesClzCsv(items);
+  triggerDownload(csv, `cache-movies-clz-${dateStamp()}.csv`, 'text/csv;charset=utf-8;');
+}
+
+export function exportCollectionClzCsv(type: CollectionType, items: CollectionItem[]): void {
+  if (type === 'comics') exportComicsClzCsv(items);
+  else if (type === 'music') exportMusicClzCsv(items);
+  else if (type === 'books') exportBooksClzCsv(items);
+  else if (type === 'games') exportGamesClzCsv(items);
+  else if (type === 'movies') exportMoviesClzCsv(items);
+}
+
 export function exportVaultToJson(items: CollectionItem[], customFieldDefs: CustomFieldDef[]): void {
   const payload = {
     schemaVersion: 1,
@@ -89,6 +592,14 @@ function dateStamp(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function normalizeHeaderKey(header: string): string {
+  return header
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
 function normalizeCollectionType(raw: unknown): CollectionType {
   const val = String(raw || '').toLowerCase().trim();
   if (val.includes('movie') || val.includes('film') || val.includes('bluray') || val.includes('dvd')) return 'movies';
@@ -112,10 +623,70 @@ function normalizeStatus(raw: unknown): ItemStatus {
   return 'owned';
 }
 
+function parseCurrency(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : undefined;
+  }
+  const cleaned = stripFormulaGuard(String(raw).trim())
+    .replace(/[$€£¥,\s]/g, '')
+    .trim();
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.round(n * 100) / 100;
+}
+
 function clampNumber(raw: unknown, min: number, max: number, fallback: number): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+  const parsed = parseCurrency(raw);
+  if (parsed === undefined) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function extractYearFromDate(raw: string): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  const direct = s.match(/^(\d{4})$/);
+  if (direct) {
+    const y = Number(direct[1]);
+    return y >= 1800 && y <= 2100 ? y : undefined;
+  }
+  const anyYear = s.match(/\b(1[89]\d{2}|20\d{2}|2100)\b/);
+  if (anyYear) return Number(anyYear[1]);
+  return undefined;
+}
+
+function parseDateToIso(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+
+  // "Apr 14, 2024" or "Apr 14 2024"
+  const mdy = s.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (mdy) {
+    const month = MONTH_MAP[mdy[1].toLowerCase()];
+    if (month) {
+      const day = mdy[2].padStart(2, '0');
+      return `${mdy[3]}-${month}-${day}`;
+    }
+  }
+
+  // "MM/DD/YYYY"
+  const slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slash) {
+    return `${slash[3]}-${slash[1].padStart(2, '0')}-${slash[2].padStart(2, '0')}`;
+  }
+
+  // "Apr 1993" -> "1993-04-01"
+  const my = s.match(/^([A-Za-z]+)\s+(\d{4})$/);
+  if (my) {
+    const month = MONTH_MAP[my[1].toLowerCase()];
+    if (month) {
+      return `${my[2]}-${month}-01`;
+    }
+  }
+
+  return '';
 }
 
 function sanitizeIncomingCover(raw: unknown): string {
@@ -131,68 +702,441 @@ function sanitizeIncomingCover(raw: unknown): string {
   return '';
 }
 
-function parseCsvLine(line: string): string[] {
-  const cells: string[] = [];
-  let cur = '';
+/**
+ * Full RFC 4180 CSV parser supporting quoted commas, escaped quotes (""),
+ * CRLF/LF newlines, multi-line quoted cells, and UTF-8 BOM.
+ */
+export function parseCsvRecords(rawText: string): string[][] {
+  const text = rawText.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
     if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = false;
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
       } else {
-        cur += ch;
+        cell += ch;
       }
-    } else if (ch === '"') {
+      continue;
+    }
+
+    if (ch === '"') {
       inQuotes = true;
     } else if (ch === ',') {
-      cells.push(cur);
-      cur = '';
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(cell);
+      cell = '';
+      if (row.some((c) => c.trim().length > 0)) rows.push(row);
+      row = [];
+    } else if (ch === '\n') {
+      row.push(cell);
+      cell = '';
+      if (row.some((c) => c.trim().length > 0)) rows.push(row);
+      row = [];
     } else {
-      cur += ch;
+      cell += ch;
     }
   }
-  cells.push(cur);
-  return cells;
+
+  row.push(cell);
+  if (row.some((c) => c.trim().length > 0)) rows.push(row);
+  return rows;
 }
 
-export function parseImportFile(
-  rawText: string,
-  filename: string,
+export function buildDuplicateKey(item: CollectionItem): string {
+  const cf = item.customFields || {};
+  if (item.collectionType === 'comics') {
+    const { series, issue } = deriveComicSeriesAndIssue(item);
+    const variant =
+      typeof cf.variantDescription === 'string' && cf.variantDescription !== ''
+        ? cf.variantDescription
+        : item.subtitle || '';
+    return `comics|${series.toLowerCase().trim()}|${issue.toLowerCase().trim()}|${variant.toLowerCase().trim()}`;
+  }
+  if (item.collectionType === 'books') {
+    const isbn = (item.barcode || '').toLowerCase().trim();
+    if (isbn) return `books|isbn|${isbn}`;
+    return `books|${(item.creator || '').toLowerCase().trim()}|${item.title.toLowerCase().trim()}|${(item.format || '').toLowerCase().trim()}`;
+  }
+  if (item.collectionType === 'games') {
+    const platform =
+      typeof cf.platform === 'string' && cf.platform.trim() !== ''
+        ? cf.platform.trim()
+        : item.format || '';
+    return `games|${platform.toLowerCase()}|${item.title.toLowerCase().trim()}|${item.releaseYear || ''}`;
+  }
+  if (item.collectionType === 'movies') {
+    return `movies|${item.title.toLowerCase().trim()}|${item.releaseYear || ''}|${(item.format || '').toLowerCase().trim()}`;
+  }
+  return `${item.collectionType}|${item.title.toLowerCase().trim()}|${(item.creator || '').toLowerCase().trim()}|${item.releaseYear || ''}`;
+}
+
+function getValueByAliases(row: Record<string, string>, aliases: string[]): string {
+  for (const alias of aliases) {
+    if (alias in row && row[alias] !== undefined) return stripFormulaGuard(row[alias]).trim();
+  }
+  return '';
+}
+
+function buildScopedFieldDefs(
+  collectionType: CollectionType,
+  prefix: string,
+  defs: Array<{ fieldKey: string; label: string; fieldType: CustomFieldDef['fieldType'] }>,
   familyId: string,
   ownerId: string
-): CollectionItem[] {
-  const trimmed = rawText.trim();
-  if (!trimmed) return [];
+): CustomFieldDef[] {
+  return defs.map((d) => ({
+    id: `cf_${prefix}_${d.fieldKey.toLowerCase()}`,
+    familyId,
+    ownerId,
+    collectionType,
+    label: d.label,
+    fieldKey: d.fieldKey,
+    fieldType: d.fieldType,
+    options: [],
+  }));
+}
 
-  if (filename.toLowerCase().endsWith('.json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    const parsed = JSON.parse(trimmed);
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
-    return list
-      .filter((row: unknown): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && (row as Record<string, unknown>).title))
-      .slice(0, 500)
-      .map((row: Record<string, unknown>) => normalizeImportedRow(row, familyId, ownerId));
+function buildClzCustomFieldDefs(familyId: string, ownerId: string): CustomFieldDef[] {
+  return buildScopedFieldDefs('comics', 'clz', CLZ_COMIC_FIELD_DEFS, familyId, ownerId);
+}
+
+function assignGenreFields(
+  genreRaw: string,
+  customFields: Record<string, string | number | boolean>
+): string {
+  const clean = genreRaw.trim();
+  if (clean.length > FIELD_LIMITS.genre) {
+    // Preserve full pipe-delimited genre list without violating Firestore's 100-char genre rule
+    customFields.genresFull = clean.slice(0, 240);
+  }
+  return clean.slice(0, FIELD_LIMITS.genre);
+}
+
+function parseOptionalInt(raw: string): number | undefined {
+  const cleaned = raw.replace(/[,\s]/g, '').trim();
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return Math.round(n);
+}
+
+function normalizeClzMusicRow(
+  row: Record<string, string>,
+  familyId: string,
+  ownerId: string
+): CollectionItem | null {
+  const title = getValueByAliases(row, ['title', 'album', 'albumtitle']);
+  if (!title) return null;
+
+  const artist = getValueByAliases(row, ['artist', 'creator']);
+  const artistSort = getValueByAliases(row, ['artistsort', 'sortartist']);
+  const releaseDateRaw = getValueByAliases(row, ['releasedate', 'year']);
+  const discsNum = parseOptionalInt(getValueByAliases(row, ['discs', 'disc']));
+  const tracksNum = parseOptionalInt(getValueByAliases(row, ['tracks', 'trackcount']));
+  const lengthRaw = getValueByAliases(row, ['length', 'duration', 'runtime']);
+  const genreRaw = getValueByAliases(row, ['genre', 'genres']);
+  const label = getValueByAliases(row, ['label', 'publisher']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+
+  const customFields: Record<string, string | number | boolean> = {};
+  if (artistSort) customFields.artistSort = artistSort.slice(0, 240);
+  if (releaseDateRaw) customFields.releaseDate = releaseDateRaw.slice(0, 64);
+  if (discsNum !== undefined) customFields.discs = discsNum;
+  if (tracksNum !== undefined) customFields.tracks = tracksNum;
+  if (lengthRaw) customFields.length = lengthRaw.slice(0, 40);
+  if (addedDateRaw) customFields.addedDate = addedDateRaw.slice(0, 64);
+
+  const genre = assignGenreFields(genreRaw, customFields);
+
+  return {
+    id: makeSafeId('imp'),
+    familyId,
+    ownerId,
+    collectionType: 'music',
+    title: title.slice(0, FIELD_LIMITS.title),
+    subtitle: '',
+    creator: artist.slice(0, FIELD_LIMITS.creator),
+    publisher: label.slice(0, FIELD_LIMITS.publisher),
+    releaseYear: extractYearFromDate(releaseDateRaw),
+    barcode: getValueByAliases(row, ['barcode', 'upc', 'catalog']).slice(0, FIELD_LIMITS.barcode),
+    format: getValueByAliases(row, ['format']).slice(0, FIELD_LIMITS.format),
+    genre,
+    condition: normalizeCondition(getValueByAliases(row, ['condition', 'grade'])),
+    status: normalizeStatus(getValueByAliases(row, ['status'])),
+    location: getValueByAliases(row, ['location', 'shelf']).slice(0, FIELD_LIMITS.location),
+    purchasePrice: clampNumber(getValueByAliases(row, ['purchaseprice', 'price', 'cost']), 0, 10000000, 0),
+    currentValue: clampNumber(getValueByAliases(row, ['currentvalue', 'value', 'myvalue']), 0, 10000000, 0),
+    purchaseDate: parseDateToIso(addedDateRaw).slice(0, 32),
+    rating: clampNumber(getValueByAliases(row, ['rating']), 0, 5, 0),
+    coverUrl: sanitizeIncomingCover(getValueByAliases(row, ['coverurl', 'cover'])),
+    notes: getValueByAliases(row, ['notes']).slice(0, FIELD_LIMITS.notes),
+    quantity: Math.round(clampNumber(getValueByAliases(row, ['quantity', 'qty']), 1, 9999, 1)),
+    tags: [],
+    customFields,
+    loanedTo: '',
+    loanDate: '',
+    loanDueDate: '',
+    metadataSource: 'CLZ Music CSV',
+  };
+}
+
+function normalizeClzBookRow(
+  row: Record<string, string>,
+  familyId: string,
+  ownerId: string
+): CollectionItem | null {
+  const title = getValueByAliases(row, ['title', 'booktitle']);
+  if (!title) return null;
+
+  const author = getValueByAliases(row, ['author', 'authors', 'creator']);
+  const isbn = getValueByAliases(row, ['isbn', 'isbn13', 'isbn10', 'barcode']);
+  const format = getValueByAliases(row, ['format', 'binding']);
+  const pagesNum = parseOptionalInt(getValueByAliases(row, ['pages', 'pagecount']));
+  const publisher = getValueByAliases(row, ['publisher']);
+  const pubDateRaw = getValueByAliases(row, ['publicationdate', 'pubdate', 'releasedate', 'year']);
+  const genreRaw = getValueByAliases(row, ['genre', 'genres']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+
+  const customFields: Record<string, string | number | boolean> = {};
+  if (pagesNum !== undefined) customFields.pages = pagesNum;
+  if (pubDateRaw) customFields.publicationDate = pubDateRaw.slice(0, 64);
+  if (addedDateRaw) customFields.addedDate = addedDateRaw.slice(0, 64);
+
+  const genre = assignGenreFields(genreRaw, customFields);
+
+  return {
+    id: makeSafeId('imp'),
+    familyId,
+    ownerId,
+    collectionType: 'books',
+    title: title.slice(0, FIELD_LIMITS.title),
+    subtitle: '',
+    creator: author.slice(0, FIELD_LIMITS.creator),
+    publisher: publisher.slice(0, FIELD_LIMITS.publisher),
+    releaseYear: extractYearFromDate(pubDateRaw),
+    barcode: isbn.slice(0, FIELD_LIMITS.barcode),
+    format: format.slice(0, FIELD_LIMITS.format),
+    genre,
+    condition: normalizeCondition(getValueByAliases(row, ['condition', 'grade'])),
+    status: normalizeStatus(getValueByAliases(row, ['status'])),
+    location: getValueByAliases(row, ['location', 'shelf']).slice(0, FIELD_LIMITS.location),
+    purchasePrice: clampNumber(getValueByAliases(row, ['purchaseprice', 'price', 'cost']), 0, 10000000, 0),
+    currentValue: clampNumber(getValueByAliases(row, ['currentvalue', 'value', 'myvalue']), 0, 10000000, 0),
+    purchaseDate: parseDateToIso(addedDateRaw).slice(0, 32),
+    rating: clampNumber(getValueByAliases(row, ['rating']), 0, 5, 0),
+    coverUrl: sanitizeIncomingCover(getValueByAliases(row, ['coverurl', 'cover'])),
+    notes: getValueByAliases(row, ['notes']).slice(0, FIELD_LIMITS.notes),
+    quantity: Math.round(clampNumber(getValueByAliases(row, ['quantity', 'qty']), 1, 9999, 1)),
+    tags: [],
+    customFields,
+    loanedTo: '',
+    loanDate: '',
+    loanDueDate: '',
+    metadataSource: 'CLZ Books CSV',
+  };
+}
+
+function normalizeClzGameRow(
+  row: Record<string, string>,
+  familyId: string,
+  ownerId: string
+): CollectionItem | null {
+  const title = getValueByAliases(row, ['title', 'game']);
+  if (!title) return null;
+
+  const platform = getValueByAliases(row, ['platform', 'console', 'system']);
+  const releaseDateRaw = getValueByAliases(row, ['releasedate', 'year']);
+  const publisher = getValueByAliases(row, ['publisher']);
+  const developer = getValueByAliases(row, ['developer', 'studio', 'creator']);
+  const genreRaw = getValueByAliases(row, ['genre', 'genres']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+
+  const customFields: Record<string, string | number | boolean> = {};
+  if (platform) customFields.platform = platform.slice(0, 80);
+  if (releaseDateRaw) customFields.releaseDate = releaseDateRaw.slice(0, 64);
+  if (addedDateRaw) customFields.addedDate = addedDateRaw.slice(0, 64);
+
+  const genre = assignGenreFields(genreRaw, customFields);
+
+  return {
+    id: makeSafeId('imp'),
+    familyId,
+    ownerId,
+    collectionType: 'games',
+    title: title.slice(0, FIELD_LIMITS.title),
+    subtitle: '',
+    creator: developer.slice(0, FIELD_LIMITS.creator),
+    publisher: publisher.slice(0, FIELD_LIMITS.publisher),
+    releaseYear: extractYearFromDate(releaseDateRaw),
+    barcode: getValueByAliases(row, ['barcode', 'upc']).slice(0, FIELD_LIMITS.barcode),
+    format: platform.slice(0, FIELD_LIMITS.format),
+    genre,
+    condition: normalizeCondition(getValueByAliases(row, ['condition', 'grade'])),
+    status: normalizeStatus(getValueByAliases(row, ['status'])),
+    location: getValueByAliases(row, ['location', 'shelf']).slice(0, FIELD_LIMITS.location),
+    purchasePrice: clampNumber(getValueByAliases(row, ['purchaseprice', 'price', 'cost']), 0, 10000000, 0),
+    currentValue: clampNumber(getValueByAliases(row, ['currentvalue', 'value', 'myvalue']), 0, 10000000, 0),
+    purchaseDate: parseDateToIso(addedDateRaw).slice(0, 32),
+    rating: clampNumber(getValueByAliases(row, ['rating']), 0, 5, 0),
+    coverUrl: sanitizeIncomingCover(getValueByAliases(row, ['coverurl', 'cover'])),
+    notes: getValueByAliases(row, ['notes']).slice(0, FIELD_LIMITS.notes),
+    quantity: Math.round(clampNumber(getValueByAliases(row, ['quantity', 'qty']), 1, 9999, 1)),
+    tags: [],
+    customFields,
+    loanedTo: '',
+    loanDate: '',
+    loanDueDate: '',
+    metadataSource: 'CLZ Games CSV',
+  };
+}
+
+function normalizeClzMovieRow(
+  row: Record<string, string>,
+  familyId: string,
+  ownerId: string
+): CollectionItem | null {
+  const title = getValueByAliases(row, ['title', 'movie']);
+  if (!title) return null;
+
+  const releaseDateRaw = getValueByAliases(row, ['releasedate', 'year']);
+  const genresRaw = getValueByAliases(row, ['genres', 'genre']);
+  const runtimeRaw = getValueByAliases(row, ['runtime', 'length', 'duration']);
+  const runtimeNum = parseOptionalInt(runtimeRaw);
+  const director = getValueByAliases(row, ['director', 'directors', 'creator']);
+  const format = getValueByAliases(row, ['format', 'edition']);
+  const distributor = getValueByAliases(row, ['distributor', 'studio', 'publisher']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+
+  const customFields: Record<string, string | number | boolean> = {};
+  if (releaseDateRaw) customFields.releaseDate = releaseDateRaw.slice(0, 64);
+  if (runtimeNum !== undefined) customFields.runtime = runtimeNum;
+  if (addedDateRaw) customFields.addedDate = addedDateRaw.slice(0, 64);
+
+  const genre = assignGenreFields(genresRaw, customFields);
+
+  return {
+    id: makeSafeId('imp'),
+    familyId,
+    ownerId,
+    collectionType: 'movies',
+    title: title.slice(0, FIELD_LIMITS.title),
+    subtitle: '',
+    creator: director.slice(0, FIELD_LIMITS.creator),
+    publisher: distributor.slice(0, FIELD_LIMITS.publisher),
+    releaseYear: extractYearFromDate(releaseDateRaw),
+    barcode: getValueByAliases(row, ['barcode', 'upc']).slice(0, FIELD_LIMITS.barcode),
+    format: format.slice(0, FIELD_LIMITS.format),
+    genre,
+    condition: normalizeCondition(getValueByAliases(row, ['condition', 'grade'])),
+    status: normalizeStatus(getValueByAliases(row, ['status'])),
+    location: getValueByAliases(row, ['location', 'shelf']).slice(0, FIELD_LIMITS.location),
+    purchasePrice: clampNumber(getValueByAliases(row, ['purchaseprice', 'price', 'cost']), 0, 10000000, 0),
+    currentValue: clampNumber(getValueByAliases(row, ['currentvalue', 'value', 'myvalue']), 0, 10000000, 0),
+    purchaseDate: parseDateToIso(addedDateRaw).slice(0, 32),
+    rating: clampNumber(getValueByAliases(row, ['rating']), 0, 5, 0),
+    coverUrl: sanitizeIncomingCover(getValueByAliases(row, ['coverurl', 'cover'])),
+    notes: getValueByAliases(row, ['notes']).slice(0, FIELD_LIMITS.notes),
+    quantity: Math.round(clampNumber(getValueByAliases(row, ['quantity', 'qty']), 1, 9999, 1)),
+    tags: [],
+    customFields,
+    loanedTo: '',
+    loanDate: '',
+    loanDueDate: '',
+    metadataSource: 'CLZ Movies CSV',
+  };
+}
+
+function normalizeClzComicRow(
+  row: Record<string, string>,
+  familyId: string,
+  ownerId: string
+): { item: CollectionItem | null; hasExplicitValuation: boolean } {
+  const series = getValueByAliases(row, ['series', 'seriestitle', 'title']);
+  if (!series) return { item: null, hasExplicitValuation: false };
+
+  const issue = getValueByAliases(row, ['issue', 'issuenumber', 'no', 'num']);
+  const variantDescription = getValueByAliases(row, ['variantdescription', 'variant', 'edition']);
+  const publisher = getValueByAliases(row, ['publisher', 'imprint']);
+  const releaseDateRaw = getValueByAliases(row, ['releasedate', 'coverdate', 'pubdate', 'year']);
+  const format = getValueByAliases(row, ['format', 'binding', 'type']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+  const coverPriceNum = parseCurrency(getValueByAliases(row, ['coverprice', 'purchaseprice', 'price']));
+  const covrPriceNum = parseCurrency(getValueByAliases(row, ['covrpricevalue', 'covrprice', 'guidevalue']));
+  const myValueNum = parseCurrency(getValueByAliases(row, ['myvalue', 'personalvalue']));
+  const valueNum = parseCurrency(getValueByAliases(row, ['value', 'currentvalue', 'marketvalue', 'estimatedvalue']));
+
+  const title = (issue ? `${series} #${issue}` : series).slice(0, FIELD_LIMITS.title);
+  const releaseYear = extractYearFromDate(releaseDateRaw);
+  const purchaseDate = parseDateToIso(addedDateRaw);
+
+  const explicitValuation = valueNum ?? myValueNum ?? covrPriceNum;
+  const currentValue = Math.min(10000000, Math.max(0, explicitValuation ?? coverPriceNum ?? 0));
+  const purchasePrice = Math.min(10000000, Math.max(0, coverPriceNum ?? 0));
+
+  const customFields: Record<string, string | number | boolean> = {
+    series: series.slice(0, 240),
+  };
+  if (issue) customFields.issue = issue.slice(0, 80);
+  if (variantDescription) customFields.variantDescription = variantDescription.slice(0, 240);
+  if (releaseDateRaw) customFields.releaseDate = releaseDateRaw.slice(0, 64);
+  if (addedDateRaw) customFields.addedDate = addedDateRaw.slice(0, 64);
+  if (coverPriceNum !== undefined) customFields.coverPrice = Math.min(10000000, Math.max(0, coverPriceNum));
+  if (covrPriceNum !== undefined) customFields.covrPriceValue = Math.min(10000000, Math.max(0, covrPriceNum));
+  if (myValueNum !== undefined) customFields.myValue = Math.min(10000000, Math.max(0, myValueNum));
+  if (valueNum !== undefined) customFields.clzValue = Math.min(10000000, Math.max(0, valueNum));
+
+  const notesParts: string[] = [];
+  if (releaseDateRaw && !purchaseDate && releaseDateRaw.length > 4) {
+    notesParts.push(`Release Date: ${releaseDateRaw}`);
   }
 
-  // CSV parsing
-  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return [];
-  const headers = parseCsvLine(lines[0]).map((h) => h.trim());
-  const out: CollectionItem[] = [];
-  for (let i = 1; i < Math.min(lines.length, 501); i++) {
-    const vals = parseCsvLine(lines[i]);
-    const row: Record<string, unknown> = {};
-    headers.forEach((h, idx) => {
-      row[h] = vals[idx] ?? '';
-    });
-    if (String(row.title || '').trim()) {
-      out.push(normalizeImportedRow(row, familyId, ownerId));
-    }
-  }
-  return out;
+  return {
+    hasExplicitValuation: explicitValuation !== undefined,
+    item: {
+      id: makeSafeId('imp'),
+      familyId,
+      ownerId,
+      collectionType: 'comics',
+      title,
+      subtitle: variantDescription.slice(0, FIELD_LIMITS.subtitle),
+      creator: '',
+      publisher: publisher.slice(0, FIELD_LIMITS.publisher),
+      releaseYear,
+      barcode: getValueByAliases(row, ['barcode', 'upc', 'isbn']).slice(0, FIELD_LIMITS.barcode),
+      format: format.slice(0, FIELD_LIMITS.format),
+      genre: getValueByAliases(row, ['genre']).slice(0, FIELD_LIMITS.genre),
+      condition: normalizeCondition(getValueByAliases(row, ['condition', 'grade'])),
+      status: normalizeStatus(getValueByAliases(row, ['status'])),
+      location: getValueByAliases(row, ['location', 'box', 'storage']).slice(0, FIELD_LIMITS.location),
+      purchasePrice,
+      currentValue,
+      purchaseDate: purchaseDate.slice(0, 32),
+      rating: clampNumber(getValueByAliases(row, ['rating']), 0, 5, 0),
+      coverUrl: sanitizeIncomingCover(getValueByAliases(row, ['coverurl', 'cover'])),
+      notes: getValueByAliases(row, ['notes']).slice(0, FIELD_LIMITS.notes) || notesParts.join(' · '),
+      quantity: Math.round(clampNumber(getValueByAliases(row, ['quantity', 'qty']), 1, 9999, 1)),
+      tags: [],
+      customFields,
+      loanedTo: '',
+      loanDate: '',
+      loanDueDate: '',
+      metadataSource: 'CLZ Comics CSV',
+    },
+  };
 }
 
 function normalizeImportedRow(
@@ -212,34 +1156,376 @@ function normalizeImportedRow(
   const year = Number(row.releaseYear);
   const validYear = Number.isFinite(year) && year >= 0 && year <= 2100 ? Math.round(year) : undefined;
 
+  const customFields: Record<string, string | number | boolean> = {};
+  if (row.customFields && typeof row.customFields === 'object' && !Array.isArray(row.customFields)) {
+    for (const [k, v] of Object.entries(row.customFields as Record<string, unknown>).slice(0, 20)) {
+      const safeKey = k.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 64);
+      if (!safeKey) continue;
+      if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+        customFields[safeKey] = v;
+      } else {
+        customFields[safeKey] = String(v ?? '').trim().slice(0, 240);
+      }
+    }
+  }
+
   return {
     id: makeSafeId('imp'),
     familyId,
     ownerId,
     collectionType: normalizeCollectionType(row.collectionType),
-    title: String(row.title || 'Untitled').trim().slice(0, FIELD_LIMITS.title),
-    subtitle: String(row.subtitle || '').trim().slice(0, FIELD_LIMITS.subtitle),
-    creator: String(row.creator || '').trim().slice(0, FIELD_LIMITS.creator),
-    publisher: String(row.publisher || '').trim().slice(0, FIELD_LIMITS.publisher),
+    title: stripFormulaGuard(String(row.title || 'Untitled').trim()).slice(0, FIELD_LIMITS.title),
+    subtitle: stripFormulaGuard(String(row.subtitle || '').trim()).slice(0, FIELD_LIMITS.subtitle),
+    creator: stripFormulaGuard(String(row.creator || '').trim()).slice(0, FIELD_LIMITS.creator),
+    publisher: stripFormulaGuard(String(row.publisher || '').trim()).slice(0, FIELD_LIMITS.publisher),
     releaseYear: validYear,
-    barcode: String(row.barcode || '').trim().slice(0, FIELD_LIMITS.barcode),
-    format: String(row.format || '').trim().slice(0, FIELD_LIMITS.format),
-    genre: String(row.genre || '').trim().slice(0, FIELD_LIMITS.genre),
+    barcode: stripFormulaGuard(String(row.barcode || '').trim()).slice(0, FIELD_LIMITS.barcode),
+    format: stripFormulaGuard(String(row.format || '').trim()).slice(0, FIELD_LIMITS.format),
+    genre: stripFormulaGuard(String(row.genre || '').trim()).slice(0, FIELD_LIMITS.genre),
     condition: normalizeCondition(row.condition),
     status: normalizeStatus(row.status),
-    location: String(row.location || '').trim().slice(0, FIELD_LIMITS.location),
+    location: stripFormulaGuard(String(row.location || '').trim()).slice(0, FIELD_LIMITS.location),
     purchasePrice: clampNumber(row.purchasePrice, 0, 10000000, 0),
     currentValue: clampNumber(row.currentValue, 0, 10000000, 0),
-    purchaseDate: String(row.purchaseDate || '').trim().slice(0, 32),
+    purchaseDate: stripFormulaGuard(String(row.purchaseDate || '').trim()).slice(0, 32),
     rating: clampNumber(row.rating, 0, 5, 0),
     coverUrl: sanitizeIncomingCover(row.coverUrl),
-    notes: String(row.notes || '').trim().slice(0, FIELD_LIMITS.notes),
+    notes: stripFormulaGuard(String(row.notes || '').trim()).slice(0, FIELD_LIMITS.notes),
     quantity: Math.round(clampNumber(row.quantity, 1, 9999, 1)),
     tags,
-    customFields: {},
-    loanedTo: String(row.loanedTo || '').trim().slice(0, FIELD_LIMITS.loanedTo),
-    loanDate: String(row.loanDate || '').trim().slice(0, 32),
-    loanDueDate: String(row.loanDueDate || '').trim().slice(0, 32),
-    metadataSource: String(row.metadataSource || 'Import').trim().slice(0, FIELD_LIMITS.metadataSource),
+    customFields,
+    loanedTo: stripFormulaGuard(String(row.loanedTo || '').trim()).slice(0, FIELD_LIMITS.loanedTo),
+    loanDate: stripFormulaGuard(String(row.loanDate || '').trim()).slice(0, 32),
+    loanDueDate: stripFormulaGuard(String(row.loanDueDate || '').trim()).slice(0, 32),
+    metadataSource: stripFormulaGuard(String(row.metadataSource || 'Import').trim()).slice(0, FIELD_LIMITS.metadataSource),
   };
+}
+
+function finalizeResult(
+  format: DetectedImportFormat,
+  formatLabel: string,
+  items: CollectionItem[],
+  customFieldDefs: CustomFieldDef[],
+  skippedRows: number,
+  hasValuationColumnsPopulated: boolean,
+  existingItems: CollectionItem[]
+): ImportParseResult {
+  const existingKeys = new Set(existingItems.map(buildDuplicateKey));
+  const seenKeys = new Set<string>();
+  const duplicateIds = new Set<string>();
+  let inFileDuplicateCount = 0;
+  let existingDuplicateCount = 0;
+  let totalCoverPrice = 0;
+  let totalEstimatedValue = 0;
+
+  for (const item of items) {
+    const key = buildDuplicateKey(item);
+    if (seenKeys.has(key)) {
+      inFileDuplicateCount++;
+      duplicateIds.add(item.id);
+    } else if (existingKeys.has(key)) {
+      existingDuplicateCount++;
+      duplicateIds.add(item.id);
+    }
+    seenKeys.add(key);
+    totalCoverPrice += item.purchasePrice || 0;
+    totalEstimatedValue += item.currentValue || 0;
+  }
+
+  return {
+    format,
+    formatLabel,
+    items,
+    customFieldDefs,
+    skippedRows,
+    inFileDuplicateCount,
+    existingDuplicateCount,
+    duplicateIds,
+    totalCoverPrice: Math.round(totalCoverPrice * 100) / 100,
+    totalEstimatedValue: Math.round(totalEstimatedValue * 100) / 100,
+    hasValuationColumnsPopulated,
+  };
+}
+
+export function parseImportFileDetailed(
+  rawText: string,
+  filename: string,
+  familyId: string,
+  ownerId: string,
+  existingItems: CollectionItem[] = []
+): ImportParseResult {
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) {
+    return finalizeResult('cache_csv', 'Empty File', [], [], 0, false, existingItems);
+  }
+
+  if (filename.toLowerCase().endsWith('.json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = JSON.parse(trimmed);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+    const rawDefs = Array.isArray(parsed?.customFieldDefs) ? parsed.customFieldDefs : [];
+    const validDefs: CustomFieldDef[] = rawDefs
+      .filter((d: unknown): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+      .slice(0, 40)
+      .map((d: Record<string, unknown>) => ({
+        id: String(d.id || makeSafeId('cf')).slice(0, 128),
+        familyId,
+        ownerId,
+        collectionType:
+          d.collectionType === 'all' ||
+          d.collectionType === 'books' ||
+          d.collectionType === 'movies' ||
+          d.collectionType === 'comics' ||
+          d.collectionType === 'music' ||
+          d.collectionType === 'games'
+            ? d.collectionType
+            : 'all',
+        label: String(d.label || '').trim().slice(0, 80),
+        fieldKey: String(d.fieldKey || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 64),
+        fieldType:
+          d.fieldType === 'text' ||
+          d.fieldType === 'number' ||
+          d.fieldType === 'date' ||
+          d.fieldType === 'select' ||
+          d.fieldType === 'boolean'
+            ? d.fieldType
+            : 'text',
+        options: Array.isArray(d.options) ? d.options.map(String).slice(0, 20) : [],
+      }))
+      .filter((d: CustomFieldDef) => Boolean(d.label && d.fieldKey));
+
+    const validRows = list.filter((row: unknown): row is Record<string, unknown> =>
+      Boolean(row && typeof row === 'object' && String((row as Record<string, unknown>).title || '').trim())
+    );
+    const skipped = Math.max(0, list.length - validRows.length);
+    const items = validRows
+      .slice(0, MAX_IMPORT_ROWS)
+      .map((row: Record<string, unknown>) => normalizeImportedRow(row, familyId, ownerId));
+
+    return finalizeResult('cache_json', 'Cache JSON Backup', items, validDefs, skipped, true, existingItems);
+  }
+
+  const records = parseCsvRecords(trimmed);
+  if (records.length < 2) {
+    return finalizeResult('generic_csv', 'CSV', [], [], 0, false, existingItems);
+  }
+
+  const rawHeaders = records[0];
+  const normHeaders = rawHeaders.map(normalizeHeaderKey);
+  const headerSet = new Set(normHeaders);
+
+  const isCacheCsv = headerSet.has('collectiontype') && headerSet.has('title');
+  const isClzComics =
+    headerSet.has('series') &&
+    (headerSet.has('issue') ||
+      headerSet.has('variantdescription') ||
+      headerSet.has('coverprice') ||
+      headerSet.has('covrpricevalue'));
+  const isClzMusic =
+    !isCacheCsv &&
+    headerSet.has('artist') &&
+    (headerSet.has('artistsort') ||
+      headerSet.has('discs') ||
+      headerSet.has('tracks') ||
+      headerSet.has('label'));
+  const isClzBooks =
+    !isCacheCsv &&
+    headerSet.has('author') &&
+    (headerSet.has('isbn') || headerSet.has('pages') || headerSet.has('publicationdate'));
+  const isClzGames =
+    !isCacheCsv &&
+    headerSet.has('platform') &&
+    headerSet.has('title') &&
+    (headerSet.has('developer') || headerSet.has('publisher'));
+  const isClzMovies =
+    !isCacheCsv &&
+    headerSet.has('title') &&
+    (headerSet.has('runtime') ||
+      headerSet.has('director') ||
+      headerSet.has('distributor') ||
+      headerSet.has('genres'));
+
+  const buildNormRow = (vals: string[]): Record<string, string> => {
+    const row: Record<string, string> = {};
+    normHeaders.forEach((h, idx) => {
+      if (h) row[h] = vals[idx] ?? '';
+    });
+    return row;
+  };
+
+  if (isClzComics) {
+    const items: CollectionItem[] = [];
+    let skipped = 0;
+    let hasExplicitValuation = false;
+    const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+
+    for (let i = 1; i < limit; i++) {
+      const parsed = normalizeClzComicRow(buildNormRow(records[i]), familyId, ownerId);
+      if (parsed.item) {
+        items.push(parsed.item);
+        if (parsed.hasExplicitValuation) hasExplicitValuation = true;
+      } else {
+        skipped++;
+      }
+    }
+
+    return finalizeResult(
+      'clz_comics_csv',
+      'CLZ Comics CSV',
+      items,
+      buildClzCustomFieldDefs(familyId, ownerId),
+      skipped,
+      hasExplicitValuation,
+      existingItems
+    );
+  }
+
+  if (isClzMusic) {
+    const items: CollectionItem[] = [];
+    let skipped = 0;
+    const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+    for (let i = 1; i < limit; i++) {
+      const item = normalizeClzMusicRow(buildNormRow(records[i]), familyId, ownerId);
+      if (item) items.push(item);
+      else skipped++;
+    }
+    return finalizeResult(
+      'clz_music_csv',
+      'CLZ Music CSV',
+      items,
+      buildScopedFieldDefs('music', 'clz_music', CLZ_MUSIC_FIELD_DEFS, familyId, ownerId),
+      skipped,
+      true,
+      existingItems
+    );
+  }
+
+  if (isClzBooks) {
+    const items: CollectionItem[] = [];
+    let skipped = 0;
+    const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+    for (let i = 1; i < limit; i++) {
+      const item = normalizeClzBookRow(buildNormRow(records[i]), familyId, ownerId);
+      if (item) items.push(item);
+      else skipped++;
+    }
+    return finalizeResult(
+      'clz_books_csv',
+      'CLZ Books CSV',
+      items,
+      buildScopedFieldDefs('books', 'clz_books', CLZ_BOOKS_FIELD_DEFS, familyId, ownerId),
+      skipped,
+      true,
+      existingItems
+    );
+  }
+
+  if (isClzGames) {
+    const items: CollectionItem[] = [];
+    let skipped = 0;
+    const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+    for (let i = 1; i < limit; i++) {
+      const item = normalizeClzGameRow(buildNormRow(records[i]), familyId, ownerId);
+      if (item) items.push(item);
+      else skipped++;
+    }
+    return finalizeResult(
+      'clz_games_csv',
+      'CLZ Games CSV',
+      items,
+      buildScopedFieldDefs('games', 'clz_games', CLZ_GAMES_FIELD_DEFS, familyId, ownerId),
+      skipped,
+      true,
+      existingItems
+    );
+  }
+
+  if (isClzMovies) {
+    const items: CollectionItem[] = [];
+    let skipped = 0;
+    const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+    for (let i = 1; i < limit; i++) {
+      const item = normalizeClzMovieRow(buildNormRow(records[i]), familyId, ownerId);
+      if (item) items.push(item);
+      else skipped++;
+    }
+    return finalizeResult(
+      'clz_movies_csv',
+      'CLZ Movies CSV',
+      items,
+      buildScopedFieldDefs('movies', 'clz_movies', CLZ_MOVIES_FIELD_DEFS, familyId, ownerId),
+      skipped,
+      true,
+      existingItems
+    );
+  }
+
+  const items: CollectionItem[] = [];
+  let skipped = 0;
+  const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
+
+  for (let i = 1; i < limit; i++) {
+    const vals = records[i];
+    const rawRow: Record<string, unknown> = {};
+    const normRow: Record<string, string> = {};
+    rawHeaders.forEach((h, idx) => {
+      rawRow[h.trim()] = vals[idx] ?? '';
+      const nh = normHeaders[idx];
+      if (nh) normRow[nh] = vals[idx] ?? '';
+    });
+
+    const title =
+      String(rawRow.title || '').trim() ||
+      getValueByAliases(normRow, ['title', 'name', 'series']);
+    if (!title) {
+      skipped++;
+      continue;
+    }
+
+    const mappedRow: Record<string, unknown> = isCacheCsv
+      ? rawRow
+      : {
+          collectionType: getValueByAliases(normRow, ['collectiontype', 'category', 'media', 'type']) || 'books',
+          title,
+          subtitle: getValueByAliases(normRow, ['subtitle', 'edition', 'variant']),
+          creator: getValueByAliases(normRow, ['creator', 'author', 'director', 'artist', 'developer']),
+          publisher: getValueByAliases(normRow, ['publisher', 'studio', 'label']),
+          releaseYear: extractYearFromDate(getValueByAliases(normRow, ['releaseyear', 'releasedate', 'year'])),
+          barcode: getValueByAliases(normRow, ['barcode', 'isbn', 'upc', 'ean']),
+          format: getValueByAliases(normRow, ['format']),
+          genre: getValueByAliases(normRow, ['genre']),
+          condition: getValueByAliases(normRow, ['condition', 'grade']),
+          status: getValueByAliases(normRow, ['status']),
+          location: getValueByAliases(normRow, ['location', 'shelf', 'box']),
+          purchasePrice: getValueByAliases(normRow, ['purchaseprice', 'coverprice', 'price', 'cost']),
+          currentValue: getValueByAliases(normRow, ['currentvalue', 'value', 'myvalue', 'estimatedvalue']),
+          purchaseDate: parseDateToIso(getValueByAliases(normRow, ['purchasedate', 'addeddate'])),
+          rating: getValueByAliases(normRow, ['rating']),
+          quantity: getValueByAliases(normRow, ['quantity', 'qty']),
+          tags: getValueByAliases(normRow, ['tags']),
+          notes: getValueByAliases(normRow, ['notes', 'comments']),
+          coverUrl: getValueByAliases(normRow, ['coverurl', 'cover']),
+          metadataSource: 'CSV Import',
+        };
+
+    items.push(normalizeImportedRow(mappedRow, familyId, ownerId));
+  }
+
+  return finalizeResult(
+    isCacheCsv ? 'cache_csv' : 'generic_csv',
+    isCacheCsv ? 'Cache CSV' : 'CSV Spreadsheet',
+    items,
+    [],
+    skipped,
+    true,
+    existingItems
+  );
+}
+
+export function parseImportFile(
+  rawText: string,
+  filename: string,
+  familyId: string,
+  ownerId: string
+): CollectionItem[] {
+  return parseImportFileDetailed(rawText, filename, familyId, ownerId).items;
 }

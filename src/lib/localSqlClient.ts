@@ -237,7 +237,7 @@ export async function deleteLocalSqlItem(id: string): Promise<void> {
 export async function bulkImportLocalSqlItems(
   items: CollectionItem[],
   customFieldDefs: CustomFieldDef[] = []
-): Promise<{ count: number; items: CollectionItem[] }> {
+): Promise<{ count: number; items?: CollectionItem[] }> {
   return apiJson('/api/local/items/bulk', {
     method: 'POST',
     body: JSON.stringify({ items, customFieldDefs }),

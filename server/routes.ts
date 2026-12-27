@@ -694,7 +694,7 @@ export function createLocalSqlRouter(): Router {
       const db = await storageManager.getAdapter();
       const [fam, itemRows, fieldRows, loanRows, memberRows] = await Promise.all([
         db.get<{ name: string }>('SELECT name FROM families WHERE id = ?', [fid]),
-        db.all('SELECT * FROM items WHERE family_id = ? ORDER BY updated_at DESC LIMIT 1000', [fid]),
+        db.all('SELECT * FROM items WHERE family_id = ? ORDER BY updated_at DESC LIMIT 25000', [fid]),
         db.all('SELECT * FROM custom_field_defs WHERE family_id = ? ORDER BY created_at ASC LIMIT 100', [fid]),
         db.all('SELECT * FROM loans WHERE family_id = ? ORDER BY created_at DESC LIMIT 500', [fid]),
         db.all(
@@ -874,47 +874,103 @@ export function createLocalSqlRouter(): Router {
     try {
       const db = await storageManager.getAdapter();
       const now = new Date().toISOString();
+      const existingFieldRows = await db.all<{ id: string; field_key: string; collection_type: string }>(
+        'SELECT id, field_key, collection_type FROM custom_field_defs WHERE family_id = ?',
+        [req.localUser!.familyId]
+      );
+      const existingFieldIds = new Set(existingFieldRows.map((r) => String(r.id)));
+      const existingFieldKeys = new Set(
+        existingFieldRows.map((r) => `${String(r.collection_type)}|${String(r.field_key).toLowerCase()}`)
+      );
+
       for (const cf of customFields) {
         const id = cleanId(cf.id) || makeServerId('cf');
         const label = cleanStr(cf.label, 80);
         const key = cleanStr(cf.fieldKey, 64).replace(/[^a-zA-Z0-9_]/g, '');
+        const scope = VALID_FIELD_SCOPES.has(cf.collectionType) ? cf.collectionType : 'all';
         if (!label || !key) continue;
-        const exists = await db.get('SELECT id FROM custom_field_defs WHERE id = ? AND family_id = ?', [
-          id,
-          req.localUser!.familyId,
-        ]);
-        if (!exists) {
-          await db.run(
-            `INSERT INTO custom_field_defs (id, family_id, owner_id, collection_type, label, field_key, field_type, options_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              id,
-              req.localUser!.familyId,
-              req.localUser!.uid,
-              VALID_FIELD_SCOPES.has(cf.collectionType) ? cf.collectionType : 'all',
-              label,
-              key,
-              VALID_FIELD_TYPES.has(cf.fieldType) ? cf.fieldType : 'text',
-              JSON.stringify(Array.isArray(cf.options) ? cf.options.slice(0, 20).map(String) : []),
-              now,
-              now,
-            ]
-          );
-        }
+        const scopeKey = `${scope}|${key.toLowerCase()}`;
+        if (existingFieldIds.has(id) || existingFieldKeys.has(scopeKey)) continue;
+        await db.run(
+          `INSERT INTO custom_field_defs (id, family_id, owner_id, collection_type, label, field_key, field_type, options_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            req.localUser!.familyId,
+            req.localUser!.uid,
+            scope,
+            label,
+            key,
+            VALID_FIELD_TYPES.has(cf.fieldType) ? cf.fieldType : 'text',
+            JSON.stringify(Array.isArray(cf.options) ? cf.options.slice(0, 20).map(String) : []),
+            now,
+            now,
+          ]
+        );
+        existingFieldIds.add(id);
+        existingFieldKeys.add(scopeKey);
       }
 
-      const inserted = [];
+      const existingItemRows = await db.all<{ id: string }>(
+        'SELECT id FROM items WHERE family_id = ?',
+        [req.localUser!.familyId]
+      );
+      const existingItemIds = new Set(existingItemRows.map((r) => String(r.id)));
+
+      let insertedCount = 0;
       for (const raw of items) {
+        if (!raw || typeof raw !== 'object') continue;
         const id = cleanId(raw.id) || makeServerId('item');
-        const exists = await db.get('SELECT id FROM items WHERE id = ? AND family_id = ?', [
-          id,
-          req.localUser!.familyId,
-        ]);
-        if (exists) continue;
-        const saved = await insertOrUpdateItem(db, req.localUser!.familyId, req.localUser!.uid, { ...raw, id }, true);
-        if (saved) inserted.push(saved);
+        if (existingItemIds.has(id)) continue;
+        const colType = VALID_TYPES.has(String(raw.collectionType)) ? String(raw.collectionType) : 'books';
+        const condition = VALID_CONDITIONS.has(String(raw.condition)) ? String(raw.condition) : 'near_mint';
+        const status = VALID_STATUSES.has(String(raw.status)) ? String(raw.status) : 'owned';
+        await db.run(
+          `INSERT INTO items (
+            id, family_id, owner_id, collection_type, title, subtitle, creator,
+            publisher, release_year, barcode, format, genre, item_condition, status,
+            location, purchase_price, current_value, purchase_date, rating, cover_url,
+            notes, quantity, tags_json, custom_fields_json, loaned_to, loan_date,
+            loan_due_date, metadata_source, encrypted_private_notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            req.localUser!.familyId,
+            req.localUser!.uid,
+            colType,
+            cleanStr(raw.title, 240) || 'Untitled',
+            cleanStr(raw.subtitle, 240),
+            cleanStr(raw.creator, 200),
+            cleanStr(raw.publisher, 160),
+            Math.round(cleanNum(raw.releaseYear, 0, 2100, 0)),
+            cleanStr(raw.barcode, 64),
+            cleanStr(raw.format, 80),
+            cleanStr(raw.genre, 100),
+            condition,
+            status,
+            cleanStr(raw.location, 120),
+            cleanNum(raw.purchasePrice, 0, 10000000, 0),
+            cleanNum(raw.currentValue, 0, 10000000, 0),
+            cleanStr(raw.purchaseDate, 32),
+            cleanNum(raw.rating, 0, 5, 0),
+            cleanCoverUrl(raw.coverUrl),
+            cleanStr(raw.notes, 2000),
+            Math.round(cleanNum(raw.quantity, 1, 9999, 1)),
+            JSON.stringify(cleanTags(raw.tags)),
+            JSON.stringify(cleanCustomFields(raw.customFields)),
+            cleanStr(raw.loanedTo, 120),
+            cleanStr(raw.loanDate, 32),
+            cleanStr(raw.loanDueDate, 32),
+            cleanStr(raw.metadataSource, 80) || 'Manual Entry',
+            cleanStr(raw.encryptedPrivateNotes, 12000),
+            now,
+            now,
+          ]
+        );
+        existingItemIds.add(id);
+        insertedCount++;
       }
-      res.status(201).json({ count: inserted.length, items: inserted });
+      res.status(201).json({ count: insertedCount });
     } catch {
       res.status(500).json({ error: 'Unable to import items.' });
     }

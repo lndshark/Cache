@@ -19,10 +19,11 @@ import {
   CustomFieldType,
   ProviderStatus,
   ViewLayout,
+  formatMoney,
   makeSafeId,
   sanitizeFieldKey,
 } from '../types';
-import { parseImportFile } from '../lib/exportImport';
+import { ImportParseResult, parseImportFileDetailed } from '../lib/exportImport';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
 interface SettingsViewProps {
@@ -35,6 +36,7 @@ interface SettingsViewProps {
   encryptionEnabled: boolean;
   hasCustomPassphrase: boolean;
   customFieldDefs: CustomFieldDef[];
+  existingItems: CollectionItem[];
   canEdit: boolean;
   familyId: string;
   ownerId: string;
@@ -50,8 +52,13 @@ interface SettingsViewProps {
   onAddCustomField: (def: CustomFieldDef) => Promise<void>;
   onDeleteCustomField: (fieldId: string) => Promise<void>;
   onExportCsv: () => void;
+  onExportCollectionClzCsv: (type: CollectionType) => void;
   onExportJson: () => void;
-  onImportItems: (items: CollectionItem[]) => Promise<void>;
+  onImportItems: (
+    items: CollectionItem[],
+    customFieldDefs?: CustomFieldDef[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
   databasePanel?: ReactNode;
   storageModeLabel?: string;
   canManageProviderKeys?: boolean;
@@ -67,6 +74,7 @@ export function SettingsView({
   encryptionEnabled,
   hasCustomPassphrase,
   customFieldDefs,
+  existingItems,
   canEdit,
   familyId,
   ownerId,
@@ -76,6 +84,7 @@ export function SettingsView({
   onAddCustomField,
   onDeleteCustomField,
   onExportCsv,
+  onExportCollectionClzCsv,
   onExportJson,
   onImportItems,
   databasePanel,
@@ -99,8 +108,19 @@ export function SettingsView({
 
   // Import state
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [importPreview, setImportPreview] = useState<CollectionItem[]>([]);
+  const [importPreview, setImportPreview] = useState<ImportParseResult | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [importError, setImportError] = useState('');
+  const typeCounts: Record<CollectionType, number> = {
+    comics: existingItems.filter((i) => i.collectionType === 'comics').length,
+    books: existingItems.filter((i) => i.collectionType === 'books').length,
+    movies: existingItems.filter((i) => i.collectionType === 'movies').length,
+    music: existingItems.filter((i) => i.collectionType === 'music').length,
+    games: existingItems.filter((i) => i.collectionType === 'games').length,
+  };
 
   useEffect(() => {
     setNameDraft(displayName);
@@ -156,13 +176,22 @@ export function SettingsView({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError('');
     try {
       const text = await file.text();
-      const parsed = parseImportFile(text, file.name, familyId, ownerId);
-      setImportPreview(parsed);
-      if (parsed.length === 0) flash('No valid rows found in file.');
+      const parsed = parseImportFileDetailed(text, file.name, familyId, ownerId, existingItems);
+      setImportFileName(file.name);
+      setSkipDuplicates(false);
+      setImportProgress(null);
+      if (parsed.items.length === 0) {
+        setImportPreview(null);
+        flash('No valid rows found in file.');
+      } else {
+        setImportPreview(parsed);
+      }
     } catch {
-      flash('Could not parse file. Use a valid CSV or Cache JSON backup.');
+      setImportPreview(null);
+      setImportError('Could not parse file. Use a valid CSV (including CLZ Comics exports) or Cache JSON backup.');
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
@@ -463,7 +492,7 @@ export function SettingsView({
         <div>
           <h2 className="font-display text-base font-semibold text-[#F1F3F5]">Data Import & Export</h2>
           <p className="text-xs text-[#98A2B3] mt-0.5">
-            Download portable CSV spreadsheets or full JSON backups, or import existing catalogs.
+            Import or export Cache CSV/JSON backups, or round-trip CLZ CSV spreadsheets for Comics, Albums, Books, Games, and Movies.
           </p>
         </div>
 
@@ -493,7 +522,8 @@ export function SettingsView({
               />
               <button
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+                disabled={importing}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-60 cursor-pointer"
               >
                 <Upload className="w-4 h-4" />
                 Import CSV / JSON
@@ -502,38 +532,160 @@ export function SettingsView({
           )}
         </div>
 
-        {importPreview.length > 0 && (
-          <div className="rounded-lg bg-[#0D0F12] border border-[#252B36] p-4 flex flex-wrap items-center justify-between gap-4">
-            <p className="text-xs text-[#F1F3F5]">
-              Ready to import <span className="font-mono font-semibold">{importPreview.length}</span> validated item
-              {importPreview.length === 1 ? '' : 's'}.
-            </p>
-            <div className="flex items-center gap-2">
+        <div className="pt-3 border-t border-[#252B36] flex flex-wrap items-center gap-2">
+          <span className="text-xs text-[#98A2B3] mr-1">CLZ Format Exports:</span>
+          {(
+            [
+              { type: 'comics', label: 'Comics' },
+              { type: 'music', label: 'Albums' },
+              { type: 'books', label: 'Books' },
+              { type: 'games', label: 'Games' },
+              { type: 'movies', label: 'Movies' },
+            ] as const
+          ).map(({ type, label }) => {
+            const count = typeCounts[type];
+            return (
               <button
-                onClick={() => setImportPreview([])}
-                className="px-3 py-1.5 text-xs text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                key={type}
+                onClick={() => onExportCollectionClzCsv(type)}
+                disabled={count === 0}
+                title={count === 0 ? `Add or import ${label.toLowerCase()} to export in CLZ CSV format` : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                Cancel
+                <Download className="w-3.5 h-3.5 text-[#98A2B3]" />
+                {label}
+                {count > 0 ? (
+                  <span className="font-mono tabular-nums text-[#98A2B3]">({count.toLocaleString()})</span>
+                ) : null}
               </button>
-              <button
-                disabled={importing}
-                onClick={async () => {
-                  setImporting(true);
-                  try {
-                    await onImportItems(importPreview);
-                    flash(`Imported ${importPreview.length} items.`);
-                    setImportPreview([]);
-                  } finally {
-                    setImporting(false);
-                  }
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
-              >
-                {importing ? 'Importing…' : 'Confirm Import'}
-              </button>
-            </div>
-          </div>
+            );
+          })}
+        </div>
+
+        {importError && (
+          <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+            {importError}
+          </p>
         )}
+
+        {importPreview && (() => {
+          const totalDuplicates = importPreview.inFileDuplicateCount + importPreview.existingDuplicateCount;
+          const itemsToImport = skipDuplicates
+            ? importPreview.items.filter((item) => !importPreview.duplicateIds.has(item.id))
+            : importPreview.items;
+          const pct =
+            importProgress && importProgress.total > 0
+              ? Math.round((importProgress.done / importProgress.total) * 100)
+              : 0;
+
+          return (
+            <div className="rounded-lg bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-xs text-[#F1F3F5]">
+                    Detected <span className="font-semibold text-[#D99B26]">{importPreview.formatLabel}</span>
+                    {importFileName ? (
+                      <span className="text-[#98A2B3]"> · {importFileName}</span>
+                    ) : null}
+                  </p>
+                  <p className="text-xs text-[#98A2B3]">
+                    <span className="font-mono font-semibold text-[#F1F3F5]">
+                      {itemsToImport.length.toLocaleString()}
+                    </span>{' '}
+                    item{itemsToImport.length === 1 ? '' : 's'} ready to import
+                    {importPreview.skippedRows > 0
+                      ? ` · ${importPreview.skippedRows.toLocaleString()} empty/invalid skipped`
+                      : ''}
+                    {importPreview.format === 'clz_comics_csv' && importPreview.totalCoverPrice > 0
+                      ? ` · Cover total ${formatMoney(importPreview.totalCoverPrice, currency)}`
+                      : ''}
+                  </p>
+                  {importPreview.format === 'clz_comics_csv' && !importPreview.hasValuationColumnsPopulated && (
+                    <p className="text-[11px] text-[#98A2B3]">
+                      CovrPrice Value, My Value, and Value columns are empty in this file, so Cover Price is used as the initial Estimated Value.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    disabled={importing}
+                    onClick={() => {
+                      setImportPreview(null);
+                      setImportProgress(null);
+                      setImportError('');
+                    }}
+                    className="px-3 py-1.5 text-xs text-[#98A2B3] hover:text-[#F1F3F5] disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    disabled={importing || itemsToImport.length === 0}
+                    onClick={async () => {
+                      setImporting(true);
+                      setImportError('');
+                      setImportProgress({ done: 0, total: itemsToImport.length });
+                      try {
+                        await onImportItems(itemsToImport, importPreview.customFieldDefs, (done, total) => {
+                          setImportProgress({ done, total });
+                        });
+                        flash(`Imported ${itemsToImport.length.toLocaleString()} items.`);
+                        setImportPreview(null);
+                        setImportProgress(null);
+                      } catch (err) {
+                        setImportError(err instanceof Error ? err.message : 'Import failed. Please try again.');
+                      } finally {
+                        setImporting(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-50 cursor-pointer"
+                  >
+                    {importing
+                      ? `Importing ${pct}%…`
+                      : `Confirm Import (${itemsToImport.length.toLocaleString()})`}
+                  </button>
+                </div>
+              </div>
+
+              {totalDuplicates > 0 && (
+                <label className="flex items-center gap-2 text-xs text-[#F1F3F5] pt-2 border-t border-[#1E232C] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={skipDuplicates}
+                    disabled={importing}
+                    onChange={(e) => setSkipDuplicates(e.target.checked)}
+                    className="w-4 h-4 rounded accent-[#D99B26]"
+                  />
+                  <span>
+                    Skip duplicates ({totalDuplicates.toLocaleString()} detected:{' '}
+                    {importPreview.inFileDuplicateCount > 0
+                      ? `${importPreview.inFileDuplicateCount.toLocaleString()} within file`
+                      : ''}
+                    {importPreview.inFileDuplicateCount > 0 && importPreview.existingDuplicateCount > 0 ? ', ' : ''}
+                    {importPreview.existingDuplicateCount > 0
+                      ? `${importPreview.existingDuplicateCount.toLocaleString()} already in vault`
+                      : ''}
+                    )
+                  </span>
+                </label>
+              )}
+
+              {importing && importProgress && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="h-1.5 w-full rounded-full bg-[#1C212A] overflow-hidden">
+                    <div
+                      className="h-full bg-[#D99B26] transition-all duration-150"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">
+                    Imported {importProgress.done.toLocaleString()} of {importProgress.total.toLocaleString()} items
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* External Metadata Services & Server-Side Keys */}

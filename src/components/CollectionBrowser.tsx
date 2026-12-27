@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   GalleryVerticalEnd,
@@ -57,6 +57,12 @@ export function CollectionBrowser({
   const [conditionFilter, setConditionFilter] = useState<'all' | ConditionGrade>('all');
   const [locationFilter, setLocationFilter] = useState('all');
   const [sortBy, setSortBy] = useState<SortKey>('newest');
+  const PAGE_SIZE = 120;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [activeCollection, search, statusFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
 
   const scopedItems = useMemo(() => {
     if (activeCollection === 'all') return items;
@@ -106,6 +112,12 @@ export function CollectionBrowser({
       return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
     });
   }, [scopedItems, search, statusFilter, conditionFilter, locationFilter, sortBy]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
+  const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
 
   const metrics = useMemo(() => {
     const owned = scopedItems.filter((i) => i.status !== 'wishlist' && i.status !== 'sold');
@@ -316,7 +328,7 @@ export function CollectionBrowser({
       ) : viewLayout === 'grid' ? (
         /* Grid View */
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
-          {filteredItems.map((item) => (
+          {visibleItems.map((item) => (
             <button
               key={item.id}
               onClick={() => onSelectItem(item)}
@@ -356,7 +368,7 @@ export function CollectionBrowser({
       ) : viewLayout === 'gallery' ? (
         /* Gallery View — large cover-forward wall */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredItems.map((item) => (
+          {visibleItems.map((item) => (
             <button
               key={item.id}
               onClick={() => onSelectItem(item)}
@@ -403,7 +415,7 @@ export function CollectionBrowser({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E232C] text-sm">
-              {filteredItems.map((item) => (
+              {visibleItems.map((item) => (
                 <tr
                   key={item.id}
                   onClick={() => onSelectItem(item)}
@@ -449,6 +461,30 @@ export function CollectionBrowser({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {remainingCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#252B36]">
+          <p className="text-xs text-[#98A2B3] font-mono tabular-nums">
+            Showing {visibleItems.length.toLocaleString()} of {filteredItems.length.toLocaleString()} items
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+              className="px-4 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+            >
+              Show {Math.min(PAGE_SIZE, remainingCount)} more
+            </button>
+            {remainingCount > PAGE_SIZE && remainingCount <= 600 && (
+              <button
+                onClick={() => setVisibleCount(filteredItems.length)}
+                className="px-4 py-2 rounded-lg bg-transparent border border-[#252B36] text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+              >
+                Show all
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

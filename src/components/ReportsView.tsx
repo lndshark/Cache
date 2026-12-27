@@ -24,10 +24,31 @@ interface ReportsViewProps {
   items: CollectionItem[];
   currency: CurrencyCode;
   onExportCsv: () => void;
+  onExportCollectionClzCsv?: (type: CollectionType) => void;
   onExportJson: () => void;
 }
 
-export function ReportsView({ items, currency, onExportCsv, onExportJson }: ReportsViewProps) {
+export function ReportsView({
+  items,
+  currency,
+  onExportCsv,
+  onExportCollectionClzCsv,
+  onExportJson,
+}: ReportsViewProps) {
+  const populatedTypes = useMemo(() => {
+    const types: Array<{ type: CollectionType; label: string; count: number }> = [
+      { type: 'comics', label: 'Comics', count: 0 },
+      { type: 'music', label: 'Albums', count: 0 },
+      { type: 'books', label: 'Books', count: 0 },
+      { type: 'games', label: 'Games', count: 0 },
+      { type: 'movies', label: 'Movies', count: 0 },
+    ];
+    for (const item of items) {
+      const entry = types.find((t) => t.type === item.collectionType);
+      if (entry) entry.count++;
+    }
+    return types.filter((t) => t.count > 0);
+  }, [items]);
   const owned = useMemo(() => items.filter((i) => i.status !== 'wishlist' && i.status !== 'sold'), [items]);
 
   const totals = useMemo(() => {
@@ -108,6 +129,26 @@ export function ReportsView({ items, currency, onExportCsv, onExportJson }: Repo
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
+          {onExportCollectionClzCsv && populatedTypes.length > 0 && (
+            <select
+              defaultValue=""
+              aria-label="Export CLZ CSV by collection"
+              onChange={(e) => {
+                const value = e.target.value as CollectionType | '';
+                if (!value) return;
+                onExportCollectionClzCsv(value);
+                e.target.value = '';
+              }}
+              className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+            >
+              <option value="" className="bg-[#151920]">Export CLZ CSV…</option>
+              {populatedTypes.map(({ type, label, count }) => (
+                <option key={type} value={type} className="bg-[#151920]">
+                  {label} ({count.toLocaleString()})
+                </option>
+              ))}
+            </select>
+          )}
           <button
             onClick={onExportJson}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer whitespace-nowrap"

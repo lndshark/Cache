@@ -378,6 +378,101 @@ export async function batchSeedItems(
   }
 }
 
+export async function batchImportItems(
+  familyId: string,
+  uid: string,
+  items: CollectionItem[],
+  fields: CustomFieldDef[],
+  existingFieldDefs: CustomFieldDef[] = [],
+  onProgress?: (done: number, total: number) => void
+): Promise<void> {
+  const existingKeys = new Set(
+    existingFieldDefs.map((d) => `${d.collectionType}|${d.fieldKey.toLowerCase()}`)
+  );
+  const newFields = fields.filter((f) => {
+    const key = `${f.collectionType}|${f.fieldKey.toLowerCase()}`;
+    if (existingKeys.has(key)) return false;
+    existingKeys.add(key);
+    return true;
+  });
+
+  if (newFields.length > 0) {
+    const fieldBatch = writeBatch(db);
+    const now = serverTimestamp();
+    for (const field of newFields.slice(0, 40)) {
+      fieldBatch.set(doc(db, 'families', familyId, 'customFieldDefs', field.id), {
+        id: field.id,
+        familyId,
+        ownerId: uid,
+        collectionType: field.collectionType,
+        label: cleanStr(field.label, 80),
+        fieldKey: field.fieldKey,
+        fieldType: field.fieldType,
+        options: (field.options || []).slice(0, 20),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    try {
+      await fieldBatch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/customFieldDefs`);
+    }
+  }
+
+  const chunkSize = 350;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+    for (const item of chunk) {
+      const itemId = item.id || makeSafeId('imp');
+      batch.set(doc(db, 'families', familyId, 'items', itemId), {
+        id: itemId,
+        familyId,
+        ownerId: uid,
+        collectionType: item.collectionType,
+        title: cleanStr(item.title, FIELD_LIMITS.title),
+        subtitle: cleanStr(item.subtitle, FIELD_LIMITS.subtitle),
+        creator: cleanStr(item.creator, FIELD_LIMITS.creator),
+        publisher: cleanStr(item.publisher, FIELD_LIMITS.publisher),
+        releaseYear:
+          typeof item.releaseYear === 'number' && item.releaseYear >= 0 && item.releaseYear <= 2100
+            ? Math.round(item.releaseYear)
+            : 0,
+        barcode: cleanStr(item.barcode, FIELD_LIMITS.barcode),
+        format: cleanStr(item.format, FIELD_LIMITS.format),
+        genre: cleanStr(item.genre, FIELD_LIMITS.genre),
+        condition: item.condition,
+        status: item.status,
+        location: cleanStr(item.location, FIELD_LIMITS.location),
+        purchasePrice: clampNum(item.purchasePrice, 0, 10000000, 0),
+        currentValue: clampNum(item.currentValue, 0, 10000000, 0),
+        purchaseDate: cleanStr(item.purchaseDate, 32),
+        rating: clampNum(item.rating, 0, 5, 0),
+        coverUrl: cleanUrl(item.coverUrl),
+        notes: cleanStr(item.notes, FIELD_LIMITS.notes),
+        quantity: Math.round(clampNum(item.quantity, 1, 9999, 1)),
+        tags: (item.tags || []).slice(0, FIELD_LIMITS.tagsMax),
+        customFields: sanitizeCustomFields(item.customFields),
+        loanedTo: cleanStr(item.loanedTo, FIELD_LIMITS.loanedTo),
+        loanDate: cleanStr(item.loanDate, 32),
+        loanDueDate: cleanStr(item.loanDueDate, 32),
+        metadataSource: cleanStr(item.metadataSource, FIELD_LIMITS.metadataSource),
+        encryptedPrivateNotes: cleanStr(item.encryptedPrivateNotes, FIELD_LIMITS.encryptedPrivateNotes),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/items`);
+    }
+    onProgress?.(Math.min(i + chunk.length, items.length), items.length);
+  }
+}
+
 export async function saveCustomFieldDef(
   familyId: string,
   uid: string,
