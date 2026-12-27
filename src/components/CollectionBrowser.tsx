@@ -673,29 +673,37 @@ export function CollectionBrowser({
             aria-label="View layout"
           >
             {(
-              [
-                { id: 'grid', icon: LayoutGrid, label: 'Grid' },
-                { id: 'list', icon: List, label: 'List' },
-                { id: 'gallery', icon: GalleryVerticalEnd, label: 'Gallery' },
-              ] as const
-            ).map(({ id, icon: Icon, label }) => (
-              <button
-                key={id}
-                onClick={() => {
-                  if (isComicsGrouped) setComicGroupMode('none');
-                  onViewLayoutChange(id);
-                }}
-                title={`${label} view`}
-                aria-label={`${label} view`}
-                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                  !isComicsGrouped && viewLayout === id
-                    ? 'bg-[#D99B26] text-[#0D0F12]'
-                    : 'text-[#98A2B3] hover:text-[#F1F3F5]'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-              </button>
-            ))}
+              isComicsGrouped
+                ? ([
+                    { id: 'grid', icon: LayoutGrid, label: 'Grid' },
+                    { id: 'list', icon: List, label: 'List' },
+                  ] as const)
+                : ([
+                    { id: 'grid', icon: LayoutGrid, label: 'Grid' },
+                    { id: 'list', icon: List, label: 'List' },
+                    { id: 'gallery', icon: GalleryVerticalEnd, label: 'Gallery' },
+                  ] as const)
+            ).map(({ id, icon: Icon, label }) => {
+              const isActive = isComicsGrouped
+                ? (viewLayout === 'list' ? 'list' : 'grid') === id
+                : viewLayout === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => onViewLayoutChange(id)}
+                  title={`${label} view`}
+                  aria-label={`${label} view`}
+                  aria-pressed={isActive}
+                  className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#D99B26] text-[#0D0F12]'
+                      : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -809,6 +817,7 @@ export function CollectionBrowser({
         <ComicsGroupedView
           items={filteredItems}
           mode={comicGroupMode as Exclude<ComicGroupMode, 'none'>}
+          layout={viewLayout === 'list' ? 'list' : 'grid'}
           currency={currency}
           selectMode={selectMode}
           canEdit={canEdit}
