@@ -1,0 +1,48 @@
+services:
+  cache:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cache-app
+    restart: unless-stopped
+    ports:
+      - "${PORT:-4030}:4030"
+    environment:
+      NODE_ENV: production
+      PORT: "4030"
+      # Optional: persist encryption/session secret across restarts
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      # Optional SQLite path (defaults to /app/data/foliovault.sqlite)
+      SQLITE_PATH: ${SQLITE_PATH:-/app/data/foliovault.sqlite}
+      # Optional external MariaDB connection
+      MARIADB_HOST: ${MARIADB_HOST:-}
+      MARIADB_PORT: ${MARIADB_PORT:-3306}
+      MARIADB_USER: ${MARIADB_USER:-}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-cache}
+      MARIADB_SSL: ${MARIADB_SSL:-false}
+      # Optional external metadata API keys (leave blank to configure in Settings UI)
+      GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
+      COMICVINE_API_KEY: ${COMICVINE_API_KEY:-}
+      RAWG_API_KEY: ${RAWG_API_KEY:-}
+    volumes:
+      - cache_data:/app/data
+
+  # Uncomment to run a local MariaDB container alongside Cache:
+  # mariadb:
+  #   image: mariadb:11
+  #   container_name: cache-mariadb
+  #   restart: unless-stopped
+  #   environment:
+  #     MARIADB_DATABASE: ${MARIADB_DATABASE:-cache}
+  #     MARIADB_USER: ${MARIADB_USER:-cache}
+  #     MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}
+  #     MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
+  #   volumes:
+  #     - mariadb_data:/var/lib/mysql
+
+volumes:
+  cache_data:
+  # mariadb_data:

@@ -1,0 +1,682 @@
+import { useEffect, useState } from 'react';
+import { Calculator, Loader2, Lock, Search, X } from 'lucide-react';
+import {
+  COLLECTION_META,
+  CollectionItem,
+  CollectionType,
+  CONDITION_LABELS,
+  ConditionGrade,
+  CURRENCY_SYMBOLS,
+  CurrencyCode,
+  CustomFieldDef,
+  ItemStatus,
+  STATUS_LABELS,
+  makeSafeId,
+} from '../types';
+import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
+import { CoverArtwork } from './CoverArtwork';
+
+interface ItemFormModalProps {
+  open: boolean;
+  initialItem: Partial<CollectionItem> | null;
+  defaultType: CollectionType;
+  familyId: string;
+  ownerId: string;
+  currency: CurrencyCode;
+  customFieldDefs: CustomFieldDef[];
+  encryptionPassphrase?: string;
+  onClose: () => void;
+  onSave: (item: CollectionItem, isNew: boolean) => Promise<void>;
+}
+
+export function ItemFormModal({
+  open,
+  initialItem,
+  defaultType,
+  familyId,
+  ownerId,
+  currency,
+  customFieldDefs,
+  encryptionPassphrase,
+  onClose,
+  onSave,
+}: ItemFormModalProps) {
+  const isNew = !initialItem?.id;
+
+  const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
+  const [title, setTitle] = useState('');
+  const [subtitle, setSubtitle] = useState('');
+  const [creator, setCreator] = useState('');
+  const [publisher, setPublisher] = useState('');
+  const [releaseYear, setReleaseYear] = useState<string>('');
+  const [barcode, setBarcode] = useState('');
+  const [format, setFormat] = useState('');
+  const [genre, setGenre] = useState('');
+  const [condition, setCondition] = useState<ConditionGrade>('near_mint');
+  const [status, setStatus] = useState<ItemStatus>('owned');
+  const [location, setLocation] = useState('');
+  const [purchasePrice, setPurchasePrice] = useState('0');
+  const [currentValue, setCurrentValue] = useState('0');
+  const [purchaseDate, setPurchaseDate] = useState('');
+  const [rating, setRating] = useState('0');
+  const [quantity, setQuantity] = useState('1');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [tagsInput, setTagsInput] = useState('');
+  const [notes, setNotes] = useState('');
+  const [privateNote, setPrivateNote] = useState('');
+  const [metadataSource, setMetadataSource] = useState('');
+  const [customFields, setCustomFields] = useState<Record<string, string | number | boolean>>({});
+
+  const [saving, setSaving] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [estimating, setEstimating] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const t = initialItem?.collectionType || defaultType;
+    setCollectionType(t);
+    setTitle(initialItem?.title || '');
+    setSubtitle(initialItem?.subtitle || '');
+    setCreator(initialItem?.creator || '');
+    setPublisher(initialItem?.publisher || '');
+    setReleaseYear(initialItem?.releaseYear ? String(initialItem.releaseYear) : '');
+    setBarcode(initialItem?.barcode || '');
+    setFormat(initialItem?.format || COLLECTION_META[t].defaultFormat);
+    setGenre(initialItem?.genre || '');
+    setCondition(initialItem?.condition || 'near_mint');
+    setStatus(initialItem?.status || 'owned');
+    setLocation(initialItem?.location || '');
+    setPurchasePrice(String(initialItem?.purchasePrice ?? 0));
+    setCurrentValue(String(initialItem?.currentValue ?? 0));
+    setPurchaseDate(initialItem?.purchaseDate || '');
+    setRating(String(initialItem?.rating ?? 0));
+    setQuantity(String(initialItem?.quantity ?? 1));
+    setCoverUrl(initialItem?.coverUrl || '');
+    setTagsInput((initialItem?.tags || []).join(', '));
+    setNotes(initialItem?.notes || '');
+    setMetadataSource(initialItem?.metadataSource || '');
+    setCustomFields({ ...(initialItem?.customFields || {}) });
+    setFeedback('');
+    setPrivateNote('');
+
+    if (initialItem?.encryptedPrivateNotes && isEncryptedEnvelope(initialItem.encryptedPrivateNotes)) {
+      decryptString(initialItem.encryptedPrivateNotes, encryptionPassphrase)
+        .then((plain) => setPrivateNote(plain))
+        .catch(() => setPrivateNote(''));
+    }
+  }, [open, initialItem, defaultType, encryptionPassphrase]);
+
+  const relevantCustomFields = customFieldDefs.filter(
+    (d) => d.collectionType === 'all' || d.collectionType === collectionType
+  );
+
+  const handleQuickLookup = async () => {
+    if (!barcode.trim() && !title.trim()) {
+      setFeedback('Enter a title or barcode to fetch metadata.');
+      return;
+    }
+    setLookingUp(true);
+    setFeedback('');
+    try {
+      const params = new URLSearchParams({ type: collectionType });
+      if (barcode.trim()) params.set('barcode', barcode.trim());
+      if (title.trim()) params.set('q', title.trim());
+      const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
+      const data = await res.json();
+      const first = data?.results?.[0];
+      if (!first) {
+        setFeedback('No catalog match found.');
+        return;
+      }
+      if (!title.trim() && first.title) setTitle(first.title);
+      if (first.subtitle) setSubtitle(first.subtitle);
+      if (first.creator) setCreator(first.creator);
+      if (first.publisher) setPublisher(first.publisher);
+      if (first.releaseYear) setReleaseYear(String(first.releaseYear));
+      if (first.barcode) setBarcode(first.barcode);
+      if (first.genre) setGenre(first.genre);
+      if (first.format) setFormat(first.format);
+      if (first.coverUrl) setCoverUrl(first.coverUrl);
+      if (first.metadataSource) setMetadataSource(first.metadataSource);
+      if (first.estimatedValue && Number(currentValue) === 0) {
+        setCurrentValue(String(first.estimatedValue));
+      }
+      if (!notes.trim() && first.notes) setNotes(first.notes);
+      setFeedback(`Loaded details from ${first.metadataSource}.`);
+    } catch {
+      setFeedback('Unable to reach metadata catalog right now.');
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const handleEstimateValue = async () => {
+    setEstimating(true);
+    setFeedback('');
+    try {
+      const params = new URLSearchParams({
+        type: collectionType,
+        condition,
+        format,
+        purchasePrice: purchasePrice || '0',
+        releaseYear: releaseYear || String(new Date().getFullYear()),
+      });
+      const res = await fetch(`/api/metadata/valuation?${params.toString()}`);
+      const data = await res.json();
+      if (res.ok && typeof data?.estimatedValue === 'number') {
+        setCurrentValue(String(data.estimatedValue));
+        setFeedback(
+          `Estimated range: ${CURRENCY_SYMBOLS[currency]}${data.low} – ${CURRENCY_SYMBOLS[currency]}${data.high}`
+        );
+      }
+    } catch {
+      setFeedback('Valuation estimate unavailable offline.');
+    } finally {
+      setEstimating(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setFeedback('Please enter a title.');
+      return;
+    }
+    setSaving(true);
+    setFeedback('');
+    try {
+      let encryptedPrivateNotes = '';
+      if (privateNote.trim()) {
+        encryptedPrivateNotes = await encryptString(privateNote.trim(), encryptionPassphrase);
+      }
+
+      const tags = tagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 10);
+
+      const item: CollectionItem = {
+        id: initialItem?.id || makeSafeId('item'),
+        familyId,
+        ownerId: isNew ? ownerId : initialItem?.ownerId || ownerId,
+        collectionType,
+        title: title.trim(),
+        subtitle: subtitle.trim(),
+        creator: creator.trim(),
+        publisher: publisher.trim(),
+        releaseYear: releaseYear ? Math.max(0, Math.min(2100, Number(releaseYear) || 0)) : 0,
+        barcode: barcode.trim(),
+        format: format.trim(),
+        genre: genre.trim(),
+        condition,
+        status,
+        location: location.trim(),
+        purchasePrice: Math.max(0, Number(purchasePrice) || 0),
+        currentValue: Math.max(0, Number(currentValue) || 0),
+        purchaseDate: purchaseDate.trim(),
+        rating: Math.max(0, Math.min(5, Number(rating) || 0)),
+        quantity: Math.max(1, Math.round(Number(quantity) || 1)),
+        coverUrl: coverUrl.trim(),
+        notes: notes.trim(),
+        tags,
+        customFields,
+        loanedTo: initialItem?.loanedTo || '',
+        loanDate: initialItem?.loanDate || '',
+        loanDueDate: initialItem?.loanDueDate || '',
+        metadataSource: metadataSource.trim() || 'Manual Entry',
+        encryptedPrivateNotes,
+        createdAt: initialItem?.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+      await onSave(item, isNew);
+      onClose();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not save item.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) return null;
+
+  const meta = COLLECTION_META[collectionType];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isNew ? 'Add collection item' : 'Edit collection item'}
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-3xl max-h-[92vh] overflow-y-auto bg-[#151920] border border-[#252B36] rounded-xl p-6 space-y-6"
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#F1F3F5]">
+              {isNew ? `Add ${meta.singular}` : `Edit ${meta.singular}`}
+            </h2>
+            <p className="text-sm text-[#98A2B3] mt-0.5">
+              Catalog physical or digital items with valuation, location, and encrypted notes.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="p-2 rounded-lg text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Collection type switcher */}
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
+          {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => {
+                setCollectionType(t);
+                if (isNew && !format) setFormat(COLLECTION_META[t].defaultFormat);
+              }}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                collectionType === t
+                  ? 'bg-[#D99B26] text-[#0D0F12]'
+                  : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+              }`}
+            >
+              {COLLECTION_META[t].label}
+            </button>
+          ))}
+        </div>
+
+        {/* Preview + Core Identity */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+          <div className="md:col-span-3 space-y-2.5">
+            <div className="rounded-lg overflow-hidden border border-[#252B36]">
+              <CoverArtwork
+                title={title || `New ${meta.singular}`}
+                creator={creator}
+                collectionType={collectionType}
+                coverUrl={coverUrl}
+                aspect={collectionType === 'music' ? 'square' : 'portrait'}
+              />
+            </div>
+            <input
+              type="url"
+              value={coverUrl}
+              onChange={(e) => setCoverUrl(e.target.value)}
+              placeholder="Cover image URL"
+              className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Title *</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Enter title"
+                  className="flex-1 px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                />
+                <button
+                  type="button"
+                  onClick={handleQuickLookup}
+                  disabled={lookingUp}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {lookingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5 text-[#D99B26]" />}
+                  Auto-fill
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Subtitle / Edition</label>
+              <input
+                type="text"
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
+                placeholder="e.g. Collector’s Hardcover, Director’s Cut"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">{meta.creatorLabel}</label>
+              <input
+                type="text"
+                value={creator}
+                onChange={(e) => setCreator(e.target.value)}
+                placeholder={meta.creatorLabel}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">{meta.publisherLabel}</label>
+              <input
+                type="text"
+                value={publisher}
+                onChange={(e) => setPublisher(e.target.value)}
+                placeholder={meta.publisherLabel}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Barcode / ISBN / UPC</label>
+              <input
+                type="text"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                placeholder="978..."
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Year</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={2100}
+                  value={releaseYear}
+                  onChange={(e) => setReleaseYear(e.target.value)}
+                  placeholder="2024"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={9999}
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Classification, Valuation & Storage */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-[#252B36]">
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Format</label>
+            <input
+              list={`formats-${collectionType}`}
+              value={format}
+              onChange={(e) => setFormat(e.target.value)}
+              placeholder={meta.defaultFormat}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+            <datalist id={`formats-${collectionType}`}>
+              {meta.formats.map((f) => (
+                <option key={f} value={f} />
+              ))}
+            </datalist>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Genre</label>
+            <input
+              type="text"
+              value={genre}
+              onChange={(e) => setGenre(e.target.value)}
+              placeholder="e.g. Science Fiction"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Storage Location</label>
+            <input
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="e.g. Study · Shelf A2"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Condition</label>
+            <select
+              value={condition}
+              onChange={(e) => setCondition(e.target.value as ConditionGrade)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            >
+              {(Object.keys(CONDITION_LABELS) as ConditionGrade[]).map((c) => (
+                <option key={c} value={c}>
+                  {CONDITION_LABELS[c]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Ownership Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as ItemStatus)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            >
+              {(Object.keys(STATUS_LABELS) as ItemStatus[]).map((s) => (
+                <option key={s} value={s}>
+                  {STATUS_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Rating (0–5)</label>
+            <input
+              type="number"
+              step="0.5"
+              min={0}
+              max={5}
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+              Purchase Price ({CURRENCY_SYMBOLS[currency]})
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              value={purchasePrice}
+              onChange={(e) => setPurchasePrice(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-medium text-[#98A2B3]">
+                Current Value ({CURRENCY_SYMBOLS[currency]})
+              </label>
+              <button
+                type="button"
+                onClick={handleEstimateValue}
+                disabled={estimating}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D99B26] hover:text-[#E6AC3C] cursor-pointer"
+              >
+                {estimating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Calculator className="w-3 h-3" />}
+                Estimate
+              </button>
+            </div>
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              value={currentValue}
+              onChange={(e) => setCurrentValue(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Purchase Date</label>
+            <input
+              type="date"
+              value={purchaseDate}
+              onChange={(e) => setPurchaseDate(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+        </div>
+
+        {/* Custom Fields */}
+        {relevantCustomFields.length > 0 && (
+          <div className="space-y-3 pt-4 border-t border-[#252B36]">
+            <h3 className="font-display text-sm font-semibold text-[#F1F3F5]">Custom Fields</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {relevantCustomFields.map((def) => {
+                const val = customFields[def.fieldKey];
+                return (
+                  <div key={def.id}>
+                    <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+                      {def.label}
+                    </label>
+                    {def.fieldType === 'boolean' ? (
+                      <label className="inline-flex items-center gap-2.5 text-sm text-[#F1F3F5] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(val)}
+                          onChange={(e) =>
+                            setCustomFields((prev) => ({ ...prev, [def.fieldKey]: e.target.checked }))
+                          }
+                          className="w-4 h-4 rounded accent-[#D99B26]"
+                        />
+                        Yes
+                      </label>
+                    ) : def.fieldType === 'select' ? (
+                      <select
+                        value={String(val ?? '')}
+                        onChange={(e) =>
+                          setCustomFields((prev) => ({ ...prev, [def.fieldKey]: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                      >
+                        <option value="">Select…</option>
+                        {(def.options || []).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type={def.fieldType === 'number' ? 'number' : def.fieldType === 'date' ? 'date' : 'text'}
+                        value={String(val ?? '')}
+                        onChange={(e) =>
+                          setCustomFields((prev) => ({
+                            ...prev,
+                            [def.fieldKey]:
+                              def.fieldType === 'number'
+                                ? e.target.value === ''
+                                  ? ''
+                                  : Number(e.target.value)
+                                : e.target.value,
+                          }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Tags & Notes */}
+        <div className="space-y-4 pt-4 border-t border-[#252B36]">
+          <div>
+            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+              Tags (comma separated, max 10)
+            </label>
+            <input
+              type="text"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              placeholder="classic, signed, steelbook"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Archival Notes</label>
+              <textarea
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Edition provenance, sleeve condition, restoration details…"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+
+            <div>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#98A2B3] mb-1.5">
+                <Lock className="w-3.5 h-3.5 text-[#D99B26]" />
+                Encrypted Private Note (AES-GCM)
+              </label>
+              <textarea
+                rows={3}
+                value={privateNote}
+                onChange={(e) => setPrivateNote(e.target.value)}
+                placeholder="Receipt numbers, insurance policy details, seller info…"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {feedback && (
+          <p className="text-xs text-[#E6AC3C] bg-[#D99B26]/10 border border-[#D99B26]/30 rounded-lg px-3.5 py-2">
+            {feedback}
+          </p>
+        )}
+
+        {/* Footer actions */}
+        <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#252B36]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg text-sm font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] transition-colors cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-sm font-semibold hover:bg-[#E6AC3C] disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+            {isNew ? 'Add to Vault' : 'Save Changes'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

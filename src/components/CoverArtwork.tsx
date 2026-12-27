@@ -1,0 +1,84 @@
+import { useState } from 'react';
+import { BookOpen, Disc3, Film, Gamepad2, Layers } from 'lucide-react';
+import { CollectionType, COLLECTION_META, isValidCoverUrl } from '../types';
+
+interface CoverArtworkProps {
+  title: string;
+  creator?: string;
+  collectionType: CollectionType;
+  coverUrl?: string;
+  aspect?: 'portrait' | 'square';
+  className?: string;
+}
+
+const FALLBACK_GRADIENTS: Record<CollectionType, string> = {
+  books: 'from-[#2A2116] via-[#17191F] to-[#111318]',
+  movies: 'from-[#182230] via-[#151821] to-[#101217]',
+  comics: 'from-[#2B1D17] via-[#19161D] to-[#111318]',
+  music: 'from-[#201C2E] via-[#16171E] to-[#101217]',
+  games: 'from-[#162722] via-[#14191D] to-[#101217]',
+};
+
+function CollectionGlyph({ type, className }: { type: CollectionType; className?: string }) {
+  switch (type) {
+    case 'books':
+      return <BookOpen className={className} />;
+    case 'movies':
+      return <Film className={className} />;
+    case 'comics':
+      return <Layers className={className} />;
+    case 'music':
+      return <Disc3 className={className} />;
+    case 'games':
+      return <Gamepad2 className={className} />;
+  }
+}
+
+export function CoverArtwork({
+  title,
+  creator,
+  collectionType,
+  coverUrl,
+  aspect = 'portrait',
+  className = '',
+}: CoverArtworkProps) {
+  const [failed, setFailed] = useState(false);
+  const canShowImg = Boolean(coverUrl && isValidCoverUrl(coverUrl) && !failed);
+  const aspectClass = aspect === 'square' ? 'aspect-square' : 'aspect-[3/4]';
+
+  if (canShowImg) {
+    return (
+      <div className={`relative overflow-hidden bg-[#111419] ${aspectClass} ${className}`}>
+        <img
+          src={coverUrl}
+          alt={`${title} cover artwork`}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+      </div>
+    );
+  }
+
+  const meta = COLLECTION_META[collectionType];
+
+  return (
+    <div
+      className={`relative overflow-hidden bg-gradient-to-br ${FALLBACK_GRADIENTS[collectionType]} border border-[#252B36]/80 flex flex-col justify-between p-4 ${aspectClass} ${className}`}
+    >
+      <div className="flex items-center justify-between text-[#98A2B3]">
+        <span className="text-[11px] font-medium tracking-wide">{meta.singular}</span>
+        <CollectionGlyph type={collectionType} className="w-4 h-4 opacity-70" />
+      </div>
+      <div className="space-y-1.5">
+        <p className="font-display text-sm font-semibold leading-snug text-[#F1F3F5] line-clamp-3">
+          {title}
+        </p>
+        {creator ? (
+          <p className="text-xs text-[#98A2B3] line-clamp-1">{creator}</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}

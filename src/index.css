@@ -1,0 +1,97 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-vault-canvas: #0d0f12;
+  --color-vault-sidebar: #111419;
+  --color-vault-surface: #151920;
+  --color-vault-elevated: #1c212a;
+  --color-vault-border: #252b36;
+  --color-vault-border-subtle: #1e232c;
+  --color-vault-amber: #d99b26;
+  --color-vault-amber-hover: #e6ac3c;
+  --color-vault-text: #f1f3f5;
+  --color-vault-muted: #98a2b3;
+  --color-vault-subtle: #667085;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: #0d0f12;
+  color: #f1f3f5;
+  font-family: var(--font-sans);
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Refined dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2c3340 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #2c3340;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #3d4657;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Style html5-qrcode scanner video inside our dark frame */
+#foliovault-qr-reader {
+  border: none !important;
+  background: #0d0f12 !important;
+}
+
+#foliovault-qr-reader video {
+  border-radius: 0.75rem;
+  object-fit: cover;
+  width: 100% !important;
+}
+
+#foliovault-qr-reader__dashboard,
+#foliovault-qr-reader__status_span {
+  display: none !important;
+}

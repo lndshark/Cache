@@ -1,0 +1,178 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, active family vault link, and application preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"] },
+        "backupSchedule": { "type": "string", "enum": ["realtime", "daily", "weekly", "manual"] },
+        "lastBackupAt": { "type": "string", "maxLength": 40 },
+        "encryptionEnabled": { "type": "boolean" },
+        "defaultView": { "type": "string", "enum": ["grid", "list", "gallery"] },
+        "preferredMetadataProviders": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "familyId", "currency", "backupSchedule", "encryptionEnabled", "defaultView", "createdAt", "updatedAt"]
+    },
+    "Family": {
+      "title": "Family",
+      "description": "Shared family vault workspace owning collections, custom field definitions, loans, and invites.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "createdAt", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Membership record granting role-based access to a family vault.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt", "updatedAt"]
+    },
+    "CollectionItem": {
+      "title": "CollectionItem",
+      "description": "Individual cataloged item belonging to books, movies, comics, music, or video games.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "collectionType": { "type": "string", "enum": ["books", "movies", "comics", "music", "games"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "creator": { "type": "string", "maxLength": 200 },
+        "publisher": { "type": "string", "maxLength": 160 },
+        "releaseYear": { "type": "number" },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "format": { "type": "string", "maxLength": 80 },
+        "genre": { "type": "string", "maxLength": 100 },
+        "condition": { "type": "string", "enum": ["mint", "near_mint", "very_good", "good", "fair", "poor"] },
+        "status": { "type": "string", "enum": ["owned", "wishlist", "ordered", "sold"] },
+        "location": { "type": "string", "maxLength": 120 },
+        "purchasePrice": { "type": "number" },
+        "currentValue": { "type": "number" },
+        "purchaseDate": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "coverUrl": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "quantity": { "type": "number" },
+        "tags": { "type": "array" },
+        "customFields": { "type": "object" },
+        "loanedTo": { "type": "string", "maxLength": 120 },
+        "loanDate": { "type": "string", "maxLength": 32 },
+        "loanDueDate": { "type": "string", "maxLength": 32 },
+        "metadataSource": { "type": "string", "maxLength": 80 },
+        "encryptedPrivateNotes": { "type": "string", "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "ownerId", "collectionType", "title", "condition", "status", "purchasePrice", "currentValue", "rating", "quantity", "createdAt", "updatedAt"]
+    },
+    "CustomFieldDef": {
+      "title": "CustomFieldDef",
+      "description": "User-defined custom field schema applied to one or all collection types.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "collectionType": { "type": "string", "enum": ["all", "books", "movies", "comics", "music", "games"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fieldKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_]+$" },
+        "fieldType": { "type": "string", "enum": ["text", "number", "date", "select", "boolean"] },
+        "options": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "ownerId", "collectionType", "label", "fieldKey", "fieldType", "createdAt", "updatedAt"]
+    },
+    "LoanRecord": {
+      "title": "LoanRecord",
+      "description": "Record of an item loaned to a friend or family member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "collectionType": { "type": "string", "enum": ["books", "movies", "comics", "music", "games"] },
+        "borrowerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "borrowerContact": { "type": "string", "maxLength": 160 },
+        "loanDate": { "type": "string", "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "returnedDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "returned"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "ownerId", "itemId", "itemTitle", "collectionType", "borrowerName", "loanDate", "status", "createdAt", "updatedAt"]
+    },
+    "FamilyInvite": {
+      "title": "FamilyInvite",
+      "description": "Email invitation to join a family vault with an assigned role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "invitedEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["editor", "viewer"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "familyName", "invitedEmail", "role", "invitedByUid", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences accessible strictly by the account owner."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Family vault root document containing ownership and workspace title."
+    },
+    "/families/{familyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Authoritative RBAC membership subcollection for the family vault."
+    },
+    "/families/{familyId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/CollectionItem" },
+      "description": "All cataloged media items belonging to the family vault."
+    },
+    "/families/{familyId}/customFieldDefs/{fieldId}": {
+      "schema": { "$ref": "#/entities/CustomFieldDef" },
+      "description": "Custom metadata field definitions for the family vault."
+    },
+    "/families/{familyId}/loans/{loanId}": {
+      "schema": { "$ref": "#/entities/LoanRecord" },
+      "description": "Active and historical item loan records for the family vault."
+    },
+    "/families/{familyId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/FamilyInvite" },
+      "description": "Pending and processed family vault invitations."
+    }
+  }
+}

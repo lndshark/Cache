@@ -1,0 +1,299 @@
+import {
+  CollectionItem,
+  CustomFieldDef,
+  FamilyRole,
+  LoanRecord,
+} from '../types';
+
+export type SqlEngine = 'sqlite' | 'mariadb';
+
+export interface StorageStatus {
+  activeEngine: SqlEngine;
+  sqlitePath: string;
+  mariadbEnvConfigured: boolean;
+  mariadbConfigured: boolean;
+  mariadbTarget: string | null;
+  needsBootstrap: boolean;
+  error?: string;
+}
+
+export interface LocalAccount {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  familyId: string;
+  role: FamilyRole;
+  currency: string;
+  backupSchedule: string;
+  lastBackupAt: string;
+  encryptionEnabled: boolean;
+  defaultView: string;
+  preferredMetadataProviders: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MariaDbPayload {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+  ssl: boolean;
+}
+
+// Held strictly in JS memory (never written to localStorage or sessionStorage).
+let memoryToken: string | null = null;
+
+export function setLocalSessionToken(token: string | null): void {
+  memoryToken = token;
+}
+
+export function getLocalSessionToken(): string | null {
+  return memoryToken;
+}
+
+async function apiJson<T>(
+  url: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (memoryToken) {
+    headers.Authorization = `Bearer ${memoryToken}`;
+  }
+  const res = await fetch(url, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export async function fetchStorageStatus(): Promise<StorageStatus> {
+  return apiJson<StorageStatus>('/api/storage/status');
+}
+
+export async function testMariaDbConnection(
+  payload: MariaDbPayload
+): Promise<{ ok: boolean; message: string }> {
+  return apiJson('/api/storage/test-mariadb', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function configureSqlStorage(
+  engine: SqlEngine,
+  mariadb?: MariaDbPayload | { useEnv: true }
+): Promise<StorageStatus> {
+  const body =
+    engine === 'sqlite'
+      ? { engine: 'sqlite' }
+      : mariadb && 'useEnv' in mariadb
+      ? { engine: 'mariadb', useEnv: true }
+      : { engine: 'mariadb', ...(mariadb || {}) };
+  return apiJson<StorageStatus>('/api/storage/configure', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function bootstrapLocalAdmin(payload: {
+  username: string;
+  email: string;
+  displayName: string;
+  password: string;
+  vaultName: string;
+}): Promise<{ token: string; user: LocalAccount; familyName: string; engine: SqlEngine }> {
+  const res = await apiJson<{
+    token: string;
+    user: LocalAccount;
+    familyName: string;
+    engine: SqlEngine;
+  }>('/api/auth/local/bootstrap', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setLocalSessionToken(res.token);
+  return res;
+}
+
+export async function loginLocalAccount(
+  identifier: string,
+  password: string
+): Promise<{ token: string; user: LocalAccount; familyName: string; engine: SqlEngine }> {
+  const res = await apiJson<{
+    token: string;
+    user: LocalAccount;
+    familyName: string;
+    engine: SqlEngine;
+  }>('/api/auth/local/login', {
+    method: 'POST',
+    body: JSON.stringify({ identifier, password }),
+  });
+  setLocalSessionToken(res.token);
+  return res;
+}
+
+export async function logoutLocalAccount(): Promise<void> {
+  try {
+    if (memoryToken) {
+      await apiJson('/api/auth/local/logout', { method: 'POST' });
+    }
+  } finally {
+    setLocalSessionToken(null);
+  }
+}
+
+export async function updateLocalProfile(updates: Record<string, unknown>): Promise<LocalAccount> {
+  const res = await apiJson<{ user: LocalAccount }>('/api/auth/local/me', {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+  return res.user;
+}
+
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  await apiJson('/api/auth/local/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+export async function fetchLocalVault(): Promise<{
+  familyName: string;
+  items: CollectionItem[];
+  customFieldDefs: CustomFieldDef[];
+  loans: LoanRecord[];
+  users: LocalAccount[];
+  engine: SqlEngine;
+}> {
+  return apiJson('/api/local/vault');
+}
+
+export async function renameLocalFamily(name: string): Promise<void> {
+  await apiJson('/api/local/family', {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function createLocalUser(payload: {
+  username: string;
+  email: string;
+  displayName: string;
+  password: string;
+  role: FamilyRole;
+}): Promise<LocalAccount> {
+  const res = await apiJson<{ user: LocalAccount }>('/api/local/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.user;
+}
+
+export async function updateLocalUser(
+  uid: string,
+  updates: { displayName?: string; role?: FamilyRole; newPassword?: string }
+): Promise<LocalAccount> {
+  const res = await apiJson<{ user: LocalAccount }>(`/api/local/users/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+  return res.user;
+}
+
+export async function deleteLocalUser(uid: string): Promise<void> {
+  await apiJson(`/api/local/users/${encodeURIComponent(uid)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function saveLocalSqlItem(
+  item: CollectionItem,
+  isNew: boolean
+): Promise<CollectionItem> {
+  const url = isNew ? '/api/local/items' : `/api/local/items/${encodeURIComponent(item.id)}`;
+  const res = await apiJson<{ item: CollectionItem }>(url, {
+    method: isNew ? 'POST' : 'PUT',
+    body: JSON.stringify(item),
+  });
+  return res.item;
+}
+
+export async function deleteLocalSqlItem(id: string): Promise<void> {
+  await apiJson(`/api/local/items/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function bulkImportLocalSqlItems(
+  items: CollectionItem[],
+  customFieldDefs: CustomFieldDef[] = []
+): Promise<{ count: number; items: CollectionItem[] }> {
+  return apiJson('/api/local/items/bulk', {
+    method: 'POST',
+    body: JSON.stringify({ items, customFieldDefs }),
+  });
+}
+
+export async function saveLocalSqlCustomField(def: CustomFieldDef): Promise<CustomFieldDef> {
+  const res = await apiJson<{ field: CustomFieldDef }>('/api/local/custom-fields', {
+    method: 'POST',
+    body: JSON.stringify(def),
+  });
+  return res.field;
+}
+
+export async function deleteLocalSqlCustomField(id: string): Promise<void> {
+  await apiJson(`/api/local/custom-fields/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createLocalSqlLoan(payload: {
+  id: string;
+  itemId: string;
+  borrowerName: string;
+  borrowerContact?: string;
+  loanDate: string;
+  dueDate?: string;
+  notes?: string;
+}): Promise<LoanRecord> {
+  const res = await apiJson<{ loan: LoanRecord }>('/api/local/loans', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.loan;
+}
+
+export async function returnLocalSqlLoan(loanId: string): Promise<{ returnedDate: string }> {
+  return apiJson(`/api/local/loans/${encodeURIComponent(loanId)}/return`, {
+    method: 'POST',
+  });
+}
+
+export async function saveProviderApiKey(
+  envVar: string,
+  apiKey: string
+): Promise<{ ok: boolean; envVar: string; configured: boolean; source: 'env' | 'settings' | 'none'; maskedHint: string | null }> {
+  return apiJson('/api/providers/keys', {
+    method: 'PUT',
+    body: JSON.stringify({ envVar, apiKey }),
+  });
+}
+
+export async function deleteProviderApiKey(
+  envVar: string
+): Promise<{ ok: boolean; envVar: string; configured: boolean; source: 'env' | 'settings' | 'none'; maskedHint: string | null }> {
+  return apiJson(`/api/providers/keys/${encodeURIComponent(envVar)}`, {
+    method: 'DELETE',
+  });
+}

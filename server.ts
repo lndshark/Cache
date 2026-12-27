@@ -1,0 +1,714 @@
+import 'dotenv/config';
+import express, { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createLocalSqlRouter } from './server/routes.ts';
+import { getEffectiveProviderKey, getProviderKeyMeta } from './server/secrets.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+type CollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
+
+interface MetadataCandidate {
+  title: string;
+  subtitle?: string;
+  creator?: string;
+  publisher?: string;
+  releaseYear?: number;
+  barcode?: string;
+  format?: string;
+  genre?: string;
+  coverUrl?: string;
+  estimatedValue?: number;
+  metadataSource: string;
+  notes?: string;
+}
+
+const ALLOWED_TYPES = new Set<CollectionType>(['books', 'movies', 'comics', 'music', 'games']);
+
+const CONDITION_MULTIPLIER: Record<string, number> = {
+  mint: 1.35,
+  near_mint: 1.15,
+  very_good: 0.95,
+  good: 0.72,
+  fair: 0.5,
+  poor: 0.3,
+};
+
+const BASELINE_VALUES: Record<CollectionType, number> = {
+  books: 22,
+  movies: 24,
+  comics: 18,
+  music: 32,
+  games: 55,
+};
+
+function sanitizeText(val: unknown, maxLen = 200): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLen);
+}
+
+function sanitizeImageUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 580) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().replace(/^http:\/\//, 'https://');
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function parseYear(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && raw >= 1800 && raw <= 2100) return Math.round(raw);
+  if (typeof raw === 'string') {
+    const match = raw.match(/\b(18|19|20)\d{2}\b/);
+    if (match) return Number(match[0]);
+  }
+  return undefined;
+}
+
+async function fetchJsonWithTimeout(url: string, headers: Record<string, string> = {}, timeoutMs = 6500): Promise<any> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Cache/1.0 (https://cache.local)',
+        ...headers,
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function lookupBooks(query: string, barcode: string): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const searchKey = barcode || query;
+  if (!searchKey) return results;
+
+  // Open Library ISBN direct lookup if barcode provided
+  if (barcode && /^[0-9Xx\-]{8,17}$/.test(barcode)) {
+    const cleanIsbn = barcode.replace(/[^0-9Xx]/g, '');
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanIsbn)}&format=json&jscmd=data`
+      );
+      const entry = data?.[`ISBN:${cleanIsbn}`];
+      if (entry && entry.title) {
+        results.push({
+          title: sanitizeText(entry.title, 200),
+          subtitle: sanitizeText(entry.subtitle, 200),
+          creator: sanitizeText((entry.authors || []).map((a: any) => a.name).join(', '), 180),
+          publisher: sanitizeText((entry.publishers || []).map((p: any) => p.name).join(', '), 140),
+          releaseYear: parseYear(entry.publish_date),
+          barcode: cleanIsbn,
+          format: entry.physical_format ? sanitizeText(entry.physical_format, 60) : 'Hardcover',
+          genre: sanitizeText((entry.subjects || []).slice(0, 2).map((s: any) => s.name).join(', '), 90),
+          coverUrl: sanitizeImageUrl(entry.cover?.large || entry.cover?.medium),
+          estimatedValue: 26,
+          metadataSource: 'Open Library',
+        });
+      }
+    } catch {
+      // Fallback to search below
+    }
+  }
+
+  // Open Library Search
+  if (results.length < 4) {
+    try {
+      const q = barcode ? `isbn:${barcode.replace(/[^0-9Xx]/g, '')}` : query;
+      const data = await fetchJsonWithTimeout(
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=6&fields=title,subtitle,author_name,publisher,first_publish_year,isbn,cover_i,subject`
+      );
+      for (const doc of data?.docs || []) {
+        const isbn = Array.isArray(doc.isbn) ? doc.isbn[0] : barcode;
+        results.push({
+          title: sanitizeText(doc.title, 200),
+          subtitle: sanitizeText(doc.subtitle, 200),
+          creator: sanitizeText((doc.author_name || []).slice(0, 3).join(', '), 180),
+          publisher: sanitizeText((doc.publisher || [])[0], 140),
+          releaseYear: parseYear(doc.first_publish_year),
+          barcode: sanitizeText(isbn, 40),
+          format: 'Hardcover',
+          genre: sanitizeText((doc.subject || [])[0], 90),
+          coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(String(doc.cover_i))}-L.jpg` : '',
+          estimatedValue: 24,
+          metadataSource: 'Open Library',
+        });
+      }
+    } catch {
+      // Continue to Google Books
+    }
+  }
+
+  // Google Books API (uses optional server key from .env or Settings)
+  try {
+    const gQuery = barcode ? `isbn:${barcode.replace(/[^0-9Xx]/g, '')}` : query;
+    const googleBooksKey = await getEffectiveProviderKey('GOOGLE_BOOKS_API_KEY');
+    const keyParam = googleBooksKey
+      ? `&key=${encodeURIComponent(googleBooksKey)}`
+      : '';
+    const data = await fetchJsonWithTimeout(
+      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(gQuery)}&maxResults=5${keyParam}`
+    );
+    for (const item of data?.items || []) {
+      const info = item.volumeInfo || {};
+      const sale = item.saleInfo || {};
+      const isbnObj = (info.industryIdentifiers || []).find((i: any) => i.type === 'ISBN_13') ||
+        (info.industryIdentifiers || [])[0];
+      const price = typeof sale?.listPrice?.amount === 'number' ? Math.round(sale.listPrice.amount * 100) / 100 : undefined;
+      results.push({
+        title: sanitizeText(info.title, 200),
+        subtitle: sanitizeText(info.subtitle, 200),
+        creator: sanitizeText((info.authors || []).join(', '), 180),
+        publisher: sanitizeText(info.publisher, 140),
+        releaseYear: parseYear(info.publishedDate),
+        barcode: sanitizeText(isbnObj?.identifier || barcode, 40),
+        format: info.printType === 'MAGAZINE' ? 'Magazine' : 'Paperback',
+        genre: sanitizeText((info.categories || [])[0], 90),
+        coverUrl: sanitizeImageUrl(info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail),
+        estimatedValue: price ?? 22,
+        metadataSource: 'Google Books',
+        notes: sanitizeText(info.description, 320),
+      });
+    }
+  } catch {
+    // Graceful partial result return
+  }
+
+  return deduplicateResults(results).slice(0, 8);
+}
+
+async function lookupMovies(query: string, barcode: string): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const term = query || barcode;
+  if (!term) return results;
+
+  // TMDB if server key is configured (.env or Settings)
+  const tmdbKey = await getEffectiveProviderKey('TMDB_API_KEY');
+  if (tmdbKey && query) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(query)}&page=1`
+      );
+      for (const m of (data?.results || []).slice(0, 6)) {
+        results.push({
+          title: sanitizeText(m.title, 200),
+          creator: '',
+          publisher: 'TMDB Catalog',
+          releaseYear: parseYear(m.release_date),
+          barcode: barcode,
+          format: '4K UHD Blu-ray',
+          genre: 'Film',
+          coverUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : '',
+          estimatedValue: 26,
+          metadataSource: 'TMDB',
+          notes: sanitizeText(m.overview, 320),
+        });
+      }
+    } catch {
+      // Fallback to iTunes
+    }
+  }
+
+  // iTunes Movie Search (no API key required)
+  try {
+    const data = await fetchJsonWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=movie&entity=movie&limit=6`
+    );
+    for (const r of data?.results || []) {
+      const art = typeof r.artworkUrl100 === 'string' ? r.artworkUrl100.replace('100x100bb', '600x600bb') : '';
+      results.push({
+        title: sanitizeText(r.trackName || r.collectionName, 200),
+        creator: sanitizeText(r.artistName, 180),
+        publisher: sanitizeText(r.contentAdvisoryRating ? `Rated ${r.contentAdvisoryRating}` : 'Studio Release', 120),
+        releaseYear: parseYear(r.releaseDate),
+        barcode: barcode,
+        format: 'Blu-ray',
+        genre: sanitizeText(r.primaryGenreName, 90),
+        coverUrl: sanitizeImageUrl(art),
+        estimatedValue: typeof r.trackPrice === 'number' && r.trackPrice > 0 ? Math.max(15, Math.round(r.trackPrice + 8)) : 22,
+        metadataSource: 'iTunes Catalog',
+        notes: sanitizeText(r.shortDescription || r.longDescription, 320),
+      });
+    }
+  } catch {
+    // Graceful fallback
+  }
+
+  return deduplicateResults(results).slice(0, 8);
+}
+
+async function lookupMusic(query: string, barcode: string): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const term = query || barcode;
+  if (!term) return results;
+
+  // Discogs if token configured (.env or Settings)
+  const discogsToken = await getEffectiveProviderKey('DISCOGS_TOKEN');
+  if (discogsToken) {
+    try {
+      const param = barcode ? `barcode=${encodeURIComponent(barcode)}` : `q=${encodeURIComponent(query)}&type=release`;
+      const data = await fetchJsonWithTimeout(
+        `https://api.discogs.com/database/search?${param}&per_page=5`,
+        { Authorization: `Discogs token=${discogsToken}` }
+      );
+      for (const r of data?.results || []) {
+        const parts = String(r.title || '').split(' - ');
+        results.push({
+          title: sanitizeText(parts.slice(1).join(' - ') || r.title, 200),
+          creator: sanitizeText(parts.length > 1 ? parts[0] : '', 180),
+          publisher: sanitizeText((r.label || [])[0], 140),
+          releaseYear: parseYear(r.year),
+          barcode: sanitizeText((r.barcode || [])[0] || barcode, 40),
+          format: sanitizeText((r.format || []).slice(0, 2).join(' ') || 'Vinyl LP', 60),
+          genre: sanitizeText((r.genre || [])[0], 90),
+          coverUrl: sanitizeImageUrl(r.cover_image),
+          estimatedValue: 34,
+          metadataSource: 'Discogs',
+        });
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  // iTunes Album Search (real artwork + retail price, no key required)
+  try {
+    const data = await fetchJsonWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=album&limit=6`
+    );
+    for (const r of data?.results || []) {
+      const art = typeof r.artworkUrl100 === 'string' ? r.artworkUrl100.replace('100x100bb', '600x600bb') : '';
+      results.push({
+        title: sanitizeText(r.collectionName, 200),
+        creator: sanitizeText(r.artistName, 180),
+        publisher: sanitizeText(r.copyright, 140),
+        releaseYear: parseYear(r.releaseDate),
+        barcode: barcode,
+        format: 'Vinyl LP',
+        genre: sanitizeText(r.primaryGenreName, 90),
+        coverUrl: sanitizeImageUrl(art),
+        estimatedValue: typeof r.collectionPrice === 'number' && r.collectionPrice > 0 ? Math.max(24, Math.round(r.collectionPrice * 2.5)) : 32,
+        metadataSource: 'iTunes Catalog',
+      });
+    }
+  } catch {
+    // Fallback to MusicBrainz
+  }
+
+  // MusicBrainz (supports barcode query!)
+  if (results.length < 4) {
+    try {
+      const mbQuery = barcode ? `barcode:${barcode.replace(/[^0-9]/g, '')}` : query;
+      const data = await fetchJsonWithTimeout(
+        `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(mbQuery)}&fmt=json&limit=5`
+      );
+      for (const rel of data?.releases || []) {
+        const artist = (rel['artist-credit'] || []).map((a: any) => a.name).join(', ');
+        const label = (rel['label-info'] || [])[0]?.label?.name || '';
+        const format = (rel.media || [])[0]?.format || 'Vinyl LP';
+        results.push({
+          title: sanitizeText(rel.title, 200),
+          creator: sanitizeText(artist, 180),
+          publisher: sanitizeText(label, 140),
+          releaseYear: parseYear(rel.date),
+          barcode: sanitizeText(rel.barcode || barcode, 40),
+          format: sanitizeText(format, 60),
+          genre: '',
+          coverUrl: '',
+          estimatedValue: 30,
+          metadataSource: 'MusicBrainz',
+        });
+      }
+    } catch {
+      // Graceful fallback
+    }
+  }
+
+  return deduplicateResults(results).slice(0, 8);
+}
+
+async function lookupComics(query: string, barcode: string): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const term = query || barcode;
+  if (!term) return results;
+
+  // Comic Vine if key configured (.env or Settings)
+  const comicVineKey = await getEffectiveProviderKey('COMICVINE_API_KEY');
+  if (comicVineKey && query) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://comicvine.gamespot.com/api/search/?api_key=${encodeURIComponent(comicVineKey)}&format=json&resources=volume,issue&query=${encodeURIComponent(query)}&limit=6`
+      );
+      for (const item of data?.results || []) {
+        results.push({
+          title: sanitizeText(item.name || item.volume?.name, 200),
+          subtitle: item.issue_number ? `Issue #${sanitizeText(String(item.issue_number), 20)}` : '',
+          creator: sanitizeText(item.publisher?.name, 140),
+          publisher: sanitizeText(item.publisher?.name, 140),
+          releaseYear: parseYear(item.start_year || item.cover_date),
+          barcode,
+          format: item.resource_type === 'issue' ? 'Single Issue' : 'Trade Paperback',
+          genre: 'Comic',
+          coverUrl: sanitizeImageUrl(item.image?.medium_url || item.image?.small_url),
+          estimatedValue: 22,
+          metadataSource: 'Comic Vine',
+        });
+      }
+    } catch {
+      // Fallback to Open Library
+    }
+  }
+
+  // Open Library graphic novels / comics lookup
+  const olBooks = await lookupBooks(query ? `${query} comic` : '', barcode);
+  for (const b of olBooks) {
+    results.push({
+      ...b,
+      format: b.format === 'Hardcover' ? 'Hardcover Omnibus' : 'Trade Paperback',
+      genre: b.genre || 'Graphic Novel',
+    });
+  }
+
+  return deduplicateResults(results).slice(0, 8);
+}
+
+async function lookupGames(query: string, barcode: string): Promise<MetadataCandidate[]> {
+  const results: MetadataCandidate[] = [];
+  const term = query || barcode;
+  if (!term) return results;
+
+  // RAWG API if server key configured (.env or Settings)
+  const rawgKey = await getEffectiveProviderKey('RAWG_API_KEY');
+  if (rawgKey && query) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://api.rawg.io/api/games?key=${encodeURIComponent(rawgKey)}&search=${encodeURIComponent(query)}&page_size=6`
+      );
+      for (const g of data?.results || []) {
+        results.push({
+          title: sanitizeText(g.name, 200),
+          creator: sanitizeText((g.parent_platforms || []).slice(0, 2).map((p: any) => p.platform?.name).join(' / '), 140),
+          publisher: '',
+          releaseYear: parseYear(g.released),
+          barcode,
+          format: 'Physical Edition',
+          genre: sanitizeText((g.genres || []).slice(0, 2).map((x: any) => x.name).join(', '), 90),
+          coverUrl: sanitizeImageUrl(g.background_image),
+          estimatedValue: 59,
+          metadataSource: 'RAWG',
+        });
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  // iTunes Software/Games fallback for real titles & artwork without API keys
+  try {
+    const data = await fetchJsonWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=software&entity=software&limit=5`
+    );
+    for (const r of data?.results || []) {
+      const art = typeof r.artworkUrl512 === 'string'
+        ? r.artworkUrl512
+        : typeof r.artworkUrl100 === 'string'
+        ? r.artworkUrl100.replace('100x100bb', '512x512bb')
+        : '';
+      results.push({
+        title: sanitizeText(r.trackName, 200),
+        creator: sanitizeText(r.sellerName || r.artistName, 180),
+        publisher: sanitizeText(r.sellerName, 140),
+        releaseYear: parseYear(r.releaseDate),
+        barcode,
+        format: 'Standard Edition',
+        genre: sanitizeText(r.primaryGenreName, 90),
+        coverUrl: sanitizeImageUrl(art),
+        estimatedValue: 50,
+        metadataSource: 'App Catalog',
+      });
+    }
+  } catch {
+    // Graceful fallback
+  }
+
+  return deduplicateResults(results).slice(0, 8);
+}
+
+function deduplicateResults(items: MetadataCandidate[]): MetadataCandidate[] {
+  const seen = new Set<string>();
+  const out: MetadataCandidate[] = [];
+  for (const item of items) {
+    if (!item.title) continue;
+    const key = `${item.title.toLowerCase()}|${(item.creator || '').toLowerCase()}|${item.releaseYear || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '256kb' }));
+
+  // Minimal security headers compatible with iframe preview
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, service: 'cache' });
+  });
+
+  app.use('/api', createLocalSqlRouter());
+
+  app.get('/api/providers/status', async (_req: Request, res: Response) => {
+    const [googleBooks, tmdb, discogs, comicvine, rawg] = await Promise.all([
+      getProviderKeyMeta('GOOGLE_BOOKS_API_KEY'),
+      getProviderKeyMeta('TMDB_API_KEY'),
+      getProviderKeyMeta('DISCOGS_TOKEN'),
+      getProviderKeyMeta('COMICVINE_API_KEY'),
+      getProviderKeyMeta('RAWG_API_KEY'),
+    ]);
+
+    res.json({
+      providers: [
+        {
+          id: 'openlibrary',
+          name: 'Open Library',
+          collections: ['books', 'comics'],
+          requiresKey: false,
+          configured: true,
+          keySource: 'none',
+          maskedHint: null,
+          envVar: null,
+          description: 'ISBN barcode lookups, bibliographic records, and cover artwork.',
+        },
+        {
+          id: 'googlebooks',
+          name: 'Google Books',
+          collections: ['books'],
+          requiresKey: false,
+          configured: true,
+          enhancedKeyConfigured: googleBooks.configured,
+          keySource: googleBooks.source,
+          maskedHint: googleBooks.maskedHint,
+          envVar: 'GOOGLE_BOOKS_API_KEY',
+          description: 'Book descriptions, categories, and retail list prices.',
+        },
+        {
+          id: 'itunes',
+          name: 'iTunes Catalog',
+          collections: ['movies', 'music', 'games'],
+          requiresKey: false,
+          configured: true,
+          keySource: 'none',
+          maskedHint: null,
+          envVar: null,
+          description: 'High-resolution artwork, release dates, genres, and reference pricing.',
+        },
+        {
+          id: 'musicbrainz',
+          name: 'MusicBrainz',
+          collections: ['music'],
+          requiresKey: false,
+          configured: true,
+          keySource: 'none',
+          maskedHint: null,
+          envVar: null,
+          description: 'Open discography database with UPC/EAN barcode resolution.',
+        },
+        {
+          id: 'tmdb',
+          name: 'TMDB (The Movie Database)',
+          collections: ['movies'],
+          requiresKey: true,
+          configured: tmdb.configured,
+          keySource: tmdb.source,
+          maskedHint: tmdb.maskedHint,
+          envVar: 'TMDB_API_KEY',
+          description: 'Detailed movie posters, casts, and production metadata.',
+        },
+        {
+          id: 'discogs',
+          name: 'Discogs',
+          collections: ['music'],
+          requiresKey: true,
+          configured: discogs.configured,
+          keySource: discogs.source,
+          maskedHint: discogs.maskedHint,
+          envVar: 'DISCOGS_TOKEN',
+          description: 'Vinyl pressing variants, catalog numbers, and collector records.',
+        },
+        {
+          id: 'comicvine',
+          name: 'Comic Vine',
+          collections: ['comics'],
+          requiresKey: true,
+          configured: comicvine.configured,
+          keySource: comicvine.source,
+          maskedHint: comicvine.maskedHint,
+          envVar: 'COMICVINE_API_KEY',
+          description: 'Issue numbers, volumes, story arcs, and publisher records.',
+        },
+        {
+          id: 'rawg',
+          name: 'RAWG Video Games',
+          collections: ['games'],
+          requiresKey: true,
+          configured: rawg.configured,
+          keySource: rawg.source,
+          maskedHint: rawg.maskedHint,
+          envVar: 'RAWG_API_KEY',
+          description: 'Platform metadata, screenshots, genres, and release history.',
+        },
+      ],
+    });
+  });
+
+  app.get('/api/metadata/lookup', async (req: Request, res: Response) => {
+    const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;
+    const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
+    const q = sanitizeText(req.query.q, 160);
+    const barcode = sanitizeText(req.query.barcode, 40).replace(/[^0-9A-Za-z\-]/g, '');
+
+    if (!q && !barcode) {
+      res.status(400).json({ error: 'Provide a search query or barcode.' });
+      return;
+    }
+
+    try {
+      let results: MetadataCandidate[] = [];
+      if (type === 'books') results = await lookupBooks(q, barcode);
+      else if (type === 'movies') results = await lookupMovies(q, barcode);
+      else if (type === 'music') results = await lookupMusic(q, barcode);
+      else if (type === 'comics') results = await lookupComics(q, barcode);
+      else if (type === 'games') results = await lookupGames(q, barcode);
+
+      res.json({ type, query: q, barcode, results });
+    } catch {
+      res.status(502).json({ error: 'Unable to reach external metadata providers right now.', results: [] });
+    }
+  });
+
+  app.get('/api/metadata/valuation', (req: Request, res: Response) => {
+    const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;
+    const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
+    const condition = sanitizeText(req.query.condition, 24).toLowerCase();
+    const format = sanitizeText(req.query.format, 60).toLowerCase();
+    const purchaseRaw = Number(req.query.purchasePrice || 0);
+    const purchasePrice = Number.isFinite(purchaseRaw) && purchaseRaw > 0 && purchaseRaw <= 1000000 ? purchaseRaw : 0;
+    const yearRaw = Number(req.query.releaseYear || 0);
+    const releaseYear = Number.isFinite(yearRaw) && yearRaw >= 1850 && yearRaw <= 2100 ? yearRaw : new Date().getFullYear();
+
+    const base = purchasePrice > 0 ? purchasePrice : BASELINE_VALUES[type];
+    const condFactor = CONDITION_MULTIPLIER[condition] ?? 0.9;
+    const formatBonus =
+      format.includes('first edition') || format.includes('collector') || format.includes('steelbook') || format.includes('omnibus') || format.includes('limited')
+        ? 1.45
+        : format.includes('vinyl') || format.includes('4k') || format.includes('hardcover')
+        ? 1.18
+        : 1.0;
+    const ageYears = Math.max(0, new Date().getFullYear() - releaseYear);
+    const vintageFactor = ageYears >= 30 ? 1.55 : ageYears >= 15 ? 1.22 : ageYears >= 5 ? 1.05 : 0.96;
+
+    const midpoint = Math.round(base * condFactor * formatBonus * vintageFactor * 100) / 100;
+    const low = Math.round(midpoint * 0.82 * 100) / 100;
+    const high = Math.round(midpoint * 1.24 * 100) / 100;
+
+    res.json({
+      estimatedValue: midpoint,
+      low,
+      high,
+      methodology: 'Reference estimate adjusted for format, age, and condition.',
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      appType: 'spa',
+    });
+    // Vite 8 injects /@vite/client in middleware mode and still invokes
+    // transport.connect() toward port 24678 even with server.hmr/ws set to false.
+    // Short-circuit the underlying WebSocket transport so connect() resolves cleanly
+    // (marking the transport connected for callers like vite-plugin-pwa) without
+    // opening a socket or throwing SendBeforeConnectError.
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace(
+            'await wsTransport.connect(handlers);',
+            'return; /* HMR WebSocket disabled in middleware mode */'
+          )
+          .replace(
+            'await wsTransport.disconnect();',
+            '/* HMR WebSocket disconnect disabled in middleware mode */'
+          )
+          .replace(
+            'wsTransport.send(data);',
+            '/* HMR WebSocket send disabled in middleware mode */'
+          );
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Cache server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start Cache server:', err);
+  process.exit(1);
+});

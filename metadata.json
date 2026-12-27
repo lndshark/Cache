@@ -1,0 +1,6 @@
+{
+  "name": "Cache",
+  "description": "Archival collection manager for books, movies, comics, music, and video games with barcode scanning, metadata lookup, encrypted local offline cache, and family cloud sync.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

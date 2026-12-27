@@ -1,0 +1,505 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive Helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 200 && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalUrl(val) {
+      return val is string && val.size() <= 600 && (
+        val == '' ||
+        val.matches('^https?://.*') ||
+        val.matches('^/src/assets/.*') ||
+        val.matches('^/assets/.*')
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function memberPath(familyId, uid) {
+      return /databases/$(database)/documents/families/$(familyId)/members/$(uid);
+    }
+
+    function isFamilyMember(familyId) {
+      return isVerifiedUser() && exists(memberPath(familyId, request.auth.uid));
+    }
+
+    function memberRole(familyId) {
+      return get(memberPath(familyId, request.auth.uid)).data.role;
+    }
+
+    function isFamilyOwner(familyId) {
+      return isFamilyMember(familyId) && memberRole(familyId) == 'owner';
+    }
+
+    function isFamilyEditor(familyId) {
+      return isFamilyMember(familyId) && (memberRole(familyId) == 'owner' || memberRole(familyId) == 'editor');
+    }
+
+    function isCollectionType(t) {
+      return t in ['books', 'movies', 'comics', 'music', 'games'];
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'familyId', 'currency',
+          'backupSchedule', 'encryptionEnabled', 'defaultView',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'familyId', 'currency',
+          'backupSchedule', 'lastBackupAt', 'encryptionEnabled',
+          'defaultView', 'preferredMetadataProviders', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && isValidEmail(data.email)
+        && isValidId(data.familyId)
+        && data.currency in ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY']
+        && data.backupSchedule in ['realtime', 'daily', 'weekly', 'manual']
+        && (!('lastBackupAt' in data) || isValidString(data.lastBackupAt, 0, 40))
+        && data.encryptionEnabled is bool
+        && data.defaultView in ['grid', 'list', 'gallery']
+        && (!('preferredMetadataProviders' in data) || (
+          data.preferredMetadataProviders is list &&
+          data.preferredMetadataProviders.size() <= 10 &&
+          (data.preferredMetadataProviders.size() == 0 || data.preferredMetadataProviders[0] is string)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamily(data, familyId) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.id == familyId
+        && isValidId(data.id)
+        && isValidString(data.name, 1, 100)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'inviteId', 'joinedAt', 'updatedAt'])
+        && data.uid == memberId
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && data.role in ['owner', 'editor', 'viewer']
+        && (!('inviteId' in data) || isValidId(data.inviteId))
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollectionItem(data, familyId, itemId) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'ownerId', 'collectionType', 'title',
+          'condition', 'status', 'purchasePrice', 'currentValue',
+          'rating', 'quantity', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'ownerId', 'collectionType', 'title',
+          'subtitle', 'creator', 'publisher', 'releaseYear', 'barcode',
+          'format', 'genre', 'condition', 'status', 'location',
+          'purchasePrice', 'currentValue', 'purchaseDate', 'rating',
+          'coverUrl', 'notes', 'quantity', 'tags', 'customFields',
+          'loanedTo', 'loanDate', 'loanDueDate', 'metadataSource',
+          'encryptedPrivateNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.id == itemId
+        && data.familyId == familyId
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && isValidId(data.ownerId)
+        && isCollectionType(data.collectionType)
+        && isValidString(data.title, 1, 240)
+        && (!('subtitle' in data) || isValidString(data.subtitle, 0, 240))
+        && (!('creator' in data) || isValidString(data.creator, 0, 200))
+        && (!('publisher' in data) || isValidString(data.publisher, 0, 160))
+        && (!('releaseYear' in data) || (data.releaseYear is number && data.releaseYear >= 0 && data.releaseYear <= 2100))
+        && (!('barcode' in data) || isValidString(data.barcode, 0, 64))
+        && (!('format' in data) || isValidString(data.format, 0, 80))
+        && (!('genre' in data) || isValidString(data.genre, 0, 100))
+        && data.condition in ['mint', 'near_mint', 'very_good', 'good', 'fair', 'poor']
+        && data.status in ['owned', 'wishlist', 'ordered', 'sold']
+        && (!('location' in data) || isValidString(data.location, 0, 120))
+        && data.purchasePrice is number && data.purchasePrice >= 0 && data.purchasePrice <= 10000000
+        && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 10000000
+        && (!('purchaseDate' in data) || isValidString(data.purchaseDate, 0, 32))
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && (!('coverUrl' in data) || isValidOptionalUrl(data.coverUrl))
+        && (!('notes' in data) || isValidString(data.notes, 0, 2000))
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 9999
+        && (!('tags' in data) || (
+          data.tags is list &&
+          data.tags.size() <= 10 &&
+          (data.tags.size() == 0 || data.tags[0] is string)
+        ))
+        && (!('customFields' in data) || (
+          data.customFields is map &&
+          data.customFields.keys().size() <= 20
+        ))
+        && (!('loanedTo' in data) || isValidString(data.loanedTo, 0, 120))
+        && (!('loanDate' in data) || isValidString(data.loanDate, 0, 32))
+        && (!('loanDueDate' in data) || isValidString(data.loanDueDate, 0, 32))
+        && (!('metadataSource' in data) || isValidString(data.metadataSource, 0, 80))
+        && (!('encryptedPrivateNotes' in data) || isValidString(data.encryptedPrivateNotes, 0, 12000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomFieldDef(data, familyId, fieldId) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'ownerId', 'collectionType',
+          'label', 'fieldKey', 'fieldType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'ownerId', 'collectionType',
+          'label', 'fieldKey', 'fieldType', 'options', 'createdAt', 'updatedAt'
+        ])
+        && data.id == fieldId
+        && data.familyId == familyId
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && isValidId(data.ownerId)
+        && data.collectionType in ['all', 'books', 'movies', 'comics', 'music', 'games']
+        && isValidString(data.label, 1, 80)
+        && data.fieldKey is string && data.fieldKey.size() >= 1 && data.fieldKey.size() <= 64 && data.fieldKey.matches('^[a-zA-Z0-9_]+$')
+        && data.fieldType in ['text', 'number', 'date', 'select', 'boolean']
+        && (!('options' in data) || (
+          data.options is list &&
+          data.options.size() <= 20 &&
+          (data.options.size() == 0 || data.options[0] is string)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLoanRecord(data, familyId, loanId) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'ownerId', 'itemId', 'itemTitle',
+          'collectionType', 'borrowerName', 'loanDate', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'ownerId', 'itemId', 'itemTitle',
+          'collectionType', 'borrowerName', 'borrowerContact',
+          'loanDate', 'dueDate', 'returnedDate', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id == loanId
+        && data.familyId == familyId
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && isValidId(data.ownerId)
+        && isValidId(data.itemId)
+        && isValidString(data.itemTitle, 1, 240)
+        && isCollectionType(data.collectionType)
+        && isValidString(data.borrowerName, 1, 120)
+        && (!('borrowerContact' in data) || isValidString(data.borrowerContact, 0, 160))
+        && isValidString(data.loanDate, 1, 32)
+        && (!('dueDate' in data) || isValidString(data.dueDate, 0, 32))
+        && (!('returnedDate' in data) || isValidString(data.returnedDate, 0, 32))
+        && data.status in ['active', 'returned']
+        && (!('notes' in data) || isValidString(data.notes, 0, 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyInvite(data, familyId, inviteId) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'familyName', 'invitedEmail',
+          'role', 'invitedByUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'familyName', 'invitedEmail',
+          'role', 'invitedByUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == inviteId
+        && data.familyId == familyId
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && isValidString(data.familyName, 1, 100)
+        && isValidEmail(data.invitedEmail)
+        && data.role in ['editor', 'viewer']
+        && isValidId(data.invitedByUid)
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Users (Strict PII Isolation) ----
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'familyId', 'currency', 'backupSchedule',
+          'lastBackupAt', 'encryptionEnabled', 'defaultView',
+          'preferredMetadataProviders', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // ---- Families ----
+    match /families/{familyId} {
+      allow get: if isValidId(familyId) && isFamilyMember(familyId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(familyId)
+        && isValidFamily(incoming(), familyId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(familyId, request.auth.uid));
+      allow update: if isValidId(familyId)
+        && isValidFamily(incoming(), familyId)
+        && isFamilyOwner(familyId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isValidId(familyId) && isFamilyOwner(familyId);
+
+      // ---- Family Members (Authoritative RBAC Source of Truth) ----
+      match /members/{memberId} {
+        allow get: if isValidId(familyId) && isValidId(memberId) && (
+          isFamilyMember(familyId) || (isVerifiedUser() && request.auth.uid == memberId)
+        );
+        allow list: if isValidId(familyId) && isFamilyMember(familyId);
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberId)
+          && isValidFamilyMember(incoming(), memberId)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              memberId == request.auth.uid
+              && incoming().role == 'owner'
+              && existsAfter(/databases/$(database)/documents/families/$(familyId))
+              && getAfter(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid
+            )
+            || (
+              memberId == request.auth.uid
+              && ('inviteId' in incoming())
+              && exists(/databases/$(database)/documents/families/$(familyId)/invites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/families/$(familyId)/invites/$(incoming().inviteId)).data.status == 'pending'
+              && get(/databases/$(database)/documents/families/$(familyId)/invites/$(incoming().inviteId)).data.invitedEmail == request.auth.token.email
+              && incoming().role == get(/databases/$(database)/documents/families/$(familyId)/invites/$(incoming().inviteId)).data.role
+              && getAfter(/databases/$(database)/documents/families/$(familyId)/invites/$(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+        allow update: if isValidId(familyId)
+          && isValidId(memberId)
+          && isValidFamilyMember(incoming(), memberId)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isFamilyOwner(familyId)
+              && memberId != request.auth.uid
+              && incoming().role in ['editor', 'viewer']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            )
+            || (
+              isFamilyMember(familyId)
+              && memberId == request.auth.uid
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(familyId) && isValidId(memberId) && (
+          (isFamilyOwner(familyId) && memberId != request.auth.uid) ||
+          (isFamilyMember(familyId) && memberId == request.auth.uid && existing().role != 'owner')
+        );
+      }
+
+      // ---- Collection Items ----
+      match /items/{itemId} {
+        allow get: if isValidId(familyId) && isValidId(itemId) && isFamilyMember(familyId);
+        allow list: if isValidId(familyId) && isFamilyMember(familyId);
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(itemId)
+          && isValidCollectionItem(incoming(), familyId, itemId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyEditor(familyId);
+        allow update: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(itemId)
+          && isValidCollectionItem(incoming(), familyId, itemId)
+          && isFamilyEditor(familyId)
+          && incoming().id == existing().id
+          && incoming().familyId == existing().familyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'collectionType', 'title', 'subtitle', 'creator', 'publisher',
+            'releaseYear', 'barcode', 'format', 'genre', 'condition', 'status',
+            'location', 'purchasePrice', 'currentValue', 'purchaseDate',
+            'rating', 'coverUrl', 'notes', 'quantity', 'tags', 'customFields',
+            'loanedTo', 'loanDate', 'loanDueDate', 'metadataSource',
+            'encryptedPrivateNotes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(familyId) && isValidId(itemId) && isFamilyEditor(familyId);
+      }
+
+      // ---- Custom Field Definitions ----
+      match /customFieldDefs/{fieldId} {
+        allow get: if isValidId(familyId) && isValidId(fieldId) && isFamilyMember(familyId);
+        allow list: if isValidId(familyId) && isFamilyMember(familyId);
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(fieldId)
+          && isValidCustomFieldDef(incoming(), familyId, fieldId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyEditor(familyId);
+        allow update: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(fieldId)
+          && isValidCustomFieldDef(incoming(), familyId, fieldId)
+          && isFamilyEditor(familyId)
+          && incoming().id == existing().id
+          && incoming().familyId == existing().familyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'collectionType', 'label', 'fieldType', 'options', 'updatedAt'
+          ]);
+        allow delete: if isValidId(familyId) && isValidId(fieldId) && isFamilyEditor(familyId);
+      }
+
+      // ---- Loans ----
+      match /loans/{loanId} {
+        allow get: if isValidId(familyId) && isValidId(loanId) && isFamilyMember(familyId);
+        allow list: if isValidId(familyId) && isFamilyMember(familyId);
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(loanId)
+          && isValidLoanRecord(incoming(), familyId, loanId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyEditor(familyId)
+          && exists(/databases/$(database)/documents/families/$(familyId)/items/$(incoming().itemId));
+        allow update: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(loanId)
+          && isValidLoanRecord(incoming(), familyId, loanId)
+          && isFamilyEditor(familyId)
+          && incoming().id == existing().id
+          && incoming().familyId == existing().familyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().itemId == existing().itemId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (existing().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'borrowerName', 'borrowerContact', 'dueDate', 'returnedDate', 'status', 'notes', 'updatedAt'
+            ]))
+            || (isFamilyOwner(familyId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'notes', 'updatedAt'
+            ]))
+          );
+        allow delete: if isValidId(familyId) && isValidId(loanId) && isFamilyOwner(familyId);
+      }
+
+      // ---- Family Invites ----
+      match /invites/{inviteId} {
+        allow get: if isValidId(familyId) && isValidId(inviteId) && (
+          isFamilyOwner(familyId) ||
+          (isVerifiedUser() && existing().invitedEmail == request.auth.token.email)
+        );
+        allow list: if isValidId(familyId) && isFamilyOwner(familyId);
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(inviteId)
+          && isValidFamilyInvite(incoming(), familyId, inviteId)
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId);
+        allow update: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(inviteId)
+          && isValidFamilyInvite(incoming(), familyId, inviteId)
+          && incoming().id == existing().id
+          && incoming().familyId == existing().familyId
+          && incoming().invitedEmail == existing().invitedEmail
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'pending'
+          && (
+            (isFamilyOwner(familyId) && incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            || (
+              incoming().status == 'accepted'
+              && existing().invitedEmail == request.auth.token.email
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              && existsAfter(memberPath(familyId, request.auth.uid))
+            )
+          );
+        allow delete: if isValidId(familyId) && isValidId(inviteId) && isFamilyOwner(familyId);
+      }
+    }
+  }
+}
