@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
+  Building2,
   Check,
   CheckSquare,
+  FolderKanban,
   GalleryVerticalEnd,
+  GitMerge,
   Heart,
+  Layers,
   LayoutGrid,
   List,
   Plus,
@@ -29,6 +33,8 @@ import {
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { ComicsGroupedView } from './ComicsGroupedView';
+import { ComicGroupMode } from '../lib/comicGrouping';
 
 interface CollectionBrowserProps {
   items: CollectionItem[];
@@ -71,6 +77,7 @@ export function CollectionBrowser({
   const [conditionFilter, setConditionFilter] = useState<'all' | ConditionGrade>('all');
   const [locationFilter, setLocationFilter] = useState('all');
   const [sortBy, setSortBy] = useState<SortKey>('newest');
+  const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -80,6 +87,9 @@ export function CollectionBrowser({
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
   const [clearCollectionConfirmOpen, setClearCollectionConfirmOpen] = useState(false);
 
+  const showComicGrouping = activeCollection === 'comics' && !wishlistOnly;
+  const isComicsGrouped = showComicGrouping && comicGroupMode !== 'none';
+
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
   }, [activeCollection, wishlistOnly, search, statusFilter, typeFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
@@ -88,6 +98,9 @@ export function CollectionBrowser({
     // Exit selection mode and clear picks when switching collection/wishlist tabs
     setSelectMode(false);
     setSelectedIds(new Set());
+    if (activeCollection !== 'comics' || wishlistOnly) {
+      setComicGroupMode('none');
+    }
   }, [activeCollection, wishlistOnly]);
 
   useEffect(() => {
@@ -249,6 +262,17 @@ export function CollectionBrowser({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectMany = (ids: string[], select: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (select) next.add(id);
+        else next.delete(id);
+      }
       return next;
     });
   };
@@ -429,53 +453,93 @@ export function CollectionBrowser({
         </div>
       )}
 
-      {/* Quick Status Split Tabs (separate Owned, Loaned, and Wishlist) */}
+      {/* Quick Status Split Tabs (+ Comics Grouping Switcher) */}
       {!wishlistOnly && (
-        <div
-          className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
-          role="tablist"
-          aria-label="Filter items by acquisition status"
-        >
-          {(
-            [
-              { id: 'all', label: 'All', count: statusCounts.all },
-              { id: 'owned', label: 'Owned', count: statusCounts.owned },
-              { id: 'loaned', label: 'Loaned', count: statusCounts.loaned },
-              { id: 'wishlist', label: 'Wishlist', count: statusCounts.wishlist },
-            ] as const
-          ).map((tab) => {
-            const active = statusFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setStatusFilter(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-[#D99B26] text-[#0D0F12]'
-                    : 'text-[#98A2B3] hover:text-[#F1F3F5]'
-                }`}
-              >
-                {tab.id === 'wishlist' && (
-                  <Heart
-                    className={`w-3.5 h-3.5 ${
-                      active ? 'fill-[#0D0F12]' : tab.count > 0 ? 'text-[#D99B26]' : ''
-                    }`}
-                  />
-                )}
-                {tab.label}
-                <span
-                  className={`font-mono tabular-nums text-[11px] ${
-                    active ? 'text-[#0D0F12]/75' : 'text-[#667085]'
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+            role="tablist"
+            aria-label="Filter items by acquisition status"
+          >
+            {(
+              [
+                { id: 'all', label: 'All', count: statusCounts.all },
+                { id: 'owned', label: 'Owned', count: statusCounts.owned },
+                { id: 'loaned', label: 'Loaned', count: statusCounts.loaned },
+                { id: 'wishlist', label: 'Wishlist', count: statusCounts.wishlist },
+              ] as const
+            ).map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#D99B26] text-[#0D0F12]'
+                      : 'text-[#98A2B3] hover:text-[#F1F3F5]'
                   }`}
                 >
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
+                  {tab.id === 'wishlist' && (
+                    <Heart
+                      className={`w-3.5 h-3.5 ${
+                        active ? 'fill-[#0D0F12]' : tab.count > 0 ? 'text-[#D99B26]' : ''
+                      }`}
+                    />
+                  )}
+                  {tab.label}
+                  <span
+                    className={`font-mono tabular-nums text-[11px] ${
+                      active ? 'text-[#0D0F12]/75' : 'text-[#667085]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showComicGrouping && (
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+              role="tablist"
+              aria-label="Group comics view"
+            >
+              {(
+                [
+                  { id: 'none', label: 'Issues', icon: LayoutGrid },
+                  { id: 'title', label: 'By Title', icon: Layers },
+                  { id: 'family', label: 'Title Groups', icon: FolderKanban },
+                  { id: 'crossover', label: 'Crossovers', icon: GitMerge },
+                  { id: 'publisher', label: 'Publishers', icon: Building2 },
+                ] as const
+              ).map((tab) => {
+                const active = comicGroupMode === tab.id;
+                const TabIcon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setComicGroupMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D99B26]/15 text-[#E6AC3C] border border-[#D99B26]/45'
+                        : 'text-[#98A2B3] hover:text-[#F1F3F5] border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -584,22 +648,24 @@ export function CollectionBrowser({
             </button>
           )}
 
-          <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
-              aria-label="Sort collection"
-              className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
-            >
-              <option value="newest" className="bg-[#151920]">Recently Updated</option>
-              <option value="title" className="bg-[#151920]">Title A–Z</option>
-              <option value="year_desc" className="bg-[#151920]">Release Year</option>
-              <option value="value_desc" className="bg-[#151920]">Highest Value</option>
-              <option value="purchase_desc" className="bg-[#151920]">Purchase Price</option>
-              <option value="rating_desc" className="bg-[#151920]">Highest Rated</option>
-            </select>
-          </div>
+          {!isComicsGrouped && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                aria-label="Sort collection"
+                className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
+              >
+                <option value="newest" className="bg-[#151920]">Recently Updated</option>
+                <option value="title" className="bg-[#151920]">Title A–Z</option>
+                <option value="year_desc" className="bg-[#151920]">Release Year</option>
+                <option value="value_desc" className="bg-[#151920]">Highest Value</option>
+                <option value="purchase_desc" className="bg-[#151920]">Purchase Price</option>
+                <option value="rating_desc" className="bg-[#151920]">Highest Rated</option>
+              </select>
+            </div>
+          )}
 
           <div
             className="inline-flex items-center p-1 bg-[#151920] border border-[#252B36] rounded-lg"
@@ -615,11 +681,14 @@ export function CollectionBrowser({
             ).map(({ id, icon: Icon, label }) => (
               <button
                 key={id}
-                onClick={() => onViewLayoutChange(id)}
+                onClick={() => {
+                  if (isComicsGrouped) setComicGroupMode('none');
+                  onViewLayoutChange(id);
+                }}
                 title={`${label} view`}
                 aria-label={`${label} view`}
                 className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                  viewLayout === id
+                  !isComicsGrouped && viewLayout === id
                     ? 'bg-[#D99B26] text-[#0D0F12]'
                     : 'text-[#98A2B3] hover:text-[#F1F3F5]'
                 }`}
@@ -736,6 +805,18 @@ export function CollectionBrowser({
             Adjust your search terms or clear active status, condition, and location filters.
           </p>
         </div>
+      ) : isComicsGrouped ? (
+        <ComicsGroupedView
+          items={filteredItems}
+          mode={comicGroupMode as Exclude<ComicGroupMode, 'none'>}
+          currency={currency}
+          selectMode={selectMode}
+          canEdit={canEdit}
+          selectedIds={selectedIds}
+          onSelectItem={onSelectItem}
+          onToggleSelectItem={toggleItemSelected}
+          onToggleSelectMany={toggleSelectMany}
+        />
       ) : viewLayout === 'grid' ? (
         /* Grid View */
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
@@ -959,7 +1040,7 @@ export function CollectionBrowser({
         </div>
       )}
 
-      {remainingCount > 0 && (
+      {!isComicsGrouped && remainingCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#252B36]">
           <p className="text-xs text-[#98A2B3] font-mono tabular-nums">
             Showing {visibleItems.length.toLocaleString()} of {filteredItems.length.toLocaleString()} items
