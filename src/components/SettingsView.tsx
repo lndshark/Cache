@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   CloudUpload,
@@ -19,11 +19,10 @@ import {
   CustomFieldType,
   ProviderStatus,
   ViewLayout,
-  formatMoney,
   makeSafeId,
   sanitizeFieldKey,
 } from '../types';
-import { ImportParseResult, parseImportFileDetailed } from '../lib/exportImport';
+import { CsvImportModal } from './CsvImportModal';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
 interface SettingsViewProps {
@@ -106,14 +105,8 @@ export function SettingsView({
   const [cfType, setCfType] = useState<CustomFieldType>('text');
   const [cfOptions, setCfOptions] = useState('');
 
-  // Import state
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const [importPreview, setImportPreview] = useState<ImportParseResult | null>(null);
-  const [importFileName, setImportFileName] = useState('');
-  const [skipDuplicates, setSkipDuplicates] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
-  const [importError, setImportError] = useState('');
+  // Import modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
     books: existingItems.filter((i) => i.collectionType === 'books').length,
@@ -171,30 +164,6 @@ export function SettingsView({
   const flash = (msg: string) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(''), 4000);
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImportError('');
-    try {
-      const text = await file.text();
-      const parsed = parseImportFileDetailed(text, file.name, familyId, ownerId, existingItems);
-      setImportFileName(file.name);
-      setSkipDuplicates(false);
-      setImportProgress(null);
-      if (parsed.items.length === 0) {
-        setImportPreview(null);
-        flash('No valid rows found in file.');
-      } else {
-        setImportPreview(parsed);
-      }
-    } catch {
-      setImportPreview(null);
-      setImportError('Could not parse file. Use a valid CSV (including CLZ Comics exports) or Cache JSON backup.');
-    } finally {
-      if (fileRef.current) fileRef.current.value = '';
-    }
   };
 
   const handleCreateCustomField = async (e: React.FormEvent) => {
@@ -492,7 +461,7 @@ export function SettingsView({
         <div>
           <h2 className="font-display text-base font-semibold text-[#F1F3F5]">Data Import & Export</h2>
           <p className="text-xs text-[#98A2B3] mt-0.5">
-            Import or export Cache CSV/JSON backups, or round-trip CLZ CSV spreadsheets for Comics, Albums, Books, Games, and Movies.
+            Import CSV/JSON catalogs, paste lists of ISBN/UPC barcodes for automatic metadata lookup, or export CLZ-compatible spreadsheets.
           </p>
         </div>
 
@@ -512,23 +481,13 @@ export function SettingsView({
             Export JSON Backup
           </button>
           {canEdit && (
-            <>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".csv,.json"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-              <button
-                onClick={() => fileRef.current?.click()}
-                disabled={importing}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-60 cursor-pointer"
-              >
-                <Upload className="w-4 h-4" />
-                Import CSV / JSON
-              </button>
-            </>
+            <button
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              Import CSV / Barcodes
+            </button>
           )}
         </div>
 
@@ -562,130 +521,16 @@ export function SettingsView({
           })}
         </div>
 
-        {importError && (
-          <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
-            {importError}
-          </p>
-        )}
-
-        {importPreview && (() => {
-          const totalDuplicates = importPreview.inFileDuplicateCount + importPreview.existingDuplicateCount;
-          const itemsToImport = skipDuplicates
-            ? importPreview.items.filter((item) => !importPreview.duplicateIds.has(item.id))
-            : importPreview.items;
-          const pct =
-            importProgress && importProgress.total > 0
-              ? Math.round((importProgress.done / importProgress.total) * 100)
-              : 0;
-
-          return (
-            <div className="rounded-lg bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <p className="text-xs text-[#F1F3F5]">
-                    Detected <span className="font-semibold text-[#D99B26]">{importPreview.formatLabel}</span>
-                    {importFileName ? (
-                      <span className="text-[#98A2B3]"> · {importFileName}</span>
-                    ) : null}
-                  </p>
-                  <p className="text-xs text-[#98A2B3]">
-                    <span className="font-mono font-semibold text-[#F1F3F5]">
-                      {itemsToImport.length.toLocaleString()}
-                    </span>{' '}
-                    item{itemsToImport.length === 1 ? '' : 's'} ready to import
-                    {importPreview.skippedRows > 0
-                      ? ` · ${importPreview.skippedRows.toLocaleString()} empty/invalid skipped`
-                      : ''}
-                    {importPreview.format === 'clz_comics_csv' && importPreview.totalCoverPrice > 0
-                      ? ` · Cover total ${formatMoney(importPreview.totalCoverPrice, currency)}`
-                      : ''}
-                  </p>
-                  {importPreview.format === 'clz_comics_csv' && !importPreview.hasValuationColumnsPopulated && (
-                    <p className="text-[11px] text-[#98A2B3]">
-                      CovrPrice Value, My Value, and Value columns are empty in this file, so Cover Price is used as the initial Estimated Value.
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    disabled={importing}
-                    onClick={() => {
-                      setImportPreview(null);
-                      setImportProgress(null);
-                      setImportError('');
-                    }}
-                    className="px-3 py-1.5 text-xs text-[#98A2B3] hover:text-[#F1F3F5] disabled:opacity-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    disabled={importing || itemsToImport.length === 0}
-                    onClick={async () => {
-                      setImporting(true);
-                      setImportError('');
-                      setImportProgress({ done: 0, total: itemsToImport.length });
-                      try {
-                        await onImportItems(itemsToImport, importPreview.customFieldDefs, (done, total) => {
-                          setImportProgress({ done, total });
-                        });
-                        flash(`Imported ${itemsToImport.length.toLocaleString()} items.`);
-                        setImportPreview(null);
-                        setImportProgress(null);
-                      } catch (err) {
-                        setImportError(err instanceof Error ? err.message : 'Import failed. Please try again.');
-                      } finally {
-                        setImporting(false);
-                      }
-                    }}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-50 cursor-pointer"
-                  >
-                    {importing
-                      ? `Importing ${pct}%…`
-                      : `Confirm Import (${itemsToImport.length.toLocaleString()})`}
-                  </button>
-                </div>
-              </div>
-
-              {totalDuplicates > 0 && (
-                <label className="flex items-center gap-2 text-xs text-[#F1F3F5] pt-2 border-t border-[#1E232C] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={skipDuplicates}
-                    disabled={importing}
-                    onChange={(e) => setSkipDuplicates(e.target.checked)}
-                    className="w-4 h-4 rounded accent-[#D99B26]"
-                  />
-                  <span>
-                    Skip duplicates ({totalDuplicates.toLocaleString()} detected:{' '}
-                    {importPreview.inFileDuplicateCount > 0
-                      ? `${importPreview.inFileDuplicateCount.toLocaleString()} within file`
-                      : ''}
-                    {importPreview.inFileDuplicateCount > 0 && importPreview.existingDuplicateCount > 0 ? ', ' : ''}
-                    {importPreview.existingDuplicateCount > 0
-                      ? `${importPreview.existingDuplicateCount.toLocaleString()} already in vault`
-                      : ''}
-                    )
-                  </span>
-                </label>
-              )}
-
-              {importing && importProgress && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="h-1.5 w-full rounded-full bg-[#1C212A] overflow-hidden">
-                    <div
-                      className="h-full bg-[#D99B26] transition-all duration-150"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">
-                    Imported {importProgress.done.toLocaleString()} of {importProgress.total.toLocaleString()} items
-                  </p>
-                </div>
-              )}
-            </div>
-          );
-        })()}
+        <CsvImportModal
+          open={importModalOpen}
+          currency={currency}
+          familyId={familyId}
+          ownerId={ownerId}
+          existingItems={existingItems}
+          onClose={() => setImportModalOpen(false)}
+          onImportItems={onImportItems}
+          onSuccess={flash}
+        />
       </section>
 
       {/* External Metadata Services & Server-Side Keys */}
