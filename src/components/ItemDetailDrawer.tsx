@@ -22,6 +22,7 @@ import {
   CustomFieldDef,
   MetadataCandidate,
   STATUS_LABELS,
+  ValuationHistoryEntry,
   formatMoney,
 } from '../types';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
@@ -41,6 +42,7 @@ import {
   MarketValuationPanel,
   MarketValuationResult,
 } from './MarketValuationPanel';
+import { ItemValuationTrend } from './ItemValuationTrend';
 
 interface ItemDetailDrawerProps {
   item: CollectionItem | null;
@@ -48,12 +50,14 @@ interface ItemDetailDrawerProps {
   customFieldDefs: CustomFieldDef[];
   canEdit: boolean;
   encryptionPassphrase?: string;
+  valuationHistory?: ValuationHistoryEntry[];
+  valuationHistoryLoading?: boolean;
   onClose: () => void;
   onEdit: (item: CollectionItem) => void;
   onDelete: (item: CollectionItem) => void;
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
-  onSyncSave?: (item: CollectionItem) => Promise<void>;
+  onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
 }
 
 export function ItemDetailDrawer({
@@ -62,6 +66,8 @@ export function ItemDetailDrawer({
   customFieldDefs,
   canEdit,
   encryptionPassphrase,
+  valuationHistory = [],
+  valuationHistoryLoading = false,
   onClose,
   onEdit,
   onDelete,
@@ -251,11 +257,14 @@ export function ItemDetailDrawer({
     setMarketError('');
     setMarketMsg('');
     try {
-      await onSyncSave({
-        ...item,
-        currentValue: Math.max(0, value),
-        updatedAt: new Date().toISOString(),
-      });
+      await onSyncSave(
+        {
+          ...item,
+          currentValue: Math.max(0, value),
+          updatedAt: new Date().toISOString(),
+        },
+        sourceLabel
+      );
       setMarketMsg(`Updated value to ${formatMoney(value, currency)} (${sourceLabel}).`);
     } catch {
       setMarketError('Could not save updated value.');
@@ -386,6 +395,13 @@ export function ItemDetailDrawer({
               </p>
             </div>
           </div>
+
+          <ItemValuationTrend
+            item={item}
+            history={valuationHistory}
+            loading={valuationHistoryLoading}
+            currency={currency}
+          />
 
           {canEdit && onSyncSave && (
             <div className="flex items-center justify-between gap-2 pt-0.5">

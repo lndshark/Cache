@@ -30,6 +30,7 @@ import {
   LoanRecord,
   MetadataCandidate,
   UserProfile,
+  ValuationHistoryEntry,
   ViewLayout,
   makeSafeId,
 } from './types';
@@ -43,6 +44,7 @@ import {
   deleteLocalSqlCustomField,
   deleteLocalSqlItem,
   deleteLocalUser,
+  fetchLocalItemValuationHistory,
   fetchLocalVault,
   fetchStorageStatus,
   LocalAccount,
@@ -56,6 +58,13 @@ import {
   updateLocalProfile,
   updateLocalUser,
 } from './lib/localSqlClient';
+import {
+  clearLocalValuationHistory,
+  deleteLocalValuationHistory,
+  getLocalValuationHistory,
+  recordLocalBulkValuationEntries,
+  recordLocalValuationEntry,
+} from './lib/valuationHistory';
 import {
   getLastBackupTimestamp,
   loadEncryptedSnapshot,
@@ -261,15 +270,66 @@ export default function App() {
     if (s) setStorageStatus(s);
   };
 
-  const handleSaveItem = async (item: CollectionItem, isNew: boolean) => {
+  const [selectedItemHistory, setSelectedItemHistory] = useState<ValuationHistoryEntry[]>([]);
+  const [selectedItemHistoryLoading, setSelectedItemHistoryLoading] = useState(false);
+
+  const loadSelectedItemHistory = useCallback(
+    async (target: CollectionItem | null) => {
+      if (!target) {
+        setSelectedItemHistory([]);
+        setSelectedItemHistoryLoading(false);
+        return;
+      }
+      if (!isSqlMode) {
+        setSelectedItemHistory(getLocalValuationHistory(target.id));
+        setSelectedItemHistoryLoading(false);
+        return;
+      }
+      setSelectedItemHistoryLoading(true);
+      try {
+        const rows = await fetchLocalItemValuationHistory(target.id);
+        setSelectedItemHistory(rows);
+      } catch {
+        setSelectedItemHistory([]);
+      } finally {
+        setSelectedItemHistoryLoading(false);
+      }
+    },
+    [isSqlMode]
+  );
+
+  useEffect(() => {
+    void loadSelectedItemHistory(selectedItem);
+  }, [selectedItem?.id, selectedItem?.currentValue, loadSelectedItemHistory]);
+
+  const handleSaveItem = async (
+    item: CollectionItem,
+    isNew: boolean,
+    valuationSource?: string
+  ) => {
+    const previous = isNew ? null : items.find((x) => x.id === item.id) || null;
     if (isSqlMode) {
-      const saved = await saveLocalSqlItem(item, isNew);
+      const saved = await saveLocalSqlItem(item, isNew, valuationSource);
       setItems((prev) => (isNew ? [saved, ...prev] : prev.map((x) => (x.id === saved.id ? saved : x))));
-      if (selectedItem?.id === saved.id) setSelectedItem(saved);
+      if (selectedItem?.id === saved.id) {
+        setSelectedItem(saved);
+        void loadSelectedItemHistory(saved);
+      }
       return;
     }
+    recordLocalValuationEntry(
+      item.id,
+      previous ? previous.currentValue : null,
+      previous?.updatedAt || previous?.createdAt,
+      previous?.metadataSource,
+      item.currentValue,
+      valuationSource || (isNew ? item.metadataSource || 'Initial Entry' : 'Manual Edit')
+    );
     setItems((prev) => (isNew ? [item, ...prev] : prev.map((x) => (x.id === item.id ? item : x))));
-    if (selectedItem?.id === item.id) setSelectedItem(item);
+    if (selectedItem?.id === item.id) {
+      setSelectedItem(item);
+      setSelectedItemHistory(getLocalValuationHistory(item.id));
+    }
   };
 
   const handleDeleteItem = async (item: CollectionItem) => {
@@ -278,6 +338,7 @@ export default function App() {
       setItems((prev) => prev.filter((x) => x.id !== item.id));
       setLoans((prev) => prev.filter((l) => l.itemId !== item.id));
     } else {
+      deleteLocalValuationHistory([item.id]);
       setItems((prev) => prev.filter((x) => x.id !== item.id));
     }
     setSelectedItem(null);
@@ -289,6 +350,8 @@ export default function App() {
 
     if (isSqlMode) {
       await bulkDeleteLocalSqlItems(ids);
+    } else {
+      deleteLocalValuationHistory(ids);
     }
     setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
     setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
@@ -331,6 +394,8 @@ export default function App() {
         );
       }
     } else {
+      if (scope === 'all') clearLocalValuationHistory();
+      else deleteLocalValuationHistory(targetItemIds);
       setItems((prev) =>
         scope === 'all' ? [] : prev.filter((i) => i.collectionType !== scope)
       );
@@ -544,6 +609,7 @@ export default function App() {
         await bulkImportLocalSqlItems(chunk, !sentDefs ? incomingFieldDefs : [], {
           upsert: true,
           updateMode: 'valuations',
+          valuationSource: 'CSV Valuation Update',
         });
         sentDefs = true;
         completed += chunk.length;
@@ -561,13 +627,46 @@ export default function App() {
         });
       }
       setItems((prev) => {
+        const prevById = new Map(prev.map((it) => [it.id, it]));
         const updatesById = new Map(updatedItems.map((u) => [u.id, u]));
+        const historyChanges: Array<{
+          itemId: string;
+          prevValue: number | null;
+          prevDate?: string;
+          prevSource?: string;
+          nextValue: number;
+          nextSource: string;
+        }> = [];
+        for (const u of updatedItems) {
+          const existing = prevById.get(u.id);
+          if (existing) {
+            historyChanges.push({
+              itemId: u.id,
+              prevValue: existing.currentValue,
+              prevDate: existing.updatedAt || existing.createdAt,
+              prevSource: existing.metadataSource,
+              nextValue: u.currentValue,
+              nextSource: 'CSV Valuation Update',
+            });
+          }
+        }
         const nextExisting =
           updatesById.size > 0
             ? prev.map((it) => updatesById.get(it.id) ?? it)
             : prev;
         const existingIds = new Set(nextExisting.map((it) => it.id));
         const trulyNew = imported.filter((it) => !existingIds.has(it.id));
+        for (const n of trulyNew) {
+          if (n.currentValue > 0) {
+            historyChanges.push({
+              itemId: n.id,
+              prevValue: null,
+              nextValue: n.currentValue,
+              nextSource: n.metadataSource || 'CSV Import',
+            });
+          }
+        }
+        recordLocalBulkValuationEntries(historyChanges);
         return trulyNew.length > 0 ? [...trulyNew, ...nextExisting] : nextExisting;
       });
       onProgress?.(totalOps, totalOps);
@@ -1012,6 +1111,8 @@ export default function App() {
         customFieldDefs={customFieldDefs}
         canEdit={canEdit}
         encryptionPassphrase={sessionPassphrase || undefined}
+        valuationHistory={selectedItemHistory}
+        valuationHistoryLoading={selectedItemHistoryLoading}
         onClose={() => setSelectedItem(null)}
         onEdit={(item) => {
           setSelectedItem(null);
@@ -1021,7 +1122,7 @@ export default function App() {
         onDelete={handleDeleteItem}
         onLoanItem={handleCreateLoan}
         onReturnLoan={handleReturnByItem}
-        onSyncSave={(updated) => handleSaveItem(updated, false)}
+        onSyncSave={(updated, valuationSource) => handleSaveItem(updated, false, valuationSource)}
       />
     </div>
     </MetadataSyncProvider>

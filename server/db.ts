@@ -185,6 +185,19 @@ class SqliteAdapter implements SqlAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_loans_family ON loans(family_id);
 
+      CREATE TABLE IF NOT EXISTS item_valuation_history (
+        id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        value REAL NOT NULL,
+        source TEXT NOT NULL DEFAULT 'Manual Edit',
+        recorded_at TEXT NOT NULL,
+        FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
+        FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_val_hist_item ON item_valuation_history(family_id, item_id, recorded_at);
+
       CREATE TABLE IF NOT EXISTS app_settings (
         setting_key TEXT PRIMARY KEY,
         setting_value TEXT NOT NULL,
@@ -355,6 +368,17 @@ class MariaDbAdapter implements SqlAdapter {
         INDEX idx_loans_family (family_id),
         CONSTRAINT fk_loans_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
         CONSTRAINT fk_loans_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS item_valuation_history (
+        id VARCHAR(128) PRIMARY KEY,
+        family_id VARCHAR(128) NOT NULL,
+        item_id VARCHAR(128) NOT NULL,
+        value DECIMAL(14,2) NOT NULL,
+        source VARCHAR(80) NOT NULL DEFAULT 'Manual Edit',
+        recorded_at VARCHAR(40) NOT NULL,
+        INDEX idx_val_hist_item (family_id, item_id, recorded_at),
+        CONSTRAINT fk_val_hist_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
+        CONSTRAINT fk_val_hist_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS app_settings (
         setting_key VARCHAR(128) PRIMARY KEY,

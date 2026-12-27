@@ -3,6 +3,7 @@ import {
   CustomFieldDef,
   FamilyRole,
   LoanRecord,
+  ValuationHistoryEntry,
 } from '../types';
 
 export type SqlEngine = 'sqlite' | 'mariadb';
@@ -218,14 +219,25 @@ export async function deleteLocalUser(uid: string): Promise<void> {
 
 export async function saveLocalSqlItem(
   item: CollectionItem,
-  isNew: boolean
+  isNew: boolean,
+  valuationSource?: string
 ): Promise<CollectionItem> {
   const url = isNew ? '/api/local/items' : `/api/local/items/${encodeURIComponent(item.id)}`;
+  const body = valuationSource ? { ...item, valuationSource } : item;
   const res = await apiJson<{ item: CollectionItem }>(url, {
     method: isNew ? 'POST' : 'PUT',
-    body: JSON.stringify(item),
+    body: JSON.stringify(body),
   });
   return res.item;
+}
+
+export async function fetchLocalItemValuationHistory(
+  itemId: string
+): Promise<ValuationHistoryEntry[]> {
+  const res = await apiJson<{ history: ValuationHistoryEntry[] }>(
+    `/api/local/items/${encodeURIComponent(itemId)}/valuation-history`
+  );
+  return Array.isArray(res?.history) ? res.history : [];
 }
 
 export async function deleteLocalSqlItem(id: string): Promise<void> {
@@ -267,7 +279,7 @@ export async function deleteLocalSqlCollection(
 export async function bulkImportLocalSqlItems(
   items: CollectionItem[],
   customFieldDefs: CustomFieldDef[] = [],
-  options?: { upsert?: boolean; updateMode?: 'valuations' | 'full' }
+  options?: { upsert?: boolean; updateMode?: 'valuations' | 'full'; valuationSource?: string }
 ): Promise<{ count: number; updatedCount?: number; items?: CollectionItem[] }> {
   return apiJson('/api/local/items/bulk', {
     method: 'POST',
@@ -276,6 +288,7 @@ export async function bulkImportLocalSqlItems(
       customFieldDefs,
       ...(options?.upsert ? { upsert: true } : {}),
       ...(options?.updateMode ? { updateMode: options.updateMode } : {}),
+      ...(options?.valuationSource ? { valuationSource: options.valuationSource } : {}),
     }),
   });
 }

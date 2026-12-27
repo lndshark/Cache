@@ -84,6 +84,14 @@ export interface LoanRecord {
   updatedAt?: string;
 }
 
+export interface ValuationHistoryEntry {
+  id: string;
+  itemId: string;
+  value: number;
+  source: string;
+  recordedAt: string;
+}
+
 export interface FamilyMember {
   uid: string;
   displayName: string;

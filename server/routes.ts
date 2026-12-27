@@ -738,6 +738,59 @@ export function createLocalSqlRouter(): Router {
     }
   });
 
+  async function recordValuationSnapshot(
+    db: Awaited<ReturnType<typeof storageManager.getAdapter>>,
+    familyId: string,
+    itemId: string,
+    value: number,
+    source: string,
+    recordedAt: string
+  ) {
+    const safeVal = cleanNum(value, 0, 10000000, 0);
+    const safeSource = cleanStr(source, 80) || 'Manual Edit';
+    await db.run(
+      `INSERT INTO item_valuation_history (id, family_id, item_id, value, source, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [makeServerId('vh'), familyId, itemId, safeVal, safeSource, recordedAt]
+    );
+  }
+
+  async function recordValuationChange(
+    db: Awaited<ReturnType<typeof storageManager.getAdapter>>,
+    familyId: string,
+    itemId: string,
+    prevValue: number,
+    prevRecordedAt: string,
+    prevSource: string,
+    nextValue: number,
+    nextSource: string,
+    now: string
+  ) {
+    const safePrev = cleanNum(prevValue, 0, 10000000, 0);
+    const safeNext = cleanNum(nextValue, 0, 10000000, 0);
+    if (Math.abs(safeNext - safePrev) <= 0.001) return;
+
+    const existingCountRow = await db.get<{ cnt: number }>(
+      'SELECT COUNT(*) as cnt FROM item_valuation_history WHERE family_id = ? AND item_id = ?',
+      [familyId, itemId]
+    );
+    if (Number(existingCountRow?.cnt || 0) === 0 && safePrev > 0) {
+      const baselineTime =
+        prevRecordedAt && prevRecordedAt < now
+          ? prevRecordedAt
+          : new Date(Date.now() - 1000).toISOString();
+      await recordValuationSnapshot(
+        db,
+        familyId,
+        itemId,
+        safePrev,
+        prevSource || 'Prior Value',
+        baselineTime
+      );
+    }
+    await recordValuationSnapshot(db, familyId, itemId, safeNext, nextSource, now);
+  }
+
   // ---- SQL Items CRUD ----
   async function insertOrUpdateItem(
     db: Awaited<ReturnType<typeof storageManager.getAdapter>>,
@@ -745,13 +798,35 @@ export function createLocalSqlRouter(): Router {
     ownerId: string,
     raw: Record<string, unknown>,
     isNew: boolean,
-    existingId?: string
+    existingId?: string,
+    valuationSourceOverride?: string
   ) {
     const id = existingId || cleanId(raw.id) || makeServerId('item');
     const colType = VALID_TYPES.has(String(raw.collectionType)) ? String(raw.collectionType) : 'books';
     const condition = VALID_CONDITIONS.has(String(raw.condition)) ? String(raw.condition) : 'near_mint';
     const status = VALID_STATUSES.has(String(raw.status)) ? String(raw.status) : 'owned';
     const now = new Date().toISOString();
+    const nextCurrentValue = cleanNum(raw.currentValue, 0, 10000000, 0);
+    const metaSource = cleanStr(raw.metadataSource, 80) || 'Manual Entry';
+    const valSource = cleanStr(valuationSourceOverride || raw.valuationSource, 80);
+
+    let prevRow: {
+      current_value: number;
+      updated_at: string;
+      created_at: string;
+      metadata_source: string;
+    } | null = null;
+    if (!isNew) {
+      prevRow = await db.get<{
+        current_value: number;
+        updated_at: string;
+        created_at: string;
+        metadata_source: string;
+      }>(
+        'SELECT current_value, updated_at, created_at, metadata_source FROM items WHERE id = ? AND family_id = ?',
+        [id, familyId]
+      );
+    }
 
     const params = [
       colType,
@@ -767,7 +842,7 @@ export function createLocalSqlRouter(): Router {
       status,
       cleanStr(raw.location, 120),
       cleanNum(raw.purchasePrice, 0, 10000000, 0),
-      cleanNum(raw.currentValue, 0, 10000000, 0),
+      nextCurrentValue,
       cleanStr(raw.purchaseDate, 32),
       cleanNum(raw.rating, 0, 5, 0),
       cleanCoverUrl(raw.coverUrl),
@@ -778,7 +853,7 @@ export function createLocalSqlRouter(): Router {
       cleanStr(raw.loanedTo, 120),
       cleanStr(raw.loanDate, 32),
       cleanStr(raw.loanDueDate, 32),
-      cleanStr(raw.metadataSource, 80) || 'Manual Entry',
+      metaSource,
       cleanStr(raw.encryptedPrivateNotes, 12000),
       now,
     ];
@@ -794,6 +869,16 @@ export function createLocalSqlRouter(): Router {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, familyId, ownerId, ...params.slice(0, 26), now, now]
       );
+      if (nextCurrentValue > 0) {
+        await recordValuationSnapshot(
+          db,
+          familyId,
+          id,
+          nextCurrentValue,
+          valSource || metaSource || 'Initial Entry',
+          now
+        );
+      }
     } else {
       await db.run(
         `UPDATE items SET
@@ -807,6 +892,19 @@ export function createLocalSqlRouter(): Router {
          WHERE id = ? AND family_id = ?`,
         [...params, id, familyId]
       );
+      if (prevRow) {
+        await recordValuationChange(
+          db,
+          familyId,
+          id,
+          Number(prevRow.current_value || 0),
+          String(prevRow.updated_at || prevRow.created_at || ''),
+          String(prevRow.metadata_source || 'Prior Value'),
+          nextCurrentValue,
+          valSource || 'Manual Edit',
+          now
+        );
+      }
     }
 
     const row = await db.get('SELECT * FROM items WHERE id = ? AND family_id = ?', [id, familyId]);
@@ -849,6 +947,42 @@ export function createLocalSqlRouter(): Router {
     }
   });
 
+  router.get('/local/items/:id/valuation-history', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const id = cleanId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid item ID.' });
+      return;
+    }
+    try {
+      const db = await storageManager.getAdapter();
+      const rows = await db.all<{
+        id: string;
+        item_id: string;
+        value: number;
+        source: string;
+        recorded_at: string;
+      }>(
+        `SELECT id, item_id, value, source, recorded_at
+         FROM item_valuation_history
+         WHERE family_id = ? AND item_id = ?
+         ORDER BY recorded_at ASC
+         LIMIT 200`,
+        [req.localUser!.familyId, id]
+      );
+      res.json({
+        history: rows.map((r) => ({
+          id: String(r.id),
+          itemId: String(r.item_id),
+          value: Number(r.value || 0),
+          source: String(r.source || 'Manual Edit'),
+          recordedAt: String(r.recorded_at || ''),
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load valuation history.' });
+    }
+  });
+
   router.delete('/local/items/:id', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
     const id = cleanId(req.params.id);
     if (!id) {
@@ -857,6 +991,10 @@ export function createLocalSqlRouter(): Router {
     }
     try {
       const db = await storageManager.getAdapter();
+      await db.run('DELETE FROM item_valuation_history WHERE item_id = ? AND family_id = ?', [
+        id,
+        req.localUser!.familyId,
+      ]);
       await db.run('DELETE FROM loans WHERE item_id = ? AND family_id = ?', [id, req.localUser!.familyId]);
       await db.run('DELETE FROM items WHERE id = ? AND family_id = ?', [id, req.localUser!.familyId]);
       res.json({ ok: true });
@@ -884,6 +1022,10 @@ export function createLocalSqlRouter(): Router {
       const db = await storageManager.getAdapter();
       const familyId = req.localUser!.familyId;
       const placeholders = ids.map(() => '?').join(', ');
+      await db.run(
+        `DELETE FROM item_valuation_history WHERE family_id = ? AND item_id IN (${placeholders})`,
+        [familyId, ...ids]
+      );
       await db.run(`DELETE FROM loans WHERE family_id = ? AND item_id IN (${placeholders})`, [
         familyId,
         ...ids,
@@ -911,6 +1053,7 @@ export function createLocalSqlRouter(): Router {
       const familyId = req.localUser!.familyId;
 
       if (scope === 'all') {
+        await db.run('DELETE FROM item_valuation_history WHERE family_id = ?', [familyId]);
         await db.run('DELETE FROM loans WHERE family_id = ?', [familyId]);
         const result = await db.run('DELETE FROM items WHERE family_id = ?', [familyId]);
         if (includeCustomFields) {
@@ -928,6 +1071,10 @@ export function createLocalSqlRouter(): Router {
       for (let i = 0; i < ids.length; i += 200) {
         const chunk = ids.slice(i, i + 200);
         const ph = chunk.map(() => '?').join(', ');
+        await db.run(
+          `DELETE FROM item_valuation_history WHERE family_id = ? AND item_id IN (${ph})`,
+          [familyId, ...chunk]
+        );
         await db.run(`DELETE FROM loans WHERE family_id = ? AND item_id IN (${ph})`, [
           familyId,
           ...chunk,
@@ -997,16 +1144,30 @@ export function createLocalSqlRouter(): Router {
 
       const upsert = req.body?.upsert === true;
       const updateMode = req.body?.updateMode === 'valuations' ? 'valuations' : 'full';
+      const batchValuationSource = cleanStr(req.body?.valuationSource, 80) || 'CSV Import';
       const existingItemRows = await db.all<{
         id: string;
         custom_fields_json: string;
         current_value: number;
         purchase_price: number;
+        updated_at: string;
+        created_at: string;
+        metadata_source: string;
       }>(
-        'SELECT id, custom_fields_json, current_value, purchase_price FROM items WHERE family_id = ?',
+        'SELECT id, custom_fields_json, current_value, purchase_price, updated_at, created_at, metadata_source FROM items WHERE family_id = ?',
         [req.localUser!.familyId]
       );
       const existingItemIds = new Set(existingItemRows.map((r) => String(r.id)));
+      const existingItemMeta = new Map(
+        existingItemRows.map((r) => [
+          String(r.id),
+          {
+            currentValue: Number(r.current_value || 0),
+            updatedAt: String(r.updated_at || r.created_at || ''),
+            metadataSource: String(r.metadata_source || 'Prior Value'),
+          },
+        ])
+      );
       const existingCustomFieldsById = new Map<string, Record<string, string | number | boolean>>();
       if (upsert && updateMode === 'valuations') {
         for (const r of existingItemRows) {
@@ -1035,6 +1196,8 @@ export function createLocalSqlRouter(): Router {
                 ? (raw.customFields as Record<string, unknown>)
                 : {}),
             });
+            const nextVal = cleanNum(raw.currentValue, 0, 10000000, 0);
+            const prevMeta = existingItemMeta.get(id);
             await db.run(
               `UPDATE items SET
                 purchase_price = ?,
@@ -1044,17 +1207,43 @@ export function createLocalSqlRouter(): Router {
                WHERE id = ? AND family_id = ?`,
               [
                 cleanNum(raw.purchasePrice, 0, 10000000, 0),
-                cleanNum(raw.currentValue, 0, 10000000, 0),
+                nextVal,
                 JSON.stringify(mergedCf),
                 now,
                 id,
                 req.localUser!.familyId,
               ]
             );
+            if (prevMeta) {
+              await recordValuationChange(
+                db,
+                req.localUser!.familyId,
+                id,
+                prevMeta.currentValue,
+                prevMeta.updatedAt,
+                prevMeta.metadataSource,
+                nextVal,
+                batchValuationSource,
+                now
+              );
+              existingItemMeta.set(id, {
+                currentValue: nextVal,
+                updatedAt: now,
+                metadataSource: batchValuationSource,
+              });
+            }
             existingCustomFieldsById.set(id, mergedCf);
             updatedCount++;
           } else {
-            await insertOrUpdateItem(db, req.localUser!.familyId, req.localUser!.uid, raw, false, id);
+            await insertOrUpdateItem(
+              db,
+              req.localUser!.familyId,
+              req.localUser!.uid,
+              raw,
+              false,
+              id,
+              batchValuationSource
+            );
             updatedCount++;
           }
           continue;
@@ -1062,6 +1251,8 @@ export function createLocalSqlRouter(): Router {
         const colType = VALID_TYPES.has(String(raw.collectionType)) ? String(raw.collectionType) : 'books';
         const condition = VALID_CONDITIONS.has(String(raw.condition)) ? String(raw.condition) : 'near_mint';
         const status = VALID_STATUSES.has(String(raw.status)) ? String(raw.status) : 'owned';
+        const itemCurrentValue = cleanNum(raw.currentValue, 0, 10000000, 0);
+        const itemMetaSource = cleanStr(raw.metadataSource, 80) || 'Manual Entry';
         await db.run(
           `INSERT INTO items (
             id, family_id, owner_id, collection_type, title, subtitle, creator,
@@ -1087,7 +1278,7 @@ export function createLocalSqlRouter(): Router {
             status,
             cleanStr(raw.location, 120),
             cleanNum(raw.purchasePrice, 0, 10000000, 0),
-            cleanNum(raw.currentValue, 0, 10000000, 0),
+            itemCurrentValue,
             cleanStr(raw.purchaseDate, 32),
             cleanNum(raw.rating, 0, 5, 0),
             cleanCoverUrl(raw.coverUrl),
@@ -1098,12 +1289,22 @@ export function createLocalSqlRouter(): Router {
             cleanStr(raw.loanedTo, 120),
             cleanStr(raw.loanDate, 32),
             cleanStr(raw.loanDueDate, 32),
-            cleanStr(raw.metadataSource, 80) || 'Manual Entry',
+            itemMetaSource,
             cleanStr(raw.encryptedPrivateNotes, 12000),
             now,
             now,
           ]
         );
+        if (itemCurrentValue > 0) {
+          await recordValuationSnapshot(
+            db,
+            req.localUser!.familyId,
+            id,
+            itemCurrentValue,
+            itemMetaSource || batchValuationSource,
+            now
+          );
+        }
         existingItemIds.add(id);
         insertedCount++;
       }
