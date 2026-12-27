@@ -3,11 +3,13 @@ import {
   AlertCircle,
   ArrowUpRight,
   CheckCircle2,
+  Heart,
   Loader2,
   Lock,
   Pencil,
   RefreshCw,
   Trash2,
+  TrendingUp,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -28,6 +30,11 @@ import {
   SyncMergeMode,
 } from '../lib/metadataSync';
 import { CoverArtwork } from './CoverArtwork';
+import {
+  fetchMarketValuation,
+  MarketValuationPanel,
+  MarketValuationResult,
+} from './MarketValuationPanel';
 
 interface ItemDetailDrawerProps {
   item: CollectionItem | null;
@@ -71,6 +78,15 @@ export function ItemDetailDrawer({
   const [syncCandidates, setSyncCandidates] = useState<MetadataCandidate[]>([]);
   const [syncMsg, setSyncMsg] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [statusBusy, setStatusBusy] = useState(false);
+
+  // Market valuation state
+  const [marketOpen, setMarketOpen] = useState(false);
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketApplying, setMarketApplying] = useState(false);
+  const [marketResult, setMarketResult] = useState<MarketValuationResult | null>(null);
+  const [marketError, setMarketError] = useState('');
+  const [marketMsg, setMarketMsg] = useState('');
 
   useEffect(() => {
     setShowLoanForm(false);
@@ -83,6 +99,10 @@ export function ItemDetailDrawer({
     setSyncCandidates([]);
     setSyncMsg('');
     setSyncError('');
+    setMarketOpen(false);
+    setMarketResult(null);
+    setMarketError('');
+    setMarketMsg('');
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
       decryptString(item.encryptedPrivateNotes, encryptionPassphrase)
         .then((plain) => {
@@ -134,6 +154,74 @@ export function ItemDetailDrawer({
       setSyncError('Could not save synced metadata.');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleToggleWishlist = async () => {
+    if (!item || !onSyncSave || item.loanedTo) return;
+    setStatusBusy(true);
+    try {
+      const nextStatus = item.status === 'wishlist' ? 'owned' : 'wishlist';
+      await onSyncSave({
+        ...item,
+        status: nextStatus,
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const handleFetchMarketValue = async () => {
+    if (!item) return;
+    setMarketOpen(true);
+    setMarketLoading(true);
+    setMarketError('');
+    setMarketMsg('');
+    try {
+      const qParts = [item.title, item.subtitle].filter(Boolean);
+      const query = qParts.length > 0 ? qParts.join(' ') : item.creator || '';
+      const rawGrade = item.customFields?.grade;
+      const grade =
+        typeof rawGrade === 'string' || typeof rawGrade === 'number'
+          ? String(rawGrade)
+          : undefined;
+      const result = await fetchMarketValuation({
+        type: item.collectionType,
+        query,
+        barcode: item.barcode || '',
+        condition: item.condition,
+        format: item.format || '',
+        grade,
+        releaseYear: item.releaseYear || new Date().getFullYear(),
+        purchasePrice: item.purchasePrice,
+      });
+      setMarketResult(result);
+    } catch (err) {
+      setMarketError(
+        err instanceof Error ? err.message : 'Unable to fetch market valuation quotes right now.'
+      );
+    } finally {
+      setMarketLoading(false);
+    }
+  };
+
+  const handleApplyMarketValue = async (value: number, sourceLabel: string) => {
+    if (!item || !onSyncSave) return;
+    setMarketApplying(true);
+    setMarketError('');
+    setMarketMsg('');
+    try {
+      await onSyncSave({
+        ...item,
+        currentValue: Math.max(0, value),
+        updatedAt: new Date().toISOString(),
+      });
+      setMarketMsg(`Updated value to ${formatMoney(value, currency)} (${sourceLabel}).`);
+    } catch {
+      setMarketError('Could not save updated value.');
+    } finally {
+      setMarketApplying(false);
     }
   };
 
@@ -221,48 +309,118 @@ export function ItemDetailDrawer({
         </div>
 
         {/* Valuation Strip */}
-        <div className="grid grid-cols-3 divide-x divide-[#252B36] border-y border-[#252B36] py-4">
-          <div className="pr-3">
-            <p className="text-xs text-[#98A2B3]">Purchase</p>
-            <p className="font-mono tabular-nums text-base font-medium text-[#F1F3F5] mt-1">
-              {formatMoney(item.purchasePrice, currency)}
-            </p>
+        <div className="space-y-3 border-y border-[#252B36] py-4">
+          <div className="grid grid-cols-3 divide-x divide-[#252B36]">
+            <div className="pr-3">
+              <p className="text-xs text-[#98A2B3]">Purchase</p>
+              <p className="font-mono tabular-nums text-base font-medium text-[#F1F3F5] mt-1">
+                {formatMoney(item.purchasePrice, currency)}
+              </p>
+            </div>
+            <div className="px-3">
+              <p className="text-xs text-[#98A2B3]">Est. Value</p>
+              <p className="font-mono tabular-nums text-base font-semibold text-[#D99B26] mt-1">
+                {formatMoney(item.currentValue, currency)}
+              </p>
+            </div>
+            <div className="pl-3">
+              <p className="text-xs text-[#98A2B3]">Change</p>
+              <p
+                className={`font-mono tabular-nums text-base font-medium mt-1 ${
+                  gain >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {gain >= 0 ? '+' : ''}
+                {formatMoney(gain, currency)}
+                {gainPct !== null ? (
+                  <span className="text-xs text-[#98A2B3] ml-1">({gainPct}%)</span>
+                ) : null}
+              </p>
+            </div>
           </div>
-          <div className="px-3">
-            <p className="text-xs text-[#98A2B3]">Est. Value</p>
-            <p className="font-mono tabular-nums text-base font-semibold text-[#D99B26] mt-1">
-              {formatMoney(item.currentValue, currency)}
-            </p>
-          </div>
-          <div className="pl-3">
-            <p className="text-xs text-[#98A2B3]">Change</p>
-            <p
-              className={`font-mono tabular-nums text-base font-medium mt-1 ${
-                gain >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
-              {gain >= 0 ? '+' : ''}
-              {formatMoney(gain, currency)}
-              {gainPct !== null ? (
-                <span className="text-xs text-[#98A2B3] ml-1">({gainPct}%)</span>
-              ) : null}
-            </p>
-          </div>
+
+          {canEdit && onSyncSave && (
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              {marketMsg ? (
+                <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {marketMsg}
+                </p>
+              ) : (
+                <span className="text-[11px] text-[#667085]">
+                  Live quotes via PriceCharting, Discogs &amp; eBay
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={marketLoading}
+                onClick={() => void handleFetchMarketValue()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D99B26] hover:text-[#E6AC3C] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {marketLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <TrendingUp className="w-3.5 h-3.5" />
+                )}
+                Check Market Value
+              </button>
+            </div>
+          )}
+
+          {canEdit && onSyncSave && marketOpen && (
+            <MarketValuationPanel
+              loading={marketLoading}
+              error={marketError}
+              result={marketResult}
+              currency={currency}
+              applying={marketApplying}
+              onApply={(val, label) => void handleApplyMarketValue(val, label)}
+              onClose={() => setMarketOpen(false)}
+              applyButtonLabel="Apply Value"
+            />
+          )}
         </div>
 
-        {/* Loan Status */}
+        {/* Acquisition & Loan Status */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold text-[#F1F3F5]">Loan Status</h3>
-            {canEdit && !item.loanedTo && (
-              <button
-                onClick={() => setShowLoanForm((s) => !s)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#D99B26] hover:text-[#E6AC3C] cursor-pointer"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5" />
-                Lend item
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-semibold text-[#F1F3F5]">
+              {item.status === 'wishlist' ? 'Wishlist Status' : 'Loan Status'}
+            </h3>
+            <div className="flex items-center gap-3">
+              {canEdit && onSyncSave && !item.loanedTo && (
+                <button
+                  type="button"
+                  disabled={statusBusy}
+                  onClick={() => void handleToggleWishlist()}
+                  className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                    item.status === 'wishlist'
+                      ? 'text-emerald-400 hover:text-emerald-300'
+                      : 'text-[#D99B26] hover:text-[#E6AC3C]'
+                  }`}
+                >
+                  {statusBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Heart
+                      className={`w-3.5 h-3.5 ${
+                        item.status === 'wishlist' ? 'fill-emerald-400' : ''
+                      }`}
+                    />
+                  )}
+                  {item.status === 'wishlist' ? 'Mark as Owned' : 'Add to Wishlist'}
+                </button>
+              )}
+              {canEdit && !item.loanedTo && item.status !== 'wishlist' && (
+                <button
+                  onClick={() => setShowLoanForm((s) => !s)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#D99B26] hover:text-[#E6AC3C] cursor-pointer"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  Lend item
+                </button>
+              )}
+            </div>
           </div>
 
           {item.loanedTo ? (
@@ -330,7 +488,11 @@ export function ItemDetailDrawer({
               </div>
             </form>
           ) : (
-            <p className="text-sm text-[#98A2B3]">Available in vault.</p>
+            <p className="text-sm text-[#98A2B3]">
+              {item.status === 'wishlist'
+                ? 'On your wishlist — not yet acquired.'
+                : 'Available in vault.'}
+            </p>
           )}
         </div>
 

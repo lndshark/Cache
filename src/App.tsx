@@ -8,12 +8,13 @@ import {
   Disc3,
   Film,
   Gamepad2,
+  Heart,
   Layers,
   LayoutGrid,
   LogOut,
   Menu,
   Plus,
-  ScanBarcode,
+  ScanSearch,
   Settings,
   Users,
   WifiOff,
@@ -125,6 +126,7 @@ const COLLECTION_NAV: { id: AppSection; label: string; icon: typeof BookOpen }[]
 ];
 
 const MGMT_NAV: { id: AppSection; label: string; icon: typeof Users }[] = [
+  { id: 'wishlist', label: 'Wishlist', icon: Heart },
   { id: 'loans', label: 'Loans', icon: ArrowLeftRight },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'family', label: 'Users & Family', icon: Users },
@@ -683,6 +685,7 @@ export default function App() {
       comics: 0,
       music: 0,
       games: 0,
+      wishlist: items.filter((i) => i.status === 'wishlist').length,
       loans: loans.filter((l) => l.status === 'active').length,
     };
     items.forEach((i) => {
@@ -702,6 +705,7 @@ export default function App() {
 
   const sectionHeading = (() => {
     if (activeSection === 'all') return 'All Collections';
+    if (activeSection === 'wishlist') return 'Wishlist';
     if (activeSection === 'loans') return 'Loans';
     if (activeSection === 'reports') return 'Reports';
     if (activeSection === 'family') return isSqlMode ? 'Users & Family' : 'Family Sharing';
@@ -808,6 +812,11 @@ export default function App() {
                   <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#D99B26]' : ''}`} />
                   <span className="truncate">{label}</span>
                 </span>
+                {id === 'wishlist' && collectionCounts.wishlist > 0 && (
+                  <span className="font-mono tabular-nums text-xs text-[#D99B26]">
+                    {collectionCounts.wishlist}
+                  </span>
+                )}
                 {id === 'loans' && collectionCounts.loans > 0 && (
                   <span className="font-mono tabular-nums text-xs text-[#D99B26]">
                     {collectionCounts.loans}
@@ -876,20 +885,25 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setScannerOpen(true)}
+                title="Scan barcode or identify item from a photo"
+                aria-label="Scan barcode or identify item from a photo"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <ScanBarcode className="w-4 h-4 text-[#D99B26]" />
-                <span className="hidden sm:inline">Scan Barcode</span>
+                <ScanSearch className="w-4 h-4 text-[#D99B26]" />
+                <span className="hidden sm:inline">Scan / Photo</span>
               </button>
               <button
                 onClick={() => {
-                  setEditingItem({ collectionType: currentCollectionType });
+                  setEditingItem({
+                    collectionType: currentCollectionType,
+                    status: activeSection === 'wishlist' ? 'wishlist' : 'owned',
+                  });
                   setFormOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                Add Item
+                {activeSection === 'wishlist' ? 'Add Wishlist Item' : 'Add Item'}
               </button>
             </div>
           )}
@@ -1036,7 +1050,8 @@ export default function App() {
           ) : (
             <CollectionBrowser
               items={items}
-              activeCollection={activeSection}
+              activeCollection={activeSection === 'wishlist' ? 'all' : activeSection}
+              wishlistOnly={activeSection === 'wishlist'}
               currency={activeCurrency}
               viewLayout={viewLayout}
               canEdit={canEdit}
@@ -1047,7 +1062,10 @@ export default function App() {
               }}
               onSelectItem={setSelectedItem}
               onOpenAdd={() => {
-                setEditingItem({ collectionType: currentCollectionType });
+                setEditingItem({
+                  collectionType: currentCollectionType,
+                  status: activeSection === 'wishlist' ? 'wishlist' : 'owned',
+                });
                 setFormOpen(true);
               }}
               onOpenScanner={() => setScannerOpen(true)}
@@ -1078,7 +1096,7 @@ export default function App() {
             notes: candidate.notes,
             metadataSource: candidate.metadataSource,
             condition: 'near_mint',
-            status: 'owned',
+            status: activeSection === 'wishlist' ? 'wishlist' : 'owned',
             quantity: 1,
           });
           setFormOpen(true);
@@ -1089,7 +1107,7 @@ export default function App() {
             collectionType: colType,
             barcode: code,
             condition: 'near_mint',
-            status: 'owned',
+            status: activeSection === 'wishlist' ? 'wishlist' : 'owned',
             quantity: 1,
           });
           setFormOpen(true);

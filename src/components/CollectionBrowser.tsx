@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   GalleryVerticalEnd,
+  Heart,
   LayoutGrid,
   List,
   Plus,
@@ -26,6 +27,7 @@ import { CoverArtwork } from './CoverArtwork';
 interface CollectionBrowserProps {
   items: CollectionItem[];
   activeCollection: 'all' | CollectionType;
+  wishlistOnly?: boolean;
   currency: CurrencyCode;
   viewLayout: ViewLayout;
   canEdit: boolean;
@@ -42,6 +44,7 @@ type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc'
 export function CollectionBrowser({
   items,
   activeCollection,
+  wishlistOnly = false,
   currency,
   viewLayout,
   canEdit,
@@ -54,6 +57,7 @@ export function CollectionBrowser({
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | CollectionType>('all');
   const [conditionFilter, setConditionFilter] = useState<'all' | ConditionGrade>('all');
   const [locationFilter, setLocationFilter] = useState('all');
   const [sortBy, setSortBy] = useState<SortKey>('newest');
@@ -62,12 +66,33 @@ export function CollectionBrowser({
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [activeCollection, search, statusFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
+  }, [activeCollection, wishlistOnly, search, statusFilter, typeFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
 
   const scopedItems = useMemo(() => {
+    if (wishlistOnly) {
+      return items.filter(
+        (i) => i.status === 'wishlist' && (typeFilter === 'all' || i.collectionType === typeFilter)
+      );
+    }
     if (activeCollection === 'all') return items;
     return items.filter((i) => i.collectionType === activeCollection);
-  }, [items, activeCollection]);
+  }, [items, activeCollection, wishlistOnly, typeFilter]);
+
+  const statusCounts = useMemo(() => {
+    let owned = 0;
+    let loaned = 0;
+    let wishlist = 0;
+    let ordered = 0;
+    let sold = 0;
+    for (const item of scopedItems) {
+      if (item.loanedTo) loaned++;
+      else if (item.status === 'owned') owned++;
+      if (item.status === 'wishlist') wishlist++;
+      else if (item.status === 'ordered') ordered++;
+      else if (item.status === 'sold') sold++;
+    }
+    return { all: scopedItems.length, owned, loaned, wishlist, ordered, sold };
+  }, [scopedItems]);
 
   const locations = useMemo(() => {
     const set = new Set<string>();
@@ -80,8 +105,18 @@ export function CollectionBrowser({
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = scopedItems.filter((item) => {
-      if (statusFilter === 'loaned' && !item.loanedTo) return false;
-      if (statusFilter !== 'all' && statusFilter !== 'loaned' && item.status !== statusFilter) return false;
+      if (!wishlistOnly) {
+        if (statusFilter === 'loaned' && !item.loanedTo) return false;
+        if (statusFilter === 'owned' && (item.status !== 'owned' || Boolean(item.loanedTo))) return false;
+        if (
+          statusFilter !== 'all' &&
+          statusFilter !== 'loaned' &&
+          statusFilter !== 'owned' &&
+          item.status !== statusFilter
+        ) {
+          return false;
+        }
+      }
       if (conditionFilter !== 'all' && item.condition !== conditionFilter) return false;
       if (locationFilter !== 'all' && item.location !== locationFilter) return false;
       if (q) {
@@ -122,54 +157,250 @@ export function CollectionBrowser({
   const metrics = useMemo(() => {
     const owned = scopedItems.filter((i) => i.status !== 'wishlist' && i.status !== 'sold');
     const totalCount = owned.reduce((acc, i) => acc + (i.quantity || 1), 0);
+    const totalTitles = owned.length;
     const totalValue = owned.reduce((acc, i) => acc + i.currentValue * (i.quantity || 1), 0);
     const totalCost = owned.reduce((acc, i) => acc + i.purchasePrice * (i.quantity || 1), 0);
     const loanedCount = scopedItems.filter((i) => Boolean(i.loanedTo)).length;
+    const wishlistItems = items.filter((i) => i.status === 'wishlist');
+    const wishlistCount = wishlistItems.reduce((acc, i) => acc + (i.quantity || 1), 0);
+    const wishlistEstCost = wishlistItems.reduce(
+      (acc, i) => acc + (i.currentValue || i.purchasePrice || 0) * (i.quantity || 1),
+      0
+    );
+    const orderedCount = items.filter((i) => i.status === 'ordered').reduce((acc, i) => acc + (i.quantity || 1), 0);
+    const vaultOwnedCount = items
+      .filter((i) => i.status === 'owned')
+      .reduce((acc, i) => acc + (i.quantity || 1), 0);
+
+    // Recent additions (last 30 days by createdAt/updatedAt)
+    const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const sortedByAdded = [...scopedItems].sort((a, b) =>
+      (b.createdAt || b.updatedAt || '').localeCompare(a.createdAt || a.updatedAt || '')
+    );
+    const recent30Count = scopedItems.filter((i) => {
+      const raw = i.createdAt || i.updatedAt;
+      if (!raw) return false;
+      const ts = Date.parse(raw);
+      return Number.isFinite(ts) && ts >= thirtyDaysAgoMs;
+    }).length;
+    const recentAdditions = sortedByAdded.slice(0, 3);
+
     return {
       totalCount,
+      totalTitles,
       totalValue,
+      totalCost,
       gain: totalValue - totalCost,
       loanedCount,
+      wishlistCount,
+      wishlistEstCost,
+      orderedCount,
+      vaultOwnedCount,
+      recent30Count,
+      recentAdditions,
     };
-  }, [scopedItems]);
+  }, [scopedItems, items]);
 
-  const headingLabel =
-    activeCollection === 'all' ? 'All Collections' : COLLECTION_META[activeCollection].label;
+  const headingLabel = wishlistOnly
+    ? 'Wishlist'
+    : activeCollection === 'all'
+      ? 'All Collections'
+      : COLLECTION_META[activeCollection].label;
 
   return (
     <div className="space-y-6">
-      {/* Top KPI Strip (single hairline surface, zero nested cards) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#252B36] border border-[#252B36] rounded-xl bg-[#151920]">
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-[#98A2B3]">Cataloged Units</p>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
-            {metrics.totalCount.toLocaleString()}
-          </p>
+      {/* Summary Statistics Widget (single hairline surface, zero nested cards) */}
+      {wishlistOnly ? (
+        <div className="border border-[#252B36] rounded-xl bg-[#151920] overflow-hidden">
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#252B36]">
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Wishlist Items</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#D99B26] mt-1">
+                {metrics.wishlistCount.toLocaleString()}
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Est. Acquisition Cost</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                {formatMoney(metrics.wishlistEstCost, currency)}
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Recent Additions (30d)</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                {metrics.recent30Count.toLocaleString()}
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">On Order / Owned</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                {metrics.orderedCount.toLocaleString()}
+                <span className="text-base font-normal text-[#667085] mx-1.5">/</span>
+                {metrics.vaultOwnedCount.toLocaleString()}
+              </p>
+            </div>
+          </div>
+          {metrics.recentAdditions.length > 0 && (
+            <div className="px-4 sm:px-5 py-2.5 border-t border-[#252B36] bg-[#111419]/60 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+              <span className="text-[#667085] font-medium shrink-0">Latest wishlist additions:</span>
+              {metrics.recentAdditions.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => onSelectItem(entry)}
+                  className="text-[#F1F3F5] hover:text-[#E6AC3C] transition-colors truncate max-w-[220px] cursor-pointer"
+                  title={entry.title}
+                >
+                  {entry.title}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-[#98A2B3]">Estimated Value</p>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-[#D99B26] mt-1">
-            {formatMoney(metrics.totalValue, currency)}
-          </p>
+      ) : (
+        <div className="border border-[#252B36] rounded-xl bg-[#151920] overflow-hidden">
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#252B36]">
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Total Items</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                {metrics.totalCount.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-[#667085] mt-0.5 font-mono tabular-nums">
+                {metrics.totalTitles.toLocaleString()} unique title{metrics.totalTitles === 1 ? '' : 's'}
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Estimated Value</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#D99B26] mt-1">
+                {formatMoney(metrics.totalValue, currency)}
+              </p>
+              <p
+                className={`text-[11px] mt-0.5 font-mono tabular-nums ${
+                  metrics.gain >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {metrics.gain >= 0 ? '+' : ''}
+                {formatMoney(metrics.gain, currency)} vs. cost
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Recent Additions</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                {metrics.recent30Count.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-[#667085] mt-0.5">
+                Added in the last 30 days
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <p className="text-xs text-[#98A2B3]">Loaned / Wishlist</p>
+              <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('loaned')}
+                  className="hover:text-[#E6AC3C] cursor-pointer"
+                  title="Show loaned items"
+                >
+                  {metrics.loanedCount}
+                </button>
+                <span className="text-base font-normal text-[#667085] mx-1.5">/</span>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('wishlist')}
+                  className="text-[#D99B26] hover:text-[#E6AC3C] cursor-pointer"
+                  title="Show wishlist items"
+                >
+                  {statusCounts.wishlist}
+                </button>
+              </p>
+              <p className="text-[11px] text-[#667085] mt-0.5">
+                Click count to filter view
+              </p>
+            </div>
+          </div>
+
+          {metrics.recentAdditions.length > 0 && (
+            <div className="px-4 sm:px-5 py-2.5 border-t border-[#252B36] bg-[#111419]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
+                <span className="text-[#667085] font-medium shrink-0">Recently added:</span>
+                {metrics.recentAdditions.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => onSelectItem(entry)}
+                    className="inline-flex items-center gap-1.5 text-[#F1F3F5] hover:text-[#E6AC3C] transition-colors truncate max-w-[240px] cursor-pointer"
+                    title={entry.title}
+                  >
+                    <span className="truncate">{entry.title}</span>
+                    {entry.releaseYear ? (
+                      <span className="font-mono text-[10px] text-[#667085] shrink-0">
+                        {entry.releaseYear}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSortBy('newest')}
+                className="text-[11px] font-medium text-[#D99B26] hover:text-[#E6AC3C] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sort by newest
+              </button>
+            </div>
+          )}
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-[#98A2B3]">Net Gain / Loss</p>
-          <p
-            className={`font-mono tabular-nums text-2xl font-semibold mt-1 ${
-              metrics.gain >= 0 ? 'text-emerald-400' : 'text-rose-400'
-            }`}
-          >
-            {metrics.gain >= 0 ? '+' : ''}
-            {formatMoney(metrics.gain, currency)}
-          </p>
+      )}
+
+      {/* Quick Status Split Tabs (separate Owned, Loaned, and Wishlist) */}
+      {!wishlistOnly && (
+        <div
+          className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+          role="tablist"
+          aria-label="Filter items by acquisition status"
+        >
+          {(
+            [
+              { id: 'all', label: 'All', count: statusCounts.all },
+              { id: 'owned', label: 'Owned', count: statusCounts.owned },
+              { id: 'loaned', label: 'Loaned', count: statusCounts.loaned },
+              { id: 'wishlist', label: 'Wishlist', count: statusCounts.wishlist },
+            ] as const
+          ).map((tab) => {
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-[#D99B26] text-[#0D0F12]'
+                    : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                }`}
+              >
+                {tab.id === 'wishlist' && (
+                  <Heart
+                    className={`w-3.5 h-3.5 ${
+                      active ? 'fill-[#0D0F12]' : tab.count > 0 ? 'text-[#D99B26]' : ''
+                    }`}
+                  />
+                )}
+                {tab.label}
+                <span
+                  className={`font-mono tabular-nums text-[11px] ${
+                    active ? 'text-[#0D0F12]/75' : 'text-[#667085]'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
-        <div className="p-4 sm:p-5">
-          <p className="text-xs text-[#98A2B3]">Currently Loaned</p>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-[#F1F3F5] mt-1">
-            {metrics.loanedCount}
-          </p>
-        </div>
-      </div>
+      )}
 
       {/* Filter & View Toolbar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
@@ -185,19 +416,35 @@ export function CollectionBrowser({
             />
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | ItemStatus | 'loaned')}
-            aria-label="Filter by status"
-            className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
-          >
-            <option value="all">All Statuses</option>
-            <option value="owned">Owned</option>
-            <option value="wishlist">Wishlist</option>
-            <option value="ordered">Ordered</option>
-            <option value="sold">Sold</option>
-            <option value="loaned">Loaned Out</option>
-          </select>
+          {wishlistOnly ? (
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as 'all' | CollectionType)}
+              aria-label="Filter wishlist by collection type"
+              className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            >
+              <option value="all">All Types</option>
+              {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+                <option key={t} value={t}>
+                  {COLLECTION_META[t].label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | ItemStatus | 'loaned')}
+              aria-label="Filter by status"
+              className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+            >
+              <option value="all">All Statuses</option>
+              <option value="owned">Owned (In Vault)</option>
+              <option value="wishlist">Wishlist</option>
+              <option value="ordered">Ordered</option>
+              <option value="sold">Sold</option>
+              <option value="loaned">Loaned Out</option>
+            </select>
+          )}
 
           <select
             value={conditionFilter}
@@ -283,10 +530,14 @@ export function CollectionBrowser({
         <div className="rounded-xl border border-dashed border-[#2C3340] bg-[#151920]/60 py-16 px-6 text-center space-y-5">
           <div className="space-y-1.5 max-w-md mx-auto">
             <h3 className="font-display text-lg font-semibold text-[#F1F3F5]">
-              Your {activeCollection === 'all' ? 'vault' : COLLECTION_META[activeCollection].label.toLowerCase()} shelf is empty
+              {wishlistOnly
+                ? 'Your wishlist is empty'
+                : `Your ${activeCollection === 'all' ? 'vault' : COLLECTION_META[activeCollection].label.toLowerCase()} shelf is empty`}
             </h3>
             <p className="text-sm text-[#98A2B3] leading-relaxed">
-              Add your first item manually, scan a barcode to fetch metadata automatically, or load an archival sample set to explore all views and reports.
+              {wishlistOnly
+                ? 'Track books, movies, comics, music, and games you want to acquire separately from owned and loaned items.'
+                : 'Add your first item manually, scan a barcode to fetch metadata automatically, or load an archival sample set to explore all views and reports.'}
             </p>
           </div>
           {canEdit && (
@@ -295,8 +546,8 @@ export function CollectionBrowser({
                 onClick={onOpenAdd}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-sm font-semibold hover:bg-[#E6AC3C] transition-colors cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                Add First Item
+                {wishlistOnly ? <Heart className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                {wishlistOnly ? 'Add Wishlist Item' : 'Add First Item'}
               </button>
               <button
                 onClick={onOpenScanner}
@@ -305,7 +556,7 @@ export function CollectionBrowser({
                 <ScanBarcode className="w-4 h-4 text-[#D99B26]" />
                 Scan Barcode
               </button>
-              {activeCollection === 'all' && (
+              {!wishlistOnly && activeCollection === 'all' && (
                 <button
                   onClick={onLoadSamples}
                   disabled={isSeeding}
@@ -347,6 +598,9 @@ export function CollectionBrowser({
                     {COLLECTION_META[item.collectionType].singular}
                     {item.releaseYear ? ` · ${item.releaseYear}` : ''}
                     {item.loanedTo ? ' · Loaned' : ''}
+                    {item.status === 'wishlist' ? (
+                      <span className="text-[#E6AC3C]"> · Wishlist</span>
+                    ) : null}
                   </p>
                   <h3 className="font-display text-sm font-semibold text-[#F1F3F5] line-clamp-1 group-hover:text-[#E6AC3C] transition-colors">
                     {item.title}
@@ -372,7 +626,7 @@ export function CollectionBrowser({
             <button
               key={item.id}
               onClick={() => onSelectItem(item)}
-              className="group relative text-left rounded-xl overflow-hidden border border-[#252B36] hover:border-[#D99B26]/70 transition-colors cursor-pointer bg-[#151920]"
+              className="group text-left flex flex-col rounded-xl overflow-hidden border border-[#252B36] hover:border-[#D99B26]/70 transition-colors cursor-pointer bg-[#151920]"
             >
               <CoverArtwork
                 title={item.title}
@@ -381,17 +635,20 @@ export function CollectionBrowser({
                 coverUrl={item.coverUrl}
                 aspect="portrait"
               />
-              <div className="absolute inset-x-0 bottom-0 p-5 bg-gradient-to-t from-black/90 via-black/60 to-transparent">
-                <p className="text-xs text-[#D99B26] font-medium">
-                  {COLLECTION_META[item.collectionType].singular}
-                  {item.format ? ` · ${item.format}` : ''}
-                </p>
-                <h3 className="font-display text-lg font-semibold text-white mt-0.5 line-clamp-1">
-                  {item.title}
-                </h3>
-                <div className="flex items-center justify-between text-xs text-[#D0D5DD] mt-1">
+              <div className="p-4 border-t border-[#1E232C] flex-1 flex flex-col justify-between gap-1.5">
+                <div>
+                  <p className="text-xs text-[#D99B26] font-medium">
+                    {COLLECTION_META[item.collectionType].singular}
+                    {item.format ? ` · ${item.format}` : ''}
+                    {item.status === 'wishlist' ? ' · Wishlist' : ''}
+                  </p>
+                  <h3 className="font-display text-lg font-semibold text-[#F1F3F5] mt-0.5 line-clamp-1">
+                    {item.title}
+                  </h3>
+                </div>
+                <div className="flex items-center justify-between text-xs text-[#98A2B3]">
                   <span className="truncate">{item.creator || '—'}</span>
-                  <span className="font-mono tabular-nums shrink-0 ml-3">
+                  <span className="font-mono tabular-nums text-[#F1F3F5] shrink-0 ml-3">
                     {formatMoney(item.currentValue, currency)}
                   </span>
                 </div>
@@ -450,7 +707,13 @@ export function CollectionBrowser({
                     {item.location || '—'}
                   </td>
                   <td className="py-2.5 px-3 text-xs whitespace-nowrap">
-                    <span className={item.loanedTo ? 'text-[#E6AC3C]' : 'text-[#98A2B3]'}>
+                    <span
+                      className={
+                        item.loanedTo || item.status === 'wishlist'
+                          ? 'text-[#E6AC3C]'
+                          : 'text-[#98A2B3]'
+                      }
+                    >
                       {item.loanedTo ? `Loaned (${item.loanedTo})` : STATUS_LABELS[item.status]}
                     </span>
                   </td>

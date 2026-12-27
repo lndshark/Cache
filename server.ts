@@ -10,6 +10,10 @@ import {
   identifyItemFromImage,
   validateImagePayload,
 } from './server/aiIdentify.ts';
+import {
+  fetchMarketValuations,
+  ValuationCollectionType,
+} from './server/marketValuation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -490,12 +494,24 @@ async function startServer() {
   app.use('/api', createLocalSqlRouter());
 
   app.get('/api/providers/status', async (_req: Request, res: Response) => {
-    const [googleBooks, tmdb, discogs, comicvine, rawg] = await Promise.all([
+    const [
+      googleBooks,
+      tmdb,
+      discogs,
+      comicvine,
+      rawg,
+      pricecharting,
+      ebayClientId,
+      ebayClientSecret,
+    ] = await Promise.all([
       getProviderKeyMeta('GOOGLE_BOOKS_API_KEY'),
       getProviderKeyMeta('TMDB_API_KEY'),
       getProviderKeyMeta('DISCOGS_TOKEN'),
       getProviderKeyMeta('COMICVINE_API_KEY'),
       getProviderKeyMeta('RAWG_API_KEY'),
+      getProviderKeyMeta('PRICECHARTING_API_TOKEN'),
+      getProviderKeyMeta('EBAY_CLIENT_ID'),
+      getProviderKeyMeta('EBAY_CLIENT_SECRET'),
     ]);
 
     res.json({
@@ -565,7 +581,7 @@ async function startServer() {
           keySource: discogs.source,
           maskedHint: discogs.maskedHint,
           envVar: 'DISCOGS_TOKEN',
-          description: 'Vinyl pressing variants, catalog numbers, and collector records.',
+          description: 'Vinyl pressing variants, catalog records, and condition-graded Marketplace Price Suggestions.',
         },
         {
           id: 'comicvine',
@@ -588,6 +604,39 @@ async function startServer() {
           maskedHint: rawg.maskedHint,
           envVar: 'RAWG_API_KEY',
           description: 'Platform metadata, screenshots, genres, and release history.',
+        },
+        {
+          id: 'pricecharting',
+          name: 'PriceCharting',
+          collections: ['comics', 'games'],
+          requiresKey: true,
+          configured: pricecharting.configured,
+          keySource: pricecharting.source,
+          maskedHint: pricecharting.maskedHint,
+          envVar: 'PRICECHARTING_API_TOKEN',
+          description: 'Historical market valuations for comics (Ungraded through 9.8) and video games (Loose / CIB / New / Graded).',
+        },
+        {
+          id: 'ebay_client_id',
+          name: 'eBay Browse API (Client ID)',
+          collections: ['books', 'movies', 'comics', 'music', 'games'],
+          requiresKey: true,
+          configured: ebayClientId.configured,
+          keySource: ebayClientId.source,
+          maskedHint: ebayClientId.maskedHint,
+          envVar: 'EBAY_CLIENT_ID',
+          description: 'eBay OAuth Client ID for live active market comps across all collections (requires Client Secret below).',
+        },
+        {
+          id: 'ebay_client_secret',
+          name: 'eBay Browse API (Client Secret)',
+          collections: ['books', 'movies', 'comics', 'music', 'games'],
+          requiresKey: true,
+          configured: ebayClientSecret.configured,
+          keySource: ebayClientSecret.source,
+          maskedHint: ebayClientSecret.maskedHint,
+          envVar: 'EBAY_CLIENT_SECRET',
+          description: 'eBay OAuth Client Secret paired with your Client ID for Browse API market comps.',
         },
       ],
     });
@@ -744,20 +793,21 @@ async function startServer() {
     }
   );
 
-  app.get('/api/metadata/valuation', (req: Request, res: Response) => {
-    const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;
-    const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
-    const condition = sanitizeText(req.query.condition, 24).toLowerCase();
-    const format = sanitizeText(req.query.format, 60).toLowerCase();
-    const purchaseRaw = Number(req.query.purchasePrice || 0);
-    const purchasePrice = Number.isFinite(purchaseRaw) && purchaseRaw > 0 && purchaseRaw <= 1000000 ? purchaseRaw : 0;
-    const yearRaw = Number(req.query.releaseYear || 0);
-    const releaseYear = Number.isFinite(yearRaw) && yearRaw >= 1850 && yearRaw <= 2100 ? yearRaw : new Date().getFullYear();
-
+  function computeReferenceValuation(
+    type: CollectionType,
+    condition: string,
+    format: string,
+    purchasePrice: number,
+    releaseYear: number
+  ) {
     const base = purchasePrice > 0 ? purchasePrice : BASELINE_VALUES[type];
     const condFactor = CONDITION_MULTIPLIER[condition] ?? 0.9;
     const formatBonus =
-      format.includes('first edition') || format.includes('collector') || format.includes('steelbook') || format.includes('omnibus') || format.includes('limited')
+      format.includes('first edition') ||
+      format.includes('collector') ||
+      format.includes('steelbook') ||
+      format.includes('omnibus') ||
+      format.includes('limited')
         ? 1.45
         : format.includes('vinyl') || format.includes('4k') || format.includes('hardcover')
         ? 1.18
@@ -769,13 +819,106 @@ async function startServer() {
     const low = Math.round(midpoint * 0.82 * 100) / 100;
     const high = Math.round(midpoint * 1.24 * 100) / 100;
 
-    res.json({
+    return {
       estimatedValue: midpoint,
       low,
       high,
       methodology: 'Reference estimate adjusted for format, age, and condition.',
       updatedAt: new Date().toISOString(),
-    });
+    };
+  }
+
+  app.get('/api/metadata/valuation', (req: Request, res: Response) => {
+    const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;
+    const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
+    const condition = sanitizeText(req.query.condition, 24).toLowerCase();
+    const format = sanitizeText(req.query.format, 60).toLowerCase();
+    const purchaseRaw = Number(req.query.purchasePrice || 0);
+    const purchasePrice =
+      Number.isFinite(purchaseRaw) && purchaseRaw > 0 && purchaseRaw <= 1000000 ? purchaseRaw : 0;
+    const yearRaw = Number(req.query.releaseYear || 0);
+    const releaseYear =
+      Number.isFinite(yearRaw) && yearRaw >= 1850 && yearRaw <= 2100
+        ? yearRaw
+        : new Date().getFullYear();
+
+    res.json(computeReferenceValuation(type, condition, format, purchasePrice, releaseYear));
+  });
+
+  // Rate-limited live external market valuation quotes (PriceCharting, Discogs, eBay Browse)
+  const valuationTimestamps: number[] = [];
+  const VALUATION_MAX = 10;
+  const VALUATION_WINDOW_MS = 10_000;
+
+  app.get('/api/valuation/market', async (req: Request, res: Response) => {
+    const now = Date.now();
+    while (valuationTimestamps.length > 0 && now - valuationTimestamps[0] >= VALUATION_WINDOW_MS) {
+      valuationTimestamps.shift();
+    }
+    if (valuationTimestamps.length >= VALUATION_MAX) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((VALUATION_WINDOW_MS - (now - valuationTimestamps[0])) / 1000)
+      );
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `Market valuation rate limit reached. Retry in ${retryAfterSec}s.`,
+        retryAfterSeconds: retryAfterSec,
+      });
+      return;
+    }
+
+    const rawType = sanitizeText(req.query.type, 20).toLowerCase() as ValuationCollectionType;
+    const type: ValuationCollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
+    const query = sanitizeText(req.query.q, 160);
+    const barcode = sanitizeText(req.query.barcode, 40).replace(/[^0-9A-Za-z\-]/g, '');
+    const condition = sanitizeText(req.query.condition, 24).toLowerCase();
+    const format = sanitizeText(req.query.format, 60).toLowerCase();
+    const grade = sanitizeText(req.query.grade, 40);
+    const purchaseRaw = Number(req.query.purchasePrice || 0);
+    const purchasePrice =
+      Number.isFinite(purchaseRaw) && purchaseRaw > 0 && purchaseRaw <= 1000000 ? purchaseRaw : 0;
+    const yearRaw = Number(req.query.releaseYear || 0);
+    const releaseYear =
+      Number.isFinite(yearRaw) && yearRaw >= 1850 && yearRaw <= 2100
+        ? yearRaw
+        : new Date().getFullYear();
+
+    const fallbackEstimate = computeReferenceValuation(
+      type,
+      condition,
+      format,
+      purchasePrice,
+      releaseYear
+    );
+
+    valuationTimestamps.push(now);
+
+    try {
+      const market = await fetchMarketValuations({
+        type,
+        query,
+        barcode,
+        condition,
+        format,
+        grade: grade || undefined,
+        releaseYear,
+        purchasePrice,
+      });
+      res.json({
+        ...market,
+        fallbackEstimate,
+      });
+    } catch {
+      res.status(502).json({
+        quotes: [],
+        recommended: null,
+        providersConfigured: { pricecharting: false, discogs: false, ebay: false },
+        errors: [{ provider: 'Market Valuation', message: 'Unable to fetch external market quotes right now.' }],
+        fallbackEstimate,
+        updatedAt: new Date().toISOString(),
+      });
+    }
   });
 
   if (!isProduction) {

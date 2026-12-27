@@ -19,6 +19,7 @@ import {
   CurrencyCode,
   formatMoney,
 } from '../types';
+import { AppreciationChart } from './AppreciationChart';
 
 interface ReportsViewProps {
   items: CollectionItem[];
@@ -199,6 +200,9 @@ export function ReportsView({
           </p>
         </div>
       </div>
+
+      {/* Price Appreciation Over Time */}
+      <AppreciationChart items={items} currency={currency} />
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -27,6 +27,9 @@ services:
       DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
       COMICVINE_API_KEY: ${COMICVINE_API_KEY:-}
       RAWG_API_KEY: ${RAWG_API_KEY:-}
+      PRICECHARTING_API_TOKEN: ${PRICECHARTING_API_TOKEN:-}
+      EBAY_CLIENT_ID: ${EBAY_CLIENT_ID:-}
+      EBAY_CLIENT_SECRET: ${EBAY_CLIENT_SECRET:-}
     volumes:
       - cache_data:/app/data
 

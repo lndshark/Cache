@@ -44,18 +44,23 @@ export function CoverArtwork({
 }: CoverArtworkProps) {
   const [failed, setFailed] = useState(false);
   const canShowImg = Boolean(coverUrl && isValidCoverUrl(coverUrl) && !failed);
-  const aspectClass = aspect === 'square' ? 'aspect-square' : 'aspect-[3/4]';
+  const aspectClass =
+    aspect === 'square'
+      ? 'aspect-square'
+      : collectionType === 'comics'
+        ? 'aspect-[2/3]'
+        : 'aspect-[3/4]';
 
   if (canShowImg) {
     return (
-      <div className={`relative overflow-hidden bg-[#111419] ${aspectClass} ${className}`}>
+      <div className={`relative overflow-hidden bg-[#0D0F12] flex items-center justify-center ${aspectClass} ${className}`}>
         <img
           src={coverUrl}
           alt={`${title} cover artwork`}
           referrerPolicy="no-referrer"
           loading="lazy"
           onError={() => setFailed(true)}
-          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          className="w-full h-full object-contain object-center transition-opacity duration-200 group-hover:opacity-95"
         />
       </div>
     );

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calculator, Loader2, Lock, Search, Sparkles, X } from 'lucide-react';
+import { Calculator, Heart, Loader2, Lock, Search, Sparkles, X } from 'lucide-react';
 import {
   COLLECTION_META,
   CollectionItem,
@@ -17,6 +17,11 @@ import {
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
+import {
+  fetchMarketValuation,
+  MarketValuationPanel,
+  MarketValuationResult,
+} from './MarketValuationPanel';
 
 interface ItemFormModalProps {
   open: boolean;
@@ -72,6 +77,9 @@ export function ItemFormModal({
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [estimating, setEstimating] = useState(false);
+  const [marketOpen, setMarketOpen] = useState(false);
+  const [marketResult, setMarketResult] = useState<MarketValuationResult | null>(null);
+  const [marketError, setMarketError] = useState('');
   const [showPhotoLookup, setShowPhotoLookup] = useState(false);
   const [feedback, setFeedback] = useState('');
 
@@ -101,6 +109,9 @@ export function ItemFormModal({
     setMetadataSource(initialItem?.metadataSource || '');
     setCustomFields({ ...(initialItem?.customFields || {}) });
     setShowPhotoLookup(false);
+    setMarketOpen(false);
+    setMarketResult(null);
+    setMarketError('');
     setFeedback('');
     setPrivateNote('');
 
@@ -176,29 +187,45 @@ export function ItemFormModal({
   };
 
   const handleEstimateValue = async () => {
+    setMarketOpen(true);
     setEstimating(true);
+    setMarketError('');
     setFeedback('');
     try {
-      const params = new URLSearchParams({
+      const qParts = [title.trim(), subtitle.trim()].filter(Boolean);
+      const query = qParts.length > 0 ? qParts.join(' ') : creator.trim();
+      const gradeVal =
+        typeof customFields.grade === 'string' || typeof customFields.grade === 'number'
+          ? String(customFields.grade)
+          : '';
+      const result = await fetchMarketValuation({
         type: collectionType,
+        query,
+        barcode: barcode.trim(),
         condition,
         format,
+        grade: gradeVal,
         purchasePrice: purchasePrice || '0',
         releaseYear: releaseYear || String(new Date().getFullYear()),
       });
-      const res = await fetch(`/api/metadata/valuation?${params.toString()}`);
-      const data = await res.json();
-      if (res.ok && typeof data?.estimatedValue === 'number') {
-        setCurrentValue(String(data.estimatedValue));
-        setFeedback(
-          `Estimated range: ${CURRENCY_SYMBOLS[currency]}${data.low} – ${CURRENCY_SYMBOLS[currency]}${data.high}`
-        );
-      }
-    } catch {
-      setFeedback('Valuation estimate unavailable offline.');
+      setMarketResult(result);
+    } catch (err) {
+      setMarketError(
+        err instanceof Error ? err.message : 'Market valuation unavailable offline.'
+      );
     } finally {
       setEstimating(false);
     }
+  };
+
+  const handleApplyMarketValue = (value: number, sourceLabel: string) => {
+    setCurrentValue(String(value));
+    setFeedback(
+      `Applied ${CURRENCY_SYMBOLS[currency]}${value.toLocaleString(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} from ${sourceLabel}.`
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -513,7 +540,23 @@ export function ItemFormModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Ownership Status</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-medium text-[#98A2B3]">Ownership Status</label>
+              <button
+                type="button"
+                onClick={() => setStatus((s) => (s === 'wishlist' ? 'owned' : 'wishlist'))}
+                className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  status === 'wishlist'
+                    ? 'text-[#E6AC3C]'
+                    : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                }`}
+              >
+                <Heart
+                  className={`w-3 h-3 ${status === 'wishlist' ? 'fill-[#D99B26] text-[#D99B26]' : ''}`}
+                />
+                {status === 'wishlist' ? 'On Wishlist' : 'Add to Wishlist'}
+              </button>
+            </div>
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value as ItemStatus)}
@@ -588,6 +631,20 @@ export function ItemFormModal({
               className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
             />
           </div>
+
+          {marketOpen && (
+            <div className="sm:col-span-3">
+              <MarketValuationPanel
+                loading={estimating}
+                error={marketError}
+                result={marketResult}
+                currency={currency}
+                onApply={handleApplyMarketValue}
+                onClose={() => setMarketOpen(false)}
+                applyButtonLabel="Apply"
+              />
+            </div>
+          )}
         </div>
 
         {/* Custom Fields */}

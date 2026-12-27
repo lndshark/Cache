@@ -13,6 +13,7 @@ export type AppSection =
   | 'comics'
   | 'music'
   | 'games'
+  | 'wishlist'
   | 'loans'
   | 'reports'
   | 'family'

@@ -9,6 +9,9 @@ export const ALLOWED_PROVIDER_ENV_VARS = [
   'DISCOGS_TOKEN',
   'COMICVINE_API_KEY',
   'RAWG_API_KEY',
+  'PRICECHARTING_API_TOKEN',
+  'EBAY_CLIENT_ID',
+  'EBAY_CLIENT_SECRET',
 ] as const;
 
 export type ProviderEnvVar = (typeof ALLOWED_PROVIDER_ENV_VARS)[number];
