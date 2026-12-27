@@ -9,6 +9,69 @@ export type SyncScope = 'missing_any' | 'missing_cover' | 'all';
 export type SyncMergeMode = 'fill_missing' | 'overwrite';
 export type SyncPacing = 'conservative' | 'balanced' | 'fast';
 
+export const METADATA_SYNCED_AT_KEY = 'metadataSyncedAt';
+export const COMIC_VINE_ID_KEY = 'comicVineId';
+
+export function getItemSyncedAt(item: CollectionItem): string {
+  const raw = item.customFields?.[METADATA_SYNCED_AT_KEY];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+export function isItemMetadataSynced(item: CollectionItem): boolean {
+  return Boolean(getItemSyncedAt(item));
+}
+
+export function getItemComicVineId(item: CollectionItem): string {
+  const raw = item.customFields?.[COMIC_VINE_ID_KEY];
+  if (typeof raw !== 'string') return '';
+  const match = raw.trim().match(/^(4000|4050)-(\d{1,12})$/);
+  return match ? `${match[1]}-${match[2]}` : '';
+}
+
+export function getComicVineUrl(comicVineId: string): string | undefined {
+  const match = String(comicVineId || '').trim().match(/^(4000|4050)-(\d{1,12})$/);
+  return match ? `https://comicvine.gamespot.com/c/${match[1]}-${match[2]}/` : undefined;
+}
+
+export function stampItemSynced(
+  item: CollectionItem,
+  candidate?: MetadataCandidate | null
+): CollectionItem {
+  const nowIso = new Date().toISOString();
+  const nextFields: Record<string, string | number | boolean> = {
+    ...(item.customFields || {}),
+  };
+  if (METADATA_SYNCED_AT_KEY in nextFields || Object.keys(nextFields).length < FIELD_LIMITS.customFieldsMax) {
+    nextFields[METADATA_SYNCED_AT_KEY] = nowIso;
+  }
+  const extId =
+    candidate?.externalIdSource === 'Comic Vine' &&
+    typeof candidate?.externalId === 'string' &&
+    /^(4000|4050)-(\d{1,12})$/.test(candidate.externalId.trim())
+      ? candidate.externalId.trim()
+      : '';
+  if (extId && (COMIC_VINE_ID_KEY in nextFields || Object.keys(nextFields).length < FIELD_LIMITS.customFieldsMax)) {
+    nextFields[COMIC_VINE_ID_KEY] = extId;
+  }
+  return {
+    ...item,
+    customFields: nextFields,
+    updatedAt: nowIso,
+  };
+}
+
+export function clearItemSyncFlag(item: CollectionItem): CollectionItem {
+  const nextFields: Record<string, string | number | boolean> = {
+    ...(item.customFields || {}),
+  };
+  delete nextFields[METADATA_SYNCED_AT_KEY];
+  return {
+    ...item,
+    customFields: nextFields,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export const SYNC_PACING_MS: Record<SyncPacing, number> = {
   conservative: 1500,
   balanced: 1000,
@@ -53,6 +116,7 @@ export interface SyncQuerySpec {
   issue?: string;
   year?: number;
   publisher?: string;
+  comicVineId?: string;
 }
 
 function normalizeComicText(raw: string): string {
@@ -107,6 +171,7 @@ export function buildSyncQuery(item: CollectionItem): SyncQuerySpec {
       .trim();
     const cleanIssue = baseIssueNum(issueRaw);
     const query = [cleanSeries, cleanIssue].filter(Boolean).join(' ').slice(0, 120);
+    const comicVineId = getItemComicVineId(item);
     return {
       query,
       barcode,
@@ -114,6 +179,7 @@ export function buildSyncQuery(item: CollectionItem): SyncQuerySpec {
       issue: issueRaw || undefined,
       year: item.releaseYear && item.releaseYear >= 1900 ? item.releaseYear : undefined,
       publisher: item.publisher?.trim() || undefined,
+      comicVineId: comicVineId || undefined,
     };
   }
 
@@ -143,15 +209,19 @@ export function buildSyncQuery(item: CollectionItem): SyncQuerySpec {
 }
 
 export function canQueryForSync(item: CollectionItem): boolean {
-  const { query, barcode } = buildSyncQuery(item);
-  return Boolean(query || barcode);
+  const { query, barcode, comicVineId } = buildSyncQuery(item);
+  return Boolean(query || barcode || comicVineId);
 }
 
 export function needsMetadataSync(
   item: CollectionItem,
   scope: SyncScope,
-  mergeMode: SyncMergeMode = 'fill_missing'
+  mergeMode: SyncMergeMode = 'fill_missing',
+  excludeSynced = true
 ): boolean {
+  if (excludeSynced && isItemMetadataSynced(item)) {
+    return false;
+  }
   if (scope === 'all') {
     if (mergeMode === 'overwrite') return true;
     // In fill_missing mode, skip items that already have cover and core metadata
@@ -185,7 +255,8 @@ export function partitionSyncCandidates(
   scope: SyncScope,
   mergeMode: SyncMergeMode = 'fill_missing',
   limitCount: number | null = null,
-  onlyIds?: Set<string> | null
+  onlyIds?: Set<string> | null,
+  excludeSynced = true
 ): SyncCandidatePartition {
   const eligible: CollectionItem[] = [];
   const skipped: CollectionItem[] = [];
@@ -194,7 +265,7 @@ export function partitionSyncCandidates(
     if (onlyIds && !onlyIds.has(item.id)) continue;
     if (collectionFilter !== 'all' && item.collectionType !== collectionFilter) continue;
 
-    if (!needsMetadataSync(item, scope, mergeMode) || !canQueryForSync(item)) {
+    if (!needsMetadataSync(item, scope, mergeMode, excludeSynced) || !canQueryForSync(item)) {
       skipped.push(item);
     } else {
       eligible.push(item);
@@ -211,10 +282,18 @@ export function filterSyncCandidates(
   scope: SyncScope,
   limitCount: number | null,
   onlyIds?: Set<string> | null,
-  mergeMode: SyncMergeMode = 'fill_missing'
+  mergeMode: SyncMergeMode = 'fill_missing',
+  excludeSynced = true
 ): CollectionItem[] {
-  return partitionSyncCandidates(items, collectionFilter, scope, mergeMode, limitCount, onlyIds)
-    .queued;
+  return partitionSyncCandidates(
+    items,
+    collectionFilter,
+    scope,
+    mergeMode,
+    limitCount,
+    onlyIds,
+    excludeSynced
+  ).queued;
 }
 
 export function mergeCandidateIntoItem(
@@ -282,12 +361,31 @@ export function mergeCandidateIntoItem(
     changed.push('notes');
   }
 
+  const incomingComicVineId =
+    candidate.externalIdSource === 'Comic Vine' &&
+    typeof candidate.externalId === 'string' &&
+    /^(4000|4050)-(\d{1,12})$/.test(candidate.externalId.trim())
+      ? candidate.externalId.trim()
+      : '';
+
+  const currentComicVineId = getItemComicVineId(item);
+  if (incomingComicVineId && incomingComicVineId !== currentComicVineId) {
+    const cf: Record<string, string | number | boolean> = { ...(next.customFields || {}) };
+    if (COMIC_VINE_ID_KEY in cf || Object.keys(cf).length < FIELD_LIMITS.customFieldsMax) {
+      cf[COMIC_VINE_ID_KEY] = incomingComicVineId;
+      next.customFields = cf;
+      changed.push('Comic Vine ID');
+    }
+  }
+
   if (changed.length > 0) {
     next.metadataSource = (candidate.metadataSource || item.metadataSource || 'Metadata Sync').slice(
       0,
       FIELD_LIMITS.metadataSource
     );
-    next.updatedAt = new Date().toISOString();
+    const synced = stampItemSynced(next, candidate);
+    next.customFields = synced.customFields;
+    next.updatedAt = synced.updatedAt;
   }
 
   return { updatedItem: next, changedFields: changed };
@@ -383,8 +481,8 @@ export async function lookupMetadataWithBackoff(
   signal?: AbortSignal,
   onWait?: (seconds: number, reason: string) => void
 ): Promise<SyncLookupResult> {
-  const { query, barcode, series, issue, year, publisher } = buildSyncQuery(item);
-  if (!query && !barcode && !series) {
+  const { query, barcode, series, issue, year, publisher, comicVineId } = buildSyncQuery(item);
+  if (!query && !barcode && !series && !comicVineId) {
     return { status: 'ok', candidates: [] };
   }
 
@@ -395,6 +493,7 @@ export async function lookupMetadataWithBackoff(
   if (issue) params.set('issue', issue);
   if (year) params.set('year', String(year));
   if (publisher) params.set('publisher', publisher);
+  if (comicVineId) params.set('comicVineId', comicVineId);
 
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

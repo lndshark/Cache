@@ -113,6 +113,8 @@ import { LocalUsersView } from './components/LocalUsersView';
 import { DatabaseConfigPanel } from './components/DatabaseConfigPanel';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { MetadataSyncProvider } from './components/MetadataSyncContext';
+import { BackgroundSyncBar } from './components/BackgroundSyncBar';
 
 type RuntimeMode = 'none' | 'cloud' | 'sql' | 'browser';
 
@@ -939,6 +941,12 @@ export default function App() {
   );
 
   return (
+    <MetadataSyncProvider
+      items={items}
+      canEdit={canEdit}
+      sessionActive={true}
+      onSaveItem={handleSaveItem}
+    >
     <div className="min-h-screen bg-[#0D0F12] text-[#F1F3F5] flex">
       <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0">
         {sidebarContent}
@@ -1002,6 +1010,11 @@ export default function App() {
               Offline mode active. Showing your AES-GCM encrypted local vault cache.
             </div>
           )}
+
+          <BackgroundSyncBar
+            visible={activeSection !== 'settings'}
+            onOpenSettings={() => setActiveSection('settings')}
+          />
 
           {activeSection === 'loans' ? (
             <LoansView
@@ -1237,5 +1250,6 @@ export default function App() {
         onSyncSave={(updated) => handleSaveItem(updated, false)}
       />
     </div>
+    </MetadataSyncProvider>
   );
 }

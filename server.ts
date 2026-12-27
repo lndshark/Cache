@@ -374,7 +374,7 @@ async function lookupComics(
 
   // Comic Vine if key configured (.env or Settings)
   const comicVineKey = await getEffectiveProviderKey('COMICVINE_API_KEY');
-  if (comicVineKey && (query || hints.series)) {
+  if (comicVineKey && (query || hints.series || hints.comicVineId)) {
     const cvResults = await lookupComicVineAccurate(
       query,
       barcode,
@@ -665,9 +665,10 @@ async function startServer() {
     const seriesHint = sanitizeText(req.query.series, 140);
     const issueHint = sanitizeText(req.query.issue, 30);
     const publisherHint = sanitizeText(req.query.publisher, 120);
+    const comicVineIdHint = sanitizeText(req.query.comicVineId, 30);
     const yearHint = parseYear(req.query.year);
 
-    if (!q && !barcode && !seriesHint) {
+    if (!q && !barcode && !seriesHint && !comicVineIdHint) {
       res.status(400).json({ error: 'Provide a search query or barcode.' });
       return;
     }
@@ -700,6 +701,7 @@ async function startServer() {
           issue: issueHint || undefined,
           year: yearHint,
           publisher: publisherHint || undefined,
+          comicVineId: comicVineIdHint || undefined,
         });
       else if (type === 'games') results = await lookupGames(q, barcode);
 

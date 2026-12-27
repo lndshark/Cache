@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUpRight,
   CheckCircle2,
+  ExternalLink,
   Heart,
   Loader2,
   Lock,
@@ -25,8 +26,13 @@ import {
 } from '../types';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
+  clearItemSyncFlag,
+  getComicVineUrl,
+  getItemComicVineId,
+  getItemSyncedAt,
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
+  stampItemSynced,
   SyncMergeMode,
 } from '../lib/metadataSync';
 import { CoverArtwork } from './CoverArtwork';
@@ -140,18 +146,51 @@ export function ItemDetailDrawer({
   const handleApplyCandidate = async (candidate: MetadataCandidate) => {
     if (!item || !onSyncSave) return;
     const { updatedItem, changedFields } = mergeCandidateIntoItem(item, candidate, syncMode);
-    if (changedFields.length === 0) {
+    const existingCvId = getItemComicVineId(item);
+    const candidateCvId =
+      candidate.externalIdSource === 'Comic Vine' &&
+      typeof candidate.externalId === 'string' &&
+      /^(4000|4050)-(\d{1,12})$/.test(candidate.externalId.trim())
+        ? candidate.externalId.trim()
+        : '';
+    const needsStampOnly =
+      changedFields.length === 0 &&
+      (!getItemSyncedAt(item) || (Boolean(candidateCvId) && candidateCvId !== existingCvId));
+
+    if (changedFields.length === 0 && !needsStampOnly) {
       setSyncMsg('No new fields to update in current mode.');
       return;
     }
     setSyncing(true);
     setSyncError('');
     try {
-      await onSyncSave(updatedItem);
+      const toSave = needsStampOnly ? stampItemSynced(item, candidate) : updatedItem;
+      await onSyncSave(toSave);
       setSyncCandidates([]);
-      setSyncMsg(`Synced ${changedFields.join(', ')}.`);
+      setSyncMsg(
+        needsStampOnly
+          ? candidateCvId
+            ? `Marked as synced (Comic Vine ID ${candidateCvId}).`
+            : 'Marked as synced.'
+          : `Synced ${changedFields.join(', ')}.`
+      );
     } catch {
       setSyncError('Could not save synced metadata.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleClearSyncFlag = async () => {
+    if (!item || !onSyncSave) return;
+    setSyncing(true);
+    setSyncError('');
+    setSyncMsg('');
+    try {
+      await onSyncSave(clearItemSyncFlag(item));
+      setSyncMsg('Sync flag cleared. This item will be included in batch syncs.');
+    } catch {
+      setSyncError('Could not clear sync flag.');
     } finally {
       setSyncing(false);
     }
@@ -233,6 +272,15 @@ export function ItemDetailDrawer({
   const relevantDefs = customFieldDefs.filter(
     (d) => d.collectionType === 'all' || d.collectionType === item.collectionType
   );
+  const syncedAtRaw = getItemSyncedAt(item);
+  const syncedDateLabel = (() => {
+    if (!syncedAtRaw) return '';
+    const d = new Date(syncedAtRaw);
+    if (Number.isNaN(d.getTime())) return syncedAtRaw;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  })();
+  const comicVineId = getItemComicVineId(item);
+  const comicVineUrl = comicVineId ? getComicVineUrl(comicVineId) : undefined;
 
   const handleLoanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -526,6 +574,51 @@ export function ItemDetailDrawer({
               <dt className="text-xs text-[#98A2B3]">Catalog Source</dt>
               <dd className="text-[#F1F3F5]">{item.metadataSource || 'Manual'}</dd>
             </div>
+            <div>
+              <dt className="text-xs text-[#98A2B3]">Sync Status</dt>
+              <dd className="flex flex-wrap items-center gap-2 text-[#F1F3F5]">
+                {syncedAtRaw ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-emerald-400 text-xs font-mono">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      Synced · {syncedDateLabel}
+                    </span>
+                    {canEdit && onSyncSave && (
+                      <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={() => void handleClearSyncFlag()}
+                        className="text-[11px] text-[#98A2B3] hover:text-[#E6AC3C] underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                      >
+                        Clear flag
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-xs text-[#667085]">Not synced</span>
+                )}
+              </dd>
+            </div>
+            {comicVineId && (
+              <div>
+                <dt className="text-xs text-[#98A2B3]">Comic Vine ID</dt>
+                <dd className="font-mono text-xs">
+                  {comicVineUrl ? (
+                    <a
+                      href={comicVineUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors"
+                    >
+                      {comicVineId}
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  ) : (
+                    <span className="text-[#F1F3F5]">{comicVineId}</span>
+                  )}
+                </dd>
+              </div>
+            )}
             {relevantDefs.map((def) => {
               const val = item.customFields?.[def.fieldKey];
               if (val === undefined || val === '') return null;
@@ -643,7 +736,7 @@ export function ItemDetailDrawer({
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-[#F1F3F5] truncate">{cand.title}</p>
                         <p className="text-[11px] text-[#98A2B3] truncate">
-                          {[cand.creator, cand.releaseYear || '', cand.metadataSource]
+                          {[cand.creator, cand.releaseYear || '', cand.metadataSource, cand.externalId]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>

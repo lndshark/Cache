@@ -9,12 +9,14 @@ import {
   CURRENCY_SYMBOLS,
   CurrencyCode,
   CustomFieldDef,
+  FIELD_LIMITS,
   ItemStatus,
   MetadataCandidate,
   STATUS_LABELS,
   makeSafeId,
 } from '../types';
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
+import { COMIC_VINE_ID_KEY, METADATA_SYNCED_AT_KEY } from '../lib/metadataSync';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import {
@@ -126,8 +128,39 @@ export function ItemFormModal({
     (d) => d.collectionType === 'all' || d.collectionType === collectionType
   );
 
+  const applySyncCustomFields = (
+    prev: Record<string, string | number | boolean>,
+    candidate: Partial<MetadataCandidate>
+  ): Record<string, string | number | boolean> => {
+    const next = { ...prev };
+    const nowIso = new Date().toISOString();
+    if (
+      METADATA_SYNCED_AT_KEY in next ||
+      Object.keys(next).length < FIELD_LIMITS.customFieldsMax
+    ) {
+      next[METADATA_SYNCED_AT_KEY] = nowIso;
+    }
+    const extId =
+      candidate.externalIdSource === 'Comic Vine' &&
+      typeof candidate.externalId === 'string' &&
+      /^(4000|4050)-(\d{1,12})$/.test(candidate.externalId.trim())
+        ? candidate.externalId.trim()
+        : '';
+    if (
+      extId &&
+      (COMIC_VINE_ID_KEY in next || Object.keys(next).length < FIELD_LIMITS.customFieldsMax)
+    ) {
+      next[COMIC_VINE_ID_KEY] = extId;
+    }
+    return next;
+  };
+
   const handleQuickLookup = async () => {
-    if (!barcode.trim() && !title.trim()) {
+    const existingCvId =
+      typeof customFields[COMIC_VINE_ID_KEY] === 'string'
+        ? String(customFields[COMIC_VINE_ID_KEY]).trim()
+        : '';
+    if (!barcode.trim() && !title.trim() && !existingCvId) {
       setFeedback('Enter a title or barcode to fetch metadata.');
       return;
     }
@@ -145,6 +178,9 @@ export function ItemFormModal({
         }
         if (customFields.issue !== undefined && String(customFields.issue).trim()) {
           params.set('issue', String(customFields.issue).trim());
+        }
+        if (/^(4000|4050)-(\d{1,12})$/.test(existingCvId)) {
+          params.set('comicVineId', existingCvId);
         }
       }
       const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
@@ -168,6 +204,7 @@ export function ItemFormModal({
         setCurrentValue(String(first.estimatedValue));
       }
       if (!notes.trim() && first.notes) setNotes(first.notes);
+      setCustomFields((prev) => applySyncCustomFields(prev, first));
       setFeedback(`Loaded details from ${first.metadataSource}.`);
     } catch {
       setFeedback('Unable to reach metadata catalog right now.');
@@ -192,6 +229,7 @@ export function ItemFormModal({
       setCurrentValue(String(candidate.estimatedValue));
     }
     if (!notes.trim() && candidate.notes) setNotes(candidate.notes);
+    setCustomFields((prev) => applySyncCustomFields(prev, candidate));
     setShowPhotoLookup(false);
     setFeedback(`Pre-filled details from ${candidate.metadataSource || 'AI Photo Match'}.`);
   };

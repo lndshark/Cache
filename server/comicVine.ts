@@ -3,6 +3,7 @@ export interface ComicLookupHints {
   issue?: string;
   year?: number;
   publisher?: string;
+  comicVineId?: string;
 }
 
 export interface ParsedComicQuery {
@@ -25,6 +26,8 @@ export interface ComicVineCandidate {
   coverUrl?: string;
   estimatedValue?: number;
   metadataSource: string;
+  externalId?: string;
+  externalIdSource?: string;
 }
 
 export interface ComicVineVolume {
@@ -388,12 +391,46 @@ export function scoreAndConvertIssues(
         coverUrl,
         estimatedValue: 22,
         metadataSource: 'Comic Vine',
+        externalId: Number.isFinite(Number(issue.id)) && Number(issue.id) > 0
+          ? `4000-${Number(issue.id)}`
+          : undefined,
+        externalIdSource: Number.isFinite(Number(issue.id)) && Number(issue.id) > 0
+          ? 'Comic Vine'
+          : undefined,
       },
     });
   }
 
   ranked.sort((a, b) => b.score - a.score);
   return ranked.map((r) => r.candidate);
+}
+
+export function normalizeComicVineId(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  const match = s.match(/^(4000|4050)-(\d{1,12})$/);
+  return match ? `${match[1]}-${match[2]}` : '';
+}
+
+function formatVolumeCandidate(volume: ComicVineVolume, fallbackTitle: string, barcode: string): ComicVineCandidate {
+  const idNum = Number(volume.id);
+  const validId = Number.isFinite(idNum) && idNum > 0;
+  return {
+    title: cleanText(volume.name || fallbackTitle, 200),
+    subtitle: volume.count_of_issues ? `${volume.count_of_issues} issues` : '',
+    creator: '',
+    publisher: cleanText(volume.publisher?.name || '', 140),
+    releaseYear: parseYear(volume.start_year),
+    barcode,
+    format: 'Comic Series / Volume',
+    genre: 'Comic',
+    coverUrl: sanitizeImageUrl(
+      volume.image?.medium_url || volume.image?.original_url || volume.image?.small_url
+    ),
+    estimatedValue: 22,
+    metadataSource: 'Comic Vine',
+    externalId: validId ? `4050-${idNum}` : undefined,
+    externalIdSource: validId ? 'Comic Vine' : undefined,
+  };
 }
 
 export async function lookupComicVineAccurate(
@@ -403,6 +440,64 @@ export async function lookupComicVineAccurate(
   hints: ComicLookupHints = {},
   fetchJson: (url: string) => Promise<any>
 ): Promise<ComicVineCandidate[]> {
+  // Direct exact lookup when item already stores a verified Comic Vine ID (e.g. 4000-12345 or 4050-6789)
+  const directId = normalizeComicVineId(hints.comicVineId);
+  if (directId) {
+    try {
+      const isIssue = directId.startsWith('4000-');
+      const endpoint = isIssue ? 'issue' : 'volume';
+      const fieldList = isIssue
+        ? 'id,name,issue_number,cover_date,image,volume,person_credits'
+        : 'id,name,start_year,count_of_issues,publisher,image';
+      const directUrl =
+        `https://comicvine.gamespot.com/api/${endpoint}/${encodeURIComponent(directId)}/` +
+        `?api_key=${encodeURIComponent(apiKey)}&format=json&field_list=${fieldList}`;
+      const directData = await fetchJson(directUrl);
+      const record = directData?.results;
+      if (record && record.id) {
+        if (isIssue) {
+          const issue = record as ComicVineIssue;
+          const volName = cleanText(issue?.volume?.name || '', 160);
+          const issueLabel = cleanText(String(issue.issue_number ?? ''), 20);
+          const storyName = cleanText(issue.name || '', 160);
+          const displayTitle = volName
+            ? issueLabel
+              ? `${volName} #${issueLabel}`
+              : volName
+            : storyName || query;
+          const subtitle =
+            storyName && normalizeComicSeries(storyName) !== normalizeComicSeries(volName)
+              ? storyName
+              : issueLabel
+                ? `Issue #${issueLabel}`
+                : '';
+          return [
+            {
+              title: displayTitle.slice(0, 200),
+              subtitle,
+              creator: formatCreators(issue.person_credits),
+              publisher: cleanText(issue?.volume?.publisher?.name || issue?.publisher?.name || '', 140),
+              releaseYear: parseYear(issue.cover_date),
+              barcode,
+              format: 'Single Issue',
+              genre: 'Comic',
+              coverUrl: sanitizeImageUrl(
+                issue?.image?.medium_url || issue?.image?.original_url || issue?.image?.small_url
+              ),
+              estimatedValue: 22,
+              metadataSource: 'Comic Vine',
+              externalId: `4000-${Number(issue.id)}`,
+              externalIdSource: 'Comic Vine',
+            },
+          ];
+        }
+        return [formatVolumeCandidate(record as ComicVineVolume, query, barcode)];
+      }
+    } catch {
+      // Fall through to series/issue search if direct ID fetch fails
+    }
+  }
+
   const parsed = parseComicQuery(query, hints);
   if (!parsed.series) return [];
 
@@ -447,21 +542,9 @@ export async function lookupComicVineAccurate(
 
     // Step 2b: No issue number requested -> return strictly matched volumes
     if (!parsed.issueBase && rankedVols.length > 0) {
-      return rankedVols.slice(0, 8).map(({ volume }) => ({
-        title: cleanText(volume.name || parsed.series, 200),
-        subtitle: volume.count_of_issues ? `${volume.count_of_issues} issues` : '',
-        creator: '',
-        publisher: cleanText(volume.publisher?.name || '', 140),
-        releaseYear: parseYear(volume.start_year),
-        barcode,
-        format: 'Comic Series / Volume',
-        genre: 'Comic',
-        coverUrl: sanitizeImageUrl(
-          volume.image?.medium_url || volume.image?.original_url || volume.image?.small_url
-        ),
-        estimatedValue: 22,
-        metadataSource: 'Comic Vine',
-      }));
+      return rankedVols
+        .slice(0, 8)
+        .map(({ volume }) => formatVolumeCandidate(volume, parsed.series, barcode));
     }
   } catch {
     // Fall through to strictly-filtered search below
@@ -482,21 +565,9 @@ export async function lookupComicVineAccurate(
     }
 
     const rankedVols = scoreAndRankVolumes(items as ComicVineVolume[], parsed);
-    return rankedVols.slice(0, 8).map(({ volume }) => ({
-      title: cleanText(volume.name || parsed.series, 200),
-      subtitle: volume.count_of_issues ? `${volume.count_of_issues} issues` : '',
-      creator: '',
-      publisher: cleanText(volume.publisher?.name || '', 140),
-      releaseYear: parseYear(volume.start_year),
-      barcode,
-      format: 'Comic Series / Volume',
-      genre: 'Comic',
-      coverUrl: sanitizeImageUrl(
-        volume.image?.medium_url || volume.image?.original_url || volume.image?.small_url
-      ),
-      estimatedValue: 22,
-      metadataSource: 'Comic Vine',
-    }));
+    return rankedVols
+      .slice(0, 8)
+      .map(({ volume }) => formatVolumeCandidate(volume, parsed.series, barcode));
   } catch {
     return [];
   }

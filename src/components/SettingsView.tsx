@@ -23,7 +23,8 @@ import {
   sanitizeFieldKey,
 } from '../types';
 import { CsvImportModal } from './CsvImportModal';
-import { AutoSyncRequest, MetadataSyncPanel } from './MetadataSyncPanel';
+import { MetadataSyncPanel } from './MetadataSyncPanel';
+import { useMetadataSync } from './MetadataSyncContext';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
@@ -111,10 +112,10 @@ export function SettingsView({
   const [cfType, setCfType] = useState<CustomFieldType>('text');
   const [cfOptions, setCfOptions] = useState('');
 
-  // Import modal & post-import sync state
+  // Import modal & collection reset state
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [autoSyncRequest, setAutoSyncRequest] = useState<AutoSyncRequest | null>(null);
   const [clearTarget, setClearTarget] = useState<'all' | CollectionType | null>(null);
+  const { startAutoSync } = useMetadataSync();
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
     books: existingItems.filter((i) => i.collectionType === 'books').length,
@@ -538,20 +539,12 @@ export function SettingsView({
           onClose={() => setImportModalOpen(false)}
           onImportItems={onImportItems}
           onSuccess={flash}
-          onRequestPostImportSync={(itemIds) =>
-            setAutoSyncRequest({ token: Date.now(), itemIds })
-          }
+          onRequestPostImportSync={(itemIds) => startAutoSync(itemIds)}
         />
       </section>
 
       {/* Metadata & Cover Sync */}
-      <MetadataSyncPanel
-        items={existingItems}
-        canEdit={canEdit}
-        onSaveItem={onSaveItem}
-        autoSyncRequest={autoSyncRequest}
-        onAutoSyncHandled={() => setAutoSyncRequest(null)}
-      />
+      <MetadataSyncPanel canEdit={canEdit} />
 
       {/* Collection Management & Reset */}
       {canEdit && onClearCollection && (

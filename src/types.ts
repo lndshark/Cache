@@ -132,6 +132,8 @@ export interface MetadataCandidate {
   coverUrl?: string;
   estimatedValue?: number;
   metadataSource: string;
+  externalId?: string;
+  externalIdSource?: string;
   notes?: string;
 }
 
