@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { COLLECTION_META, CollectionType } from '../types';
 import {
+  formatWaitDuration,
   SYNC_PACING_LABELS,
   SYNC_PACING_MS,
   SyncMergeMode,
@@ -37,6 +38,7 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
     setExcludeSynced,
     partition,
     coverage,
+    comicVineQuota,
     running,
     paused,
     currentTitle,
@@ -72,7 +74,7 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
             Metadata &amp; Cover Sync
           </h2>
           <p className="text-xs text-[#98A2B3] max-w-2xl leading-relaxed">
-            Fetch missing cover artwork and catalog details through Cache&apos;s server proxy. Sync continues in the background while you browse other views—and waits out HTTP 429 rate limits automatically—until complete or paused/stopped.
+            Fetch missing cover artwork and catalog details through Cache&apos;s server proxy. Comics are automatically grouped by series and cached server-side to stay within Comic Vine&apos;s 200 req/resource/hr limit; large initial syncs run in the background and pause automatically until quota resets.
           </p>
         </div>
 
@@ -183,6 +185,19 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
             (manual sync and Refresh All still run)
           </span>
         </label>
+
+        {comicVineQuota?.configured && (collectionFilter === 'all' || collectionFilter === 'comics') && (
+          <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">
+            Comic Vine budget: {comicVineQuota.resources.volumes.remaining}/{comicVineQuota.resources.volumes.limit} vol ·{' '}
+            {comicVineQuota.resources.issues.remaining}/{comicVineQuota.resources.issues.limit} issues
+            {comicVineQuota.cache.cacheHits > 0
+              ? ` · ${comicVineQuota.cache.cacheHits} cached`
+              : ''}
+            {comicVineQuota.cooldownSeconds > 0
+              ? ` · cooldown ${formatWaitDuration(comicVineQuota.cooldownSeconds)}`
+              : ''}
+          </p>
+        )}
       </div>
 
       {/* Action Bar */}

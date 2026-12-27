@@ -1,3 +1,9 @@
+import {
+  ComicVineLimiter,
+  ComicVineRateLimitError,
+  defaultComicVineLimiter,
+} from './comicVineLimiter.ts';
+
 export interface ComicLookupHints {
   series?: string;
   issue?: string;
@@ -433,12 +439,32 @@ function formatVolumeCandidate(volume: ComicVineVolume, fallbackTitle: string, b
   };
 }
 
+function storeIssuesInCache(
+  limiter: ComicVineLimiter,
+  issues: ComicVineIssue[],
+  fallbackVolumeId?: number
+): void {
+  for (const issue of issues) {
+    const volId = Number(issue?.volume?.id || fallbackVolumeId || 0);
+    if (!Number.isFinite(volId) || volId <= 0) continue;
+    const entry = limiter.getOrCreateVolumeIssues<ComicVineIssue>(volId);
+    const base = toBaseIssueNumber(issue.issue_number);
+    if (!base) continue;
+    const existing = entry.byIssueBase.get(base) || [];
+    if (!existing.some((x) => x.id === issue.id)) {
+      existing.push(issue);
+      entry.byIssueBase.set(base, existing);
+    }
+  }
+}
+
 export async function lookupComicVineAccurate(
   query: string,
   barcode: string,
   apiKey: string,
   hints: ComicLookupHints = {},
-  fetchJson: (url: string) => Promise<any>
+  fetchJson: (url: string) => Promise<any>,
+  limiter: ComicVineLimiter = defaultComicVineLimiter
 ): Promise<ComicVineCandidate[]> {
   // Direct exact lookup when item already stores a verified Comic Vine ID (e.g. 4000-12345 or 4050-6789)
   const directId = normalizeComicVineId(hints.comicVineId);
@@ -446,14 +472,20 @@ export async function lookupComicVineAccurate(
     try {
       const isIssue = directId.startsWith('4000-');
       const endpoint = isIssue ? 'issue' : 'volume';
-      const fieldList = isIssue
-        ? 'id,name,issue_number,cover_date,image,volume,person_credits'
-        : 'id,name,start_year,count_of_issues,publisher,image';
-      const directUrl =
-        `https://comicvine.gamespot.com/api/${endpoint}/${encodeURIComponent(directId)}/` +
-        `?api_key=${encodeURIComponent(apiKey)}&format=json&field_list=${fieldList}`;
-      const directData = await fetchJson(directUrl);
-      const record = directData?.results;
+      let record = limiter.getCachedDirectEntity<any>(directId);
+      if (!record) {
+        const fieldList = isIssue
+          ? 'id,name,issue_number,cover_date,image,volume,person_credits'
+          : 'id,name,start_year,count_of_issues,publisher,image';
+        const directUrl =
+          `https://comicvine.gamespot.com/api/${endpoint}/${encodeURIComponent(directId)}/` +
+          `?api_key=${encodeURIComponent(apiKey)}&format=json&field_list=${fieldList}`;
+        const directData = await limiter.runRequest(endpoint, directUrl, fetchJson);
+        record = directData?.results;
+        if (record && record.id) {
+          limiter.setCachedDirectEntity(directId, record);
+        }
+      }
       if (record && record.id) {
         if (isIssue) {
           const issue = record as ComicVineIssue;
@@ -493,8 +525,9 @@ export async function lookupComicVineAccurate(
         }
         return [formatVolumeCandidate(record as ComicVineVolume, query, barcode)];
       }
-    } catch {
-      // Fall through to series/issue search if direct ID fetch fails
+    } catch (err) {
+      if (err instanceof ComicVineRateLimitError) throw err;
+      // Fall through to series/issue search if direct ID fetch fails for a non-rate-limit reason
     }
   }
 
@@ -504,35 +537,107 @@ export async function lookupComicVineAccurate(
   const filterName = sanitizeFilterValue(parsed.series).replace(/^the\s+/i, '').trim();
   if (!filterName) return [];
 
+  const volumeCacheKey = filterName.toLowerCase();
   const volumeMap = new Map<number, { volume: ComicVineVolume; score: number }>();
 
-  // Step 1: Resolve exact series via /api/volumes/?filter=name:... (avoids description/story-arc noise)
+  // Step 1: Resolve exact series via /api/volumes/?filter=name:... (cached 24h per normalized series)
   try {
-    const volUrl =
-      `https://comicvine.gamespot.com/api/volumes/?api_key=${encodeURIComponent(apiKey)}` +
-      `&format=json&filter=name:${encodeURIComponent(filterName)}` +
-      `&field_list=id,name,start_year,count_of_issues,publisher,image&limit=30`;
-    const volData = await fetchJson(volUrl);
-    const vols: ComicVineVolume[] = Array.isArray(volData?.results) ? volData.results : [];
-    const rankedVols = scoreAndRankVolumes(vols, parsed);
+    const cachedVols = limiter.getCachedVolumeSearch<ComicVineVolume>(volumeCacheKey);
+    let vols: ComicVineVolume[];
+    if (cachedVols !== undefined) {
+      vols = cachedVols;
+    } else {
+      const volUrl =
+        `https://comicvine.gamespot.com/api/volumes/?api_key=${encodeURIComponent(apiKey)}` +
+        `&format=json&filter=name:${encodeURIComponent(filterName)}` +
+        `&field_list=id,name,start_year,count_of_issues,publisher,image&limit=30`;
+      const volData = await limiter.runRequest('volumes', volUrl, fetchJson);
+      vols = Array.isArray(volData?.results) ? volData.results : [];
+      limiter.setCachedVolumeSearch(volumeCacheKey, vols);
+    }
 
+    const rankedVols = scoreAndRankVolumes(vols, parsed);
     for (const entry of rankedVols.slice(0, 15)) {
       if (entry.volume?.id) volumeMap.set(entry.volume.id, entry);
     }
 
-    // Step 2a: Specific issue number requested -> fetch ONLY that exact issue from matched volumes
+    // Step 2a: Specific issue number requested -> serve from cache first, bulk-cache <=100-issue volumes
     if (parsed.issueBase && rankedVols.length > 0) {
-      const volIds = rankedVols
-        .slice(0, 15)
-        .map((v) => v.volume.id)
-        .filter((id) => Number.isFinite(id) && id > 0);
-      if (volIds.length > 0) {
+      const candidateVols = rankedVols.slice(0, 15).filter((v) => Number.isFinite(v.volume.id) && v.volume.id > 0);
+      const cachedIssues: ComicVineIssue[] = [];
+      const unqueriedVolIds: number[] = [];
+
+      for (const entry of candidateVols) {
+        const volId = entry.volume.id;
+        const volCache = limiter.getCachedVolumeIssues<ComicVineIssue>(volId);
+        if (volCache && (volCache.bulkLoaded || volCache.queriedIssues.has(parsed.issueBase))) {
+          const hits = volCache.byIssueBase.get(parsed.issueBase);
+          if (hits && hits.length > 0) {
+            cachedIssues.push(...hits);
+          }
+        } else {
+          unqueriedVolIds.push(volId);
+        }
+      }
+
+      if (cachedIssues.length > 0 && unqueriedVolIds.length === 0) {
+        limiter.recordCacheHit();
+        const matched = scoreAndConvertIssues(cachedIssues, parsed, volumeMap, barcode);
+        if (matched.length > 0) return matched.slice(0, 8);
+      }
+
+      // If the top-ranked volume has <=100 issues and is not yet bulk-loaded, fetch all its issues in 1 API call.
+      // Subsequent issues from the same series then resolve with 0 upstream Comic Vine calls.
+      const topEntry = candidateVols[0];
+      const topVolId = topEntry?.volume?.id;
+      const topCount = typeof topEntry?.volume?.count_of_issues === 'number' ? topEntry.volume.count_of_issues : 0;
+      const topCache = topVolId ? limiter.getCachedVolumeIssues<ComicVineIssue>(topVolId) : undefined;
+
+      if (topVolId && topCount > 0 && topCount <= 100 && !topCache?.bulkLoaded) {
+        const bulkUrl =
+          `https://comicvine.gamespot.com/api/issues/?api_key=${encodeURIComponent(apiKey)}` +
+          `&format=json&filter=volume:${topVolId}` +
+          `&field_list=id,name,issue_number,cover_date,image,volume,person_credits&limit=100`;
+        const bulkData = await limiter.runRequest('issues', bulkUrl, fetchJson);
+        const bulkIssues: ComicVineIssue[] = Array.isArray(bulkData?.results) ? bulkData.results : [];
+        const entry = limiter.getOrCreateVolumeIssues<ComicVineIssue>(topVolId);
+        entry.totalResults = Number(bulkData?.number_of_total_results) || bulkIssues.length;
+        entry.bulkLoaded = bulkIssues.length >= entry.totalResults;
+        storeIssuesInCache(limiter, bulkIssues, topVolId);
+
+        const hits = entry.byIssueBase.get(parsed.issueBase) || [];
+        if (hits.length > 0) {
+          const matched = scoreAndConvertIssues(hits, parsed, volumeMap, barcode);
+          if (matched.length > 0) return matched.slice(0, 8);
+        }
+        // Remove topVolId from remaining unqueried list if fully loaded
+        if (entry.bulkLoaded) {
+          const idx = unqueriedVolIds.indexOf(topVolId);
+          if (idx >= 0) unqueriedVolIds.splice(idx, 1);
+        }
+      }
+
+      // If we already have a confident cached hit from the top volume, return it without extra API calls
+      if (cachedIssues.length > 0) {
+        const matched = scoreAndConvertIssues(cachedIssues, parsed, volumeMap, barcode);
+        if (matched.length > 0) {
+          limiter.recordCacheHit();
+          return matched.slice(0, 8);
+        }
+      }
+
+      // Targeted single-issue query across remaining unqueried matched volumes
+      if (unqueriedVolIds.length > 0) {
         const issueUrl =
           `https://comicvine.gamespot.com/api/issues/?api_key=${encodeURIComponent(apiKey)}` +
-          `&format=json&filter=volume:${encodeURIComponent(volIds.join('|'))},issue_number:${encodeURIComponent(parsed.issueBase)}` +
+          `&format=json&filter=volume:${encodeURIComponent(unqueriedVolIds.join('|'))},issue_number:${encodeURIComponent(parsed.issueBase)}` +
           `&field_list=id,name,issue_number,cover_date,image,volume,person_credits&limit=25`;
-        const issueData = await fetchJson(issueUrl);
+        const issueData = await limiter.runRequest('issues', issueUrl, fetchJson);
         const issues: ComicVineIssue[] = Array.isArray(issueData?.results) ? issueData.results : [];
+        storeIssuesInCache(limiter, issues);
+        for (const vid of unqueriedVolIds) {
+          limiter.getOrCreateVolumeIssues<ComicVineIssue>(vid).queriedIssues.add(parsed.issueBase);
+        }
         const matched = scoreAndConvertIssues(issues, parsed, volumeMap, barcode);
         if (matched.length > 0) {
           return matched.slice(0, 8);
@@ -546,8 +651,9 @@ export async function lookupComicVineAccurate(
         .slice(0, 8)
         .map(({ volume }) => formatVolumeCandidate(volume, parsed.series, barcode));
     }
-  } catch {
-    // Fall through to strictly-filtered search below
+  } catch (err) {
+    if (err instanceof ComicVineRateLimitError) throw err;
+    // Fall through to strictly-filtered search below only for non-rate-limit errors
   }
 
   // Step 3: Fallback to /api/search/ BUT strictly verify series name + exact issue number
@@ -557,10 +663,11 @@ export async function lookupComicVineAccurate(
     const searchUrl =
       `https://comicvine.gamespot.com/api/search/?api_key=${encodeURIComponent(apiKey)}` +
       `&format=json&resources=${resources}&query=${encodeURIComponent(searchQuery)}&limit=15`;
-    const data = await fetchJson(searchUrl);
+    const data = await limiter.runRequest('search', searchUrl, fetchJson);
     const items: any[] = Array.isArray(data?.results) ? data.results : [];
 
     if (parsed.issueBase) {
+      storeIssuesInCache(limiter, items as ComicVineIssue[]);
       return scoreAndConvertIssues(items as ComicVineIssue[], parsed, volumeMap, barcode).slice(0, 8);
     }
 
@@ -568,7 +675,8 @@ export async function lookupComicVineAccurate(
     return rankedVols
       .slice(0, 8)
       .map(({ volume }) => formatVolumeCandidate(volume, parsed.series, barcode));
-  } catch {
+  } catch (err) {
+    if (err instanceof ComicVineRateLimitError) throw err;
     return [];
   }
 }

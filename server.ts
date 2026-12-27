@@ -19,6 +19,11 @@ import {
   lookupComicVineAccurate,
   parseComicQuery,
 } from './server/comicVine.ts';
+import {
+  ComicVineRateLimitError,
+  ComicVineResource,
+  defaultComicVineLimiter,
+} from './server/comicVineLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +108,41 @@ async function fetchJsonWithTimeout(url: string, headers: Record<string, string>
         ...headers,
       },
     });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function detectComicVineResourceFromUrl(url: string): ComicVineResource {
+  if (url.includes('/api/volumes/')) return 'volumes';
+  if (url.includes('/api/issues/')) return 'issues';
+  if (url.includes('/api/volume/')) return 'volume';
+  if (url.includes('/api/issue/')) return 'issue';
+  return 'search';
+}
+
+async function fetchComicVineJson(url: string, timeoutMs = 8000): Promise<any> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Cache/1.0 (https://cache.local)',
+      },
+    });
+    if (res.status === 429 || res.status === 420) {
+      const resource = detectComicVineResourceFromUrl(url);
+      const retryHeader = Number(res.headers.get('Retry-After'));
+      const retryAfterSec =
+        Number.isFinite(retryHeader) && retryHeader > 0 ? Math.ceil(retryHeader) : undefined;
+      throw defaultComicVineLimiter.recordUpstreamRateLimit(resource, retryAfterSec);
+    }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -380,7 +420,8 @@ async function lookupComics(
       barcode,
       comicVineKey,
       hints,
-      (url) => fetchJsonWithTimeout(url)
+      (url) => fetchComicVineJson(url),
+      defaultComicVineLimiter
     );
     for (const c of cvResults) {
       results.push(c);
@@ -647,12 +688,21 @@ async function startServer() {
     });
   });
 
+  // Live Comic Vine hourly quota & cache snapshot (never exposes API key)
+  app.get('/api/metadata/comicvine/quota', async (_req: Request, res: Response) => {
+    const meta = await getProviderKeyMeta('COMICVINE_API_KEY');
+    res.json({
+      configured: meta.configured,
+      ...defaultComicVineLimiter.getQuotaSnapshot(),
+    });
+  });
+
   // Polite per-collection rate limiting for batch metadata sync
   const metadataBuckets = new Map<string, number[]>();
   const RATE_LIMITS: Record<CollectionType, { max: number; windowMs: number }> = {
     books: { max: 3, windowMs: 2000 },
     movies: { max: 4, windowMs: 2000 },
-    comics: { max: 2, windowMs: 2000 },
+    comics: { max: 4, windowMs: 2000 }, // Upstream Comic Vine calls are strictly serialized by defaultComicVineLimiter
     music: { max: 1, windowMs: 1000 },
     games: { max: 3, windowMs: 2000 },
   };
@@ -705,8 +755,26 @@ async function startServer() {
         });
       else if (type === 'games') results = await lookupGames(q, barcode);
 
-      res.json({ type, query: q, barcode, results });
-    } catch {
+      res.json({
+        type,
+        query: q,
+        barcode,
+        results,
+        ...(type === 'comics' ? { comicVineQuota: defaultComicVineLimiter.getQuotaSnapshot() } : {}),
+      });
+    } catch (err) {
+      if (err instanceof ComicVineRateLimitError) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        res.status(429).json({
+          error: err.message,
+          provider: 'comicvine',
+          resource: err.resource,
+          retryAfterSeconds: err.retryAfterSeconds,
+          comicVineQuota: defaultComicVineLimiter.getQuotaSnapshot(),
+          results: [],
+        });
+        return;
+      }
       res.status(502).json({ error: 'Unable to reach external metadata providers right now.', results: [] });
     }
   });

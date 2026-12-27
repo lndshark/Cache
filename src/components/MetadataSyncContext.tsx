@@ -10,6 +10,8 @@ import {
 } from 'react';
 import { CollectionItem, CollectionType } from '../types';
 import {
+  ComicVineQuotaSnapshot,
+  formatWaitDuration,
   isItemMetadataSynced,
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
@@ -58,6 +60,7 @@ interface MetadataSyncContextValue {
 
   partition: SyncCandidatePartition;
   coverage: { missingCover: number; missingAny: number; synced: number; total: number };
+  comicVineQuota: ComicVineQuotaSnapshot | null;
 
   running: boolean;
   paused: boolean;
@@ -115,6 +118,7 @@ export function MetadataSyncProvider({
     errors: 0,
   });
   const [log, setLog] = useState<SyncLogEntry[]>([]);
+  const [comicVineQuota, setComicVineQuota] = useState<ComicVineQuotaSnapshot | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const pausedRef = useRef(false);
@@ -130,6 +134,25 @@ export function MetadataSyncProvider({
   useEffect(() => {
     onSaveItemRef.current = onSaveItem;
   }, [onSaveItem]);
+
+  // Fetch Comic Vine hourly budget status once signed in
+  useEffect(() => {
+    if (!sessionActive) return;
+    let active = true;
+    fetch('/api/metadata/comicvine/quota')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && data.resources) {
+          setComicVineQuota(data as ComicVineQuotaSnapshot);
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionActive]);
 
   // Stop background sync cleanly only on sign-out or full page unload
   useEffect(() => {
@@ -238,24 +261,35 @@ export function MetadataSyncProvider({
         setCurrentTitle(liveItem.title);
         setWaitBanner('');
 
-        // Keep retrying on HTTP 429 rate limits until provider recovers or user pauses/stops
+        // Keep retrying on HTTP 429 / Comic Vine hourly limits until quota resets or user pauses/stops
         let lookupRes = await lookupMetadataWithBackoff(
           liveItem,
           controller.signal,
           (_secs, reason) => setWaitBanner(reason)
         );
+        if (lookupRes.comicVineQuota) {
+          setComicVineQuota((prev) => ({
+            ...lookupRes.comicVineQuota!,
+            configured: prev?.configured ?? true,
+          }));
+        }
         while (lookupRes.status === 'rate_limited' && !controller.signal.aborted) {
           consecutiveRateLimits += 1;
-          const waitSec = Math.min(
-            60,
-            Math.max(10, lookupRes.retryAfterSeconds || 10 * consecutiveRateLimits)
-          );
+          const isComicVine = lookupRes.provider === 'comicvine';
+          const rawWait = lookupRes.retryAfterSeconds;
+          const waitSec = isComicVine
+            ? Math.min(3600, Math.max(5, rawWait || 60 * Math.min(5, consecutiveRateLimits)))
+            : Math.min(120, Math.max(10, rawWait || 10 * consecutiveRateLimits));
           for (let rem = waitSec; rem > 0 && !controller.signal.aborted; rem--) {
             while (pausedRef.current && !controller.signal.aborted) {
               await sleepAbortable(250, controller.signal);
             }
             if (controller.signal.aborted) break;
-            setWaitBanner(`Rate limit active — waiting ${rem}s and continuing automatically…`);
+            setWaitBanner(
+              isComicVine
+                ? `Comic Vine limit reached — waiting ${formatWaitDuration(rem)} and resuming automatically…`
+                : `Rate limit active — waiting ${formatWaitDuration(rem)} and continuing automatically…`
+            );
             await sleepAbortable(1000, controller.signal);
           }
           if (controller.signal.aborted) break;
@@ -269,6 +303,12 @@ export function MetadataSyncProvider({
             controller.signal,
             (_secs, reason) => setWaitBanner(reason)
           );
+          if (lookupRes.comicVineQuota) {
+            setComicVineQuota((prev) => ({
+              ...lookupRes.comicVineQuota!,
+              configured: prev?.configured ?? true,
+            }));
+          }
         }
 
         setWaitBanner('');
@@ -498,6 +538,7 @@ export function MetadataSyncProvider({
       setExcludeSynced,
       partition,
       coverage,
+      comicVineQuota,
       running,
       paused,
       currentTitle,
@@ -522,6 +563,7 @@ export function MetadataSyncProvider({
       excludeSynced,
       partition,
       coverage,
+      comicVineQuota,
       running,
       paused,
       currentTitle,

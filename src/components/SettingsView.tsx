@@ -29,7 +29,6 @@ import { ConfirmActionModal } from './ConfirmActionModal';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
 interface SettingsViewProps {
-  isCloudMode: boolean;
   displayName: string;
   currency: CurrencyCode;
   defaultView: ViewLayout;
@@ -69,7 +68,6 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({
-  isCloudMode,
   displayName,
   currency,
   defaultView,
@@ -286,7 +284,7 @@ export function SettingsView({
               }}
               className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5]"
             >
-              <option value="realtime">Real-time Cloud Sync</option>
+              <option value="realtime">Real-time Auto-Snapshot</option>
               <option value="daily">Daily Snapshot</option>
               <option value="weekly">Weekly Snapshot</option>
               <option value="manual">Manual Only</option>
@@ -296,7 +294,7 @@ export function SettingsView({
 
         <div className="pt-4 border-t border-[#252B36] flex flex-wrap items-center justify-between gap-4">
           <div className="text-xs text-[#98A2B3]">
-            {storageModeLabel || (isCloudMode ? 'Cloud sync active.' : 'Local encrypted vault mode.')} Last encrypted snapshot:{' '}
+            {storageModeLabel || 'Local encrypted vault mode.'} Last encrypted snapshot:{' '}
             <span className="font-mono tabular-nums text-[#F1F3F5]">
               {lastBackupAt ? new Date(lastBackupAt).toLocaleString() : 'Not yet created'}
             </span>

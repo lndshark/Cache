@@ -14,6 +14,5 @@ data
 coverage
 build
 server.mjs
-firestore.rules.test.ts
 eslint.config.mjs
 security_spec.md

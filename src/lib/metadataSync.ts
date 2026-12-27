@@ -84,11 +84,46 @@ export const SYNC_PACING_LABELS: Record<SyncPacing, string> = {
   fast: 'Fast (0.5s / item)',
 };
 
+export interface ResourceQuotaStatus {
+  used: number;
+  limit: number;
+  remaining: number;
+  resetInSeconds: number;
+}
+
+export interface ComicVineQuotaSnapshot {
+  configured?: boolean;
+  resources: Record<'volumes' | 'issues' | 'volume' | 'issue' | 'search', ResourceQuotaStatus>;
+  cooldownSeconds: number;
+  cache: {
+    volumeSearches: number;
+    volumeIssues: number;
+    directEntities: number;
+    cacheHits: number;
+    apiCalls: number;
+  };
+}
+
 export interface SyncLookupResult {
   status: 'ok' | 'rate_limited' | 'error';
   candidates: MetadataCandidate[];
   retryAfterSeconds?: number;
+  provider?: string;
+  comicVineQuota?: ComicVineQuotaSnapshot;
   error?: string;
+}
+
+export function formatWaitDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  if (s < 60) return `${s}s`;
+  const mins = Math.floor(s / 60);
+  const remSec = s % 60;
+  if (mins < 60) {
+    return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
 }
 
 export interface MergeOutcome {
@@ -249,6 +284,39 @@ export interface SyncCandidatePartition {
   queued: CollectionItem[];
 }
 
+/**
+ * Groups comic items by normalized series name so all issues of the same series
+ * execute consecutively and maximize server-side volume/issue-page cache hits.
+ * Non-comic items retain their original order.
+ */
+export function sortSyncQueueForApiEfficiency(items: CollectionItem[]): CollectionItem[] {
+  const nonComics: CollectionItem[] = [];
+  const comics: Array<{ item: CollectionItem; seriesKey: string; issueKey: string; index: number }> = [];
+
+  items.forEach((item, index) => {
+    if (item.collectionType === 'comics') {
+      const spec = buildSyncQuery(item);
+      const seriesKey = normalizeComicText(spec.series || item.title);
+      const issueKey = normalizeIssueNum(spec.issue);
+      comics.push({ item, seriesKey, issueKey, index });
+    } else {
+      nonComics.push(item);
+    }
+  });
+
+  if (comics.length <= 1) return items;
+
+  comics.sort((a, b) => {
+    if (a.seriesKey !== b.seriesKey) return a.seriesKey.localeCompare(b.seriesKey);
+    const aNum = /^\d+$/.test(a.issueKey) ? Number(a.issueKey) : Number.NaN;
+    const bNum = /^\d+$/.test(b.issueKey) ? Number(b.issueKey) : Number.NaN;
+    if (!Number.isNaN(aNum) && !Number.isNaN(bNum) && aNum !== bNum) return aNum - bNum;
+    return a.index - b.index;
+  });
+
+  return [...nonComics, ...comics.map((c) => c.item)];
+}
+
 export function partitionSyncCandidates(
   items: CollectionItem[],
   collectionFilter: 'all' | CollectionType,
@@ -258,7 +326,7 @@ export function partitionSyncCandidates(
   onlyIds?: Set<string> | null,
   excludeSynced = true
 ): SyncCandidatePartition {
-  const eligible: CollectionItem[] = [];
+  const rawEligible: CollectionItem[] = [];
   const skipped: CollectionItem[] = [];
 
   for (const item of items) {
@@ -268,10 +336,11 @@ export function partitionSyncCandidates(
     if (!needsMetadataSync(item, scope, mergeMode, excludeSynced) || !canQueryForSync(item)) {
       skipped.push(item);
     } else {
-      eligible.push(item);
+      rawEligible.push(item);
     }
   }
 
+  const eligible = sortSyncQueueForApiEfficiency(rawEligible);
   const queued = limitCount && limitCount > 0 ? eligible.slice(0, limitCount) : eligible;
   return { eligible, skipped, queued };
 }
@@ -503,24 +572,35 @@ export async function lookupMetadataWithBackoff(
       if (res.status === 429) {
         const retryHeader = Number(res.headers.get('Retry-After'));
         const body = await res.json().catch(() => ({}));
+        const provider = typeof body?.provider === 'string' ? body.provider : undefined;
+        const comicVineQuota = body?.comicVineQuota as ComicVineQuotaSnapshot | undefined;
+        const maxWait = provider === 'comicvine' ? 3600 : 120;
         const waitSec =
           Number.isFinite(retryHeader) && retryHeader > 0
-            ? Math.min(30, Math.ceil(retryHeader))
+            ? Math.min(maxWait, Math.ceil(retryHeader))
             : Number.isFinite(Number(body?.retryAfterSeconds))
-              ? Math.min(30, Math.ceil(Number(body.retryAfterSeconds)))
+              ? Math.min(maxWait, Math.ceil(Number(body.retryAfterSeconds)))
               : Math.min(20, 3 * Math.pow(2, attempt - 1));
 
-        if (attempt < maxAttempts) {
-          onWait?.(waitSec, `Rate limit hit — pausing ${waitSec}s before retrying…`);
-          await sleepAbortable(waitSec * 1000, signal);
-          continue;
+        // Return immediately on Comic Vine hourly limits or long waits so the background loop
+        // runs a pausable, stoppable countdown without wasting extra inner retries.
+        if (provider === 'comicvine' || waitSec > 30 || attempt >= maxAttempts) {
+          return {
+            status: 'rate_limited',
+            candidates: [],
+            retryAfterSeconds: waitSec,
+            provider,
+            comicVineQuota,
+            error:
+              typeof body?.error === 'string' && body.error
+                ? body.error
+                : 'Provider rate limit reached. Waiting to resume automatically.',
+          };
         }
-        return {
-          status: 'rate_limited',
-          candidates: [],
-          retryAfterSeconds: waitSec,
-          error: 'Provider rate limit reached. Try a slower pacing setting or resume shortly.',
-        };
+
+        onWait?.(waitSec, `Rate limit hit — pausing ${formatWaitDuration(waitSec)} before retrying…`);
+        await sleepAbortable(waitSec * 1000, signal);
+        continue;
       }
 
       if (res.status >= 500 && attempt < maxAttempts) {
@@ -536,7 +616,8 @@ export async function lookupMetadataWithBackoff(
 
       const data = await res.json();
       const candidates: MetadataCandidate[] = Array.isArray(data?.results) ? data.results : [];
-      return { status: 'ok', candidates };
+      const comicVineQuota = data?.comicVineQuota as ComicVineQuotaSnapshot | undefined;
+      return { status: 'ok', candidates, comicVineQuota };
     } catch {
       if (signal?.aborted) return { status: 'ok', candidates: [] };
       if (attempt < maxAttempts) {

@@ -820,7 +820,7 @@ function assignGenreFields(
 ): string {
   const clean = genreRaw.trim();
   if (clean.length > FIELD_LIMITS.genre) {
-    // Preserve full pipe-delimited genre list without violating Firestore's 100-char genre rule
+    // Preserve full pipe-delimited genre list without violating the 100-char genre limit
     customFields.genresFull = clean.slice(0, 240);
   }
   return clean.slice(0, FIELD_LIMITS.genre);

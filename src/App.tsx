@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -28,8 +26,6 @@ import {
   CollectionType,
   CurrencyCode,
   CustomFieldDef,
-  FamilyInvite,
-  FamilyMember,
   FamilyRole,
   LoanRecord,
   MetadataCandidate,
@@ -37,38 +33,6 @@ import {
   ViewLayout,
   makeSafeId,
 } from './types';
-import {
-  auth,
-  db,
-  handleFirestoreError,
-  OperationType,
-  signInWithGoogle,
-  signOutUser,
-  testConnection,
-} from './lib/firebase';
-import {
-  acceptFamilyInviteByCode,
-  batchImportItems,
-  batchSeedItems,
-  bulkRemoveCollectionItems,
-  clearCollectionInFirestore,
-  createFamilyInvite,
-  createLoan,
-  deleteCustomFieldDef,
-  ensureUserAndFamily,
-  loadFamilyInvites,
-  loadFamilyMembers,
-  mapItemDoc,
-  markLoanReturned,
-  removeCollectionItem,
-  removeFamilyMember,
-  renameFamilyVault,
-  revokeFamilyInvite,
-  saveCollectionItem,
-  saveCustomFieldDef,
-  updateMemberRole,
-  updateUserPreferences,
-} from './lib/vaultService';
 import {
   bulkDeleteLocalSqlItems,
   bulkImportLocalSqlItems,
@@ -108,7 +72,6 @@ import { ItemFormModal } from './components/ItemFormModal';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
 import { LoansView } from './components/LoansView';
 import { ReportsView } from './components/ReportsView';
-import { FamilyView } from './components/FamilyView';
 import { LocalUsersView } from './components/LocalUsersView';
 import { DatabaseConfigPanel } from './components/DatabaseConfigPanel';
 import { SettingsView } from './components/SettingsView';
@@ -116,7 +79,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { MetadataSyncProvider } from './components/MetadataSyncContext';
 import { BackgroundSyncBar } from './components/BackgroundSyncBar';
 
-type RuntimeMode = 'none' | 'cloud' | 'sql' | 'browser';
+type RuntimeMode = 'none' | 'sql' | 'browser';
 
 const LOCAL_SCOPE = 'local_guest_vault';
 const LOCAL_FAMILY_ID = 'local_vault';
@@ -143,19 +106,14 @@ export default function App() {
   const isOnline = useOnlineStatus();
 
   const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>('none');
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
   const [sqlEngine, setSqlEngine] = useState<SqlEngine>('sqlite');
   const [sqlUsers, setSqlUsers] = useState<LocalAccount[]>([]);
-  const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [familyName, setFamilyName] = useState('Personal Vault');
   const [myRole, setMyRole] = useState<FamilyRole>('owner');
-  const [members, setMembers] = useState<FamilyMember[]>([]);
-  const [invites, setInvites] = useState<FamilyInvite[]>([]);
 
   const [items, setItems] = useState<CollectionItem[]>([]);
   const [customFieldDefs, setCustomFieldDefs] = useState<CustomFieldDef[]>([]);
@@ -173,17 +131,12 @@ export default function App() {
   const [sessionPassphrase, setSessionPassphrase] = useState('');
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
 
-  const isCloudMode = runtimeMode === 'cloud' && Boolean(authUser && profile);
   const isSqlMode = runtimeMode === 'sql' && Boolean(profile);
   const activeFamilyId = profile?.familyId || LOCAL_FAMILY_ID;
   const activeUid = profile?.uid || LOCAL_UID;
   const activeCurrency: CurrencyCode = profile?.currency || 'USD';
   const canEdit = runtimeMode === 'browser' || myRole === 'owner' || myRole === 'editor';
-  const cacheScope = isCloudMode
-    ? `cloud_${activeFamilyId}`
-    : isSqlMode
-    ? `sql_${sqlEngine}_${activeFamilyId}`
-    : LOCAL_SCOPE;
+  const cacheScope = isSqlMode ? `sql_${sqlEngine}_${activeFamilyId}` : LOCAL_SCOPE;
 
   const loadSqlVault = useCallback(async () => {
     const data = await fetchLocalVault();
@@ -195,131 +148,18 @@ export default function App() {
     setSqlEngine(data.engine);
   }, []);
 
-  // Boot: check SQL storage status + Firebase auth state
+  // Boot: check SQL storage status
   useEffect(() => {
     fetchStorageStatus()
       .then((s) => {
         setStorageStatus(s);
         setSqlEngine(s.activeEngine);
       })
-      .catch(() => {});
-
-    testConnection();
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setAuthUser(user);
-      if (user) {
-        try {
-          const boot = await ensureUserAndFamily({
-            uid: user.uid,
-            email: user.email,
-            displayName: user.displayName,
-          });
-          setProfile(boot.profile);
-          setFamilyName(boot.familyName);
-          setMyRole(boot.role);
-          setViewLayout(boot.profile.defaultView || 'grid');
-          setLastBackupAt(
-            boot.profile.lastBackupAt || getLastBackupTimestamp(`cloud_${boot.profile.familyId}`)
-          );
-          setRuntimeMode('cloud');
-          const cached = await loadEncryptedSnapshot(`cloud_${boot.profile.familyId}`);
-          if (cached) {
-            setItems(cached.items || []);
-            setCustomFieldDefs(cached.customFieldDefs || []);
-            setLoans(cached.loans || []);
-          }
-        } catch {
-          setAuthError('Unable to initialize your cloud vault right now.');
-        }
-      } else {
-        setRuntimeMode((prev) => (prev === 'cloud' ? 'none' : prev));
-        setMembers([]);
-        setInvites([]);
-      }
-      setAuthReady(true);
-    });
-    return unsub;
+      .catch(() => {})
+      .finally(() => {
+        setAuthReady(true);
+      });
   }, []);
-
-  // Live Firestore listeners in Cloud Mode
-  useEffect(() => {
-    if (!authReady || !isCloudMode || !profile) return;
-    const fid = profile.familyId;
-
-    const unsubItems = onSnapshot(
-      query(collection(db, 'families', fid, 'items'), limit(5000)),
-      (snap) => {
-        setItems(snap.docs.map((d) => mapItemDoc(d.id, d.data())));
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `families/${fid}/items`);
-      }
-    );
-
-    const unsubFields = onSnapshot(
-      query(collection(db, 'families', fid, 'customFieldDefs'), limit(50)),
-      (snap) => {
-        setCustomFieldDefs(
-          snap.docs.map((d) => {
-            const x = d.data();
-            return {
-              id: d.id,
-              familyId: String(x.familyId),
-              ownerId: String(x.ownerId),
-              collectionType: x.collectionType,
-              label: String(x.label),
-              fieldKey: String(x.fieldKey),
-              fieldType: x.fieldType,
-              options: Array.isArray(x.options) ? x.options.map(String) : [],
-            };
-          })
-        );
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `families/${fid}/customFieldDefs`);
-      }
-    );
-
-    const unsubLoans = onSnapshot(
-      query(collection(db, 'families', fid, 'loans'), limit(150)),
-      (snap) => {
-        setLoans(
-          snap.docs.map((d) => {
-            const x = d.data();
-            return {
-              id: d.id,
-              familyId: String(x.familyId),
-              ownerId: String(x.ownerId),
-              itemId: String(x.itemId),
-              itemTitle: String(x.itemTitle),
-              collectionType: x.collectionType,
-              borrowerName: String(x.borrowerName),
-              borrowerContact: String(x.borrowerContact || ''),
-              loanDate: String(x.loanDate || ''),
-              dueDate: String(x.dueDate || ''),
-              returnedDate: String(x.returnedDate || ''),
-              status: x.status === 'returned' ? 'returned' : 'active',
-              notes: String(x.notes || ''),
-            };
-          })
-        );
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `families/${fid}/loans`);
-      }
-    );
-
-    loadFamilyMembers(fid).then(setMembers).catch(() => {});
-    if (myRole === 'owner') {
-      loadFamilyInvites(fid).then(setInvites).catch(() => {});
-    }
-
-    return () => {
-      unsubItems();
-      unsubFields();
-      unsubLoans();
-    };
-  }, [authReady, isCloudMode, profile?.familyId, myRole]);
 
   // Encrypted local offline cache sync
   useEffect(() => {
@@ -397,6 +237,7 @@ export default function App() {
       setFamilyName(payload.familyName);
       setMyRole(payload.user.role);
       setSqlEngine(payload.engine);
+      setLastBackupAt(payload.user.lastBackupAt || getLastBackupTimestamp(`sql_${payload.engine}_${payload.user.familyId}`));
       setRuntimeMode('sql');
       await loadSqlVault();
       const s = await fetchStorageStatus().catch(() => null);
@@ -405,26 +246,8 @@ export default function App() {
     [loadSqlVault]
   );
 
-  const handleGoogleSignIn = async () => {
-    setAuthError('');
-    setSigningIn(true);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(
-        err instanceof Error && err.message.includes('popup-closed')
-          ? 'Sign-in popup was closed before completing.'
-          : 'Unable to sign in with Google right now.'
-      );
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
   const handleSignOut = async () => {
-    if (isCloudMode) {
-      await signOutUser();
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await logoutLocalAccount();
     }
     setRuntimeMode('none');
@@ -439,23 +262,18 @@ export default function App() {
   };
 
   const handleSaveItem = async (item: CollectionItem, isNew: boolean) => {
-    if (isCloudMode) {
-      await saveCollectionItem(activeFamilyId, activeUid, item, isNew);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       const saved = await saveLocalSqlItem(item, isNew);
       setItems((prev) => (isNew ? [saved, ...prev] : prev.map((x) => (x.id === saved.id ? saved : x))));
       if (selectedItem?.id === saved.id) setSelectedItem(saved);
       return;
-    } else {
-      setItems((prev) => (isNew ? [item, ...prev] : prev.map((x) => (x.id === item.id ? item : x))));
     }
+    setItems((prev) => (isNew ? [item, ...prev] : prev.map((x) => (x.id === item.id ? item : x))));
     if (selectedItem?.id === item.id) setSelectedItem(item);
   };
 
   const handleDeleteItem = async (item: CollectionItem) => {
-    if (isCloudMode) {
-      await removeCollectionItem(activeFamilyId, item.id);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await deleteLocalSqlItem(item.id);
       setItems((prev) => prev.filter((x) => x.id !== item.id));
       setLoans((prev) => prev.filter((l) => l.itemId !== item.id));
@@ -468,18 +286,12 @@ export default function App() {
   const handleBulkDeleteItems = async (ids: string[]) => {
     if (ids.length === 0) return;
     const idSet = new Set(ids);
-    const linkedLoanIds = loans.filter((l) => idSet.has(l.itemId)).map((l) => l.id);
 
-    if (isCloudMode) {
-      await bulkRemoveCollectionItems(activeFamilyId, ids, linkedLoanIds);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await bulkDeleteLocalSqlItems(ids);
-      setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
-      setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
-    } else {
-      setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
-      setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
     }
+    setItems((prev) => prev.filter((x) => !idSet.has(x.id)));
+    setLoans((prev) => prev.filter((l) => !idSet.has(l.itemId)));
 
     if (selectedItem && idSet.has(selectedItem.id)) setSelectedItem(null);
     if (editingItem?.id && idSet.has(editingItem.id)) {
@@ -497,6 +309,7 @@ export default function App() {
     const targetItemIds = targetItems.map((i) => i.id);
     const targetIdSet = new Set(targetItemIds);
     const targetLoanIds = loans.filter((l) => targetIdSet.has(l.itemId)).map((l) => l.id);
+    void targetLoanIds;
     const targetFieldIds = includeCustomFields
       ? customFieldDefs
           .filter((f) => scope === 'all' || f.collectionType === scope)
@@ -504,14 +317,7 @@ export default function App() {
       : [];
     const targetFieldSet = new Set(targetFieldIds);
 
-    if (isCloudMode) {
-      await clearCollectionInFirestore(
-        activeFamilyId,
-        targetItemIds,
-        targetLoanIds,
-        targetFieldIds
-      );
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await deleteLocalSqlCollection(scope, includeCustomFields);
       setItems((prev) =>
         scope === 'all' ? [] : prev.filter((i) => i.collectionType !== scope)
@@ -552,9 +358,7 @@ export default function App() {
     try {
       const sampleItems = buildSampleItems(activeFamilyId, activeUid);
       const sampleFields = buildSampleCustomFields(activeFamilyId, activeUid);
-      if (isCloudMode) {
-        await batchSeedItems(activeFamilyId, activeUid, sampleItems, sampleFields);
-      } else if (isSqlMode) {
+      if (isSqlMode) {
         await bulkImportLocalSqlItems(sampleItems, sampleFields);
         await loadSqlVault();
       } else {
@@ -587,9 +391,7 @@ export default function App() {
       status: 'active',
     };
 
-    if (isCloudMode) {
-      await createLoan(activeFamilyId, activeUid, loan);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       const created = await createLocalSqlLoan({
         id: loan.id,
         itemId: item.id,
@@ -622,9 +424,7 @@ export default function App() {
 
   const handleReturnLoanRecord = async (loan: LoanRecord) => {
     const today = new Date().toISOString().slice(0, 10);
-    if (isCloudMode) {
-      await markLoanReturned(activeFamilyId, loan);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       const res = await returnLocalSqlLoan(loan.id);
       setLoans((prev) =>
         prev.map((l) => (l.id === loan.id ? { ...l, status: 'returned', returnedDate: res.returnedDate } : l))
@@ -656,7 +456,7 @@ export default function App() {
     const activeLoan = loans.find((l) => l.itemId === item.id && l.status === 'active');
     if (activeLoan) {
       await handleReturnLoanRecord(activeLoan);
-    } else if (!isCloudMode) {
+    } else {
       setItems((prev) =>
         prev.map((x) => (x.id === item.id ? { ...x, loanedTo: '', loanDate: '', loanDueDate: '' } : x))
       );
@@ -673,9 +473,7 @@ export default function App() {
   }) => {
     if (updates.defaultView) setViewLayout(updates.defaultView);
     setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
-    if (isCloudMode && authUser) {
-      await updateUserPreferences(authUser.uid, updates);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await updateLocalProfile(updates);
       setSqlUsers((prev) =>
         prev.map((u) => (u.uid === activeUid && updates.displayName ? { ...u, displayName: updates.displayName } : u))
@@ -699,17 +497,13 @@ export default function App() {
     );
     saveLastBackupTimestamp(cacheScope, nowIso);
     setLastBackupAt(nowIso);
-    if (isCloudMode && authUser) {
-      await updateUserPreferences(authUser.uid, { lastBackupAt: nowIso });
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await updateLocalProfile({ lastBackupAt: nowIso });
     }
   };
 
   const handleAddCustomField = async (def: CustomFieldDef) => {
-    if (isCloudMode) {
-      await saveCustomFieldDef(activeFamilyId, activeUid, def, true);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       const saved = await saveLocalSqlCustomField(def);
       setCustomFieldDefs((prev) => [...prev, saved]);
     } else {
@@ -718,9 +512,7 @@ export default function App() {
   };
 
   const handleDeleteCustomField = async (fieldId: string) => {
-    if (isCloudMode) {
-      await deleteCustomFieldDef(activeFamilyId, fieldId);
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       await deleteLocalSqlCustomField(fieldId);
       setCustomFieldDefs((prev) => prev.filter((d) => d.id !== fieldId));
     } else {
@@ -733,16 +525,7 @@ export default function App() {
     incomingFieldDefs: CustomFieldDef[] = [],
     onProgress?: (done: number, total: number) => void
   ) => {
-    if (isCloudMode) {
-      await batchImportItems(
-        activeFamilyId,
-        activeUid,
-        imported,
-        incomingFieldDefs,
-        customFieldDefs,
-        onProgress
-      );
-    } else if (isSqlMode) {
+    if (isSqlMode) {
       const chunkSize = 150;
       for (let i = 0; i < imported.length; i += chunkSize) {
         const chunk = imported.slice(i, i + chunkSize);
@@ -805,8 +588,6 @@ export default function App() {
     ? sqlEngine === 'mariadb'
       ? 'External MariaDB active.'
       : 'Local SQLite active.'
-    : isCloudMode
-    ? 'Cloud Firestore sync active.'
     : 'Browser encrypted vault active.';
 
   if (!authReady) {
@@ -821,14 +602,11 @@ export default function App() {
     return (
       <AuthGate
         storageStatus={storageStatus}
-        cloudError={authError}
-        signingInCloud={signingIn}
         onStorageStatusChange={(next) => {
           setStorageStatus(next);
           setSqlEngine(next.activeEngine);
         }}
         onLocalAuthed={handleLocalAuthed}
-        onGoogleSignIn={handleGoogleSignIn}
         onEnterOfflineVault={enterBrowserOfflineMode}
       />
     );
@@ -924,7 +702,7 @@ export default function App() {
               {profile?.displayName || 'Collector'}
             </p>
             <p className="text-[11px] text-[#667085] truncate">
-              {familyName} · {isSqlMode ? (sqlEngine === 'mariadb' ? 'MariaDB' : 'SQLite') : isCloudMode ? 'Cloud' : 'Local'}
+              {familyName} · {isSqlMode ? (sqlEngine === 'mariadb' ? 'MariaDB' : 'SQLite') : 'Local'}
             </p>
           </div>
           <button
@@ -1059,54 +837,24 @@ export default function App() {
                 onChangeOwnPassword={changeOwnPassword}
               />
             ) : (
-              <FamilyView
-                isCloudMode={isCloudMode}
-                familyId={activeFamilyId}
-                familyName={familyName}
-                myUid={activeUid}
-                myRole={myRole}
-                members={members}
-                invites={invites}
-                onRenameFamily={async (name) => {
-                  await renameFamilyVault(activeFamilyId, name);
-                  setFamilyName(name);
-                }}
-                onCreateInvite={async (email, role) => {
-                  const inv = await createFamilyInvite(activeFamilyId, familyName, activeUid, email, role);
-                  setInvites((prev) => [inv, ...prev]);
-                  return inv;
-                }}
-                onRevokeInvite={async (inviteId) => {
-                  await revokeFamilyInvite(activeFamilyId, inviteId);
-                  setInvites((prev) =>
-                    prev.map((x) => (x.id === inviteId ? { ...x, status: 'revoked' } : x))
-                  );
-                }}
-                onAcceptInviteCode={async (code) => {
-                  if (!authUser || !profile) return;
-                  const joined = await acceptFamilyInviteByCode(code, {
-                    uid: authUser.uid,
-                    displayName: profile.displayName,
-                    email: profile.email,
-                  });
-                  setProfile({ ...profile, familyId: joined.familyId });
-                  setFamilyName(joined.familyName);
-                  setMyRole(joined.role);
-                }}
-                onChangeMemberRole={async (uid, role) => {
-                  await updateMemberRole(activeFamilyId, uid, role);
-                  setMembers((prev) => prev.map((m) => (m.uid === uid ? { ...m, role } : m)));
-                }}
-                onRemoveMember={async (uid) => {
-                  await removeFamilyMember(activeFamilyId, uid);
-                  setMembers((prev) => prev.filter((m) => m.uid !== uid));
-                }}
-                onSignIn={handleGoogleSignIn}
-              />
+              <div className="max-w-xl rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-3">
+                <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
+                  Self-Hosted Family Accounts
+                </h2>
+                <p className="text-xs text-[#98A2B3] leading-relaxed">
+                  You are currently using Cache in browser encrypted vault mode. Sign out and sign in with a Local SQL account (SQLite or MariaDB) to manage multiple family users and Owner, Editor, or Viewer permissions.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+                >
+                  Switch to Local SQL Account
+                </button>
+              </div>
             )
           ) : activeSection === 'settings' ? (
             <SettingsView
-              isCloudMode={isCloudMode}
               storageModeLabel={storageModeLabel}
               canManageProviderKeys={isSqlMode && myRole === 'owner'}
               databasePanel={
