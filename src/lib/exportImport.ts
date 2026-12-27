@@ -18,6 +18,8 @@ export type DetectedImportFormat =
   | 'generic_csv'
   | 'cache_json';
 
+export type DuplicateStrategy = 'skip' | 'update_values' | 'update_only';
+
 export interface ImportParseResult {
   format: DetectedImportFormat;
   formatLabel: string;
@@ -27,6 +29,10 @@ export interface ImportParseResult {
   inFileDuplicateCount: number;
   existingDuplicateCount: number;
   duplicateIds: Set<string>;
+  inFileDuplicateIds: Set<string>;
+  matchedExistingById: Map<string, string>;
+  matchedExistingItems: Map<string, CollectionItem>;
+  valuationChangeCount: number;
   totalCoverPrice: number;
   totalEstimatedValue: number;
   hasValuationColumnsPopulated: boolean;
@@ -600,6 +606,15 @@ function normalizeHeaderKey(header: string): string {
     .replace(/[^a-z0-9]+/g, '');
 }
 
+/**
+ * Strips leading "item-" / "item_" prefix used by CLZ/CovrPrice web exports
+ * (e.g., "item-series" -> "series", "item-covrpricevalue" -> "covrpricevalue").
+ */
+export function normalizeClzItemHeaderKey(header: string): string {
+  const stripped = header.replace(/^\uFEFF/, '').trim().replace(/^item[-_\s]+/i, '');
+  return normalizeHeaderKey(stripped);
+}
+
 function normalizeCollectionType(raw: unknown): CollectionType {
   const val = String(raw || '').toLowerCase().trim();
   if (val.includes('movie') || val.includes('film') || val.includes('bluray') || val.includes('dvd')) return 'movies';
@@ -756,15 +771,59 @@ export function parseCsvRecords(rawText: string): string[][] {
   return rows;
 }
 
+function normalizeComicSeriesKey(series: string): string {
+  return series
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeComicIssueKey(issue: string): string {
+  const compact = issue
+    .toLowerCase()
+    .trim()
+    .replace(/^#/, '')
+    .replace(/\s+/g, '');
+  if (!compact) return '';
+  // Strip leading zeros on plain integers or integer+letter suffixes (e.g., "01" -> "1", "01a" -> "1a")
+  // while preserving tokens like "-1a", "0(22.5)", "1c-1", "tp-a", "nn", "5/1996".
+  const leadingZeroMatch = compact.match(/^0+(\d+)([a-z]*)$/);
+  if (leadingZeroMatch) {
+    return `${leadingZeroMatch[1]}${leadingZeroMatch[2]}`;
+  }
+  return compact;
+}
+
+function normalizeComicVariantKey(variant: string): string {
+  return variant.toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+function getComicVariant(item: CollectionItem): string {
+  const cf = item.customFields || {};
+  return typeof cf.variantDescription === 'string' && cf.variantDescription !== ''
+    ? cf.variantDescription
+    : item.subtitle || '';
+}
+
+function buildComicBaseKey(item: CollectionItem): string | null {
+  if (item.collectionType !== 'comics') return null;
+  const { series, issue } = deriveComicSeriesAndIssue(item);
+  const normSeries = normalizeComicSeriesKey(series);
+  const normIssue = normalizeComicIssueKey(issue);
+  // Only allow variant-less fallback matching for specific numbered/alphanumeric issues
+  // (never for blank-issue one-shots or "NN" issues where edition distinguishes titles).
+  if (!normSeries || !normIssue || normIssue === 'nn') return null;
+  return `comics|${normSeries}|${normIssue}`;
+}
+
 export function buildDuplicateKey(item: CollectionItem): string {
   const cf = item.customFields || {};
   if (item.collectionType === 'comics') {
     const { series, issue } = deriveComicSeriesAndIssue(item);
-    const variant =
-      typeof cf.variantDescription === 'string' && cf.variantDescription !== ''
-        ? cf.variantDescription
-        : item.subtitle || '';
-    return `comics|${series.toLowerCase().trim()}|${issue.toLowerCase().trim()}|${variant.toLowerCase().trim()}`;
+    const normSeries = normalizeComicSeriesKey(series);
+    const normIssue = normalizeComicIssueKey(issue);
+    const normVariant = normalizeComicVariantKey(getComicVariant(item));
+    return `comics|${normSeries}|${normIssue}|${normVariant}`;
   }
   if (item.collectionType === 'books') {
     const isbn = (item.barcode || '').toLowerCase().trim();
@@ -782,6 +841,188 @@ export function buildDuplicateKey(item: CollectionItem): string {
     return `movies|${item.title.toLowerCase().trim()}|${item.releaseYear || ''}|${(item.format || '').toLowerCase().trim()}`;
   }
   return `${item.collectionType}|${item.title.toLowerCase().trim()}|${(item.creator || '').toLowerCase().trim()}|${item.releaseYear || ''}`;
+}
+
+export interface DuplicateIndex {
+  byExactKey: Map<string, CollectionItem>;
+  byComicBaseKey: Map<string, CollectionItem[]>;
+}
+
+export function createDuplicateIndex(existingItems: CollectionItem[]): DuplicateIndex {
+  const byExactKey = new Map<string, CollectionItem>();
+  const byComicBaseKey = new Map<string, CollectionItem[]>();
+
+  for (const item of existingItems) {
+    const exact = buildDuplicateKey(item);
+    if (!byExactKey.has(exact)) {
+      byExactKey.set(exact, item);
+    }
+    const baseKey = buildComicBaseKey(item);
+    if (baseKey) {
+      const list = byComicBaseKey.get(baseKey);
+      if (list) list.push(item);
+      else byComicBaseKey.set(baseKey, [item]);
+    }
+  }
+
+  return { byExactKey, byComicBaseKey };
+}
+
+export function findDuplicateMatch(
+  incoming: CollectionItem,
+  index: DuplicateIndex
+): CollectionItem | null {
+  const exact = buildDuplicateKey(incoming);
+  const exactHit = index.byExactKey.get(exact);
+  if (exactHit) return exactHit;
+
+  const baseKey = buildComicBaseKey(incoming);
+  if (!baseKey) return null;
+
+  const candidates = index.byComicBaseKey.get(baseKey);
+  if (!candidates || candidates.length === 0) return null;
+
+  const incomingVariant = normalizeComicVariantKey(getComicVariant(incoming));
+  // If incoming row has no variant, match uniquely if only one issue entry exists.
+  if (!incomingVariant) {
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  // If incoming row specifies a variant, only match an existing entry that has no variant
+  // (so manually entered comics match, while distinct editions like Direct vs Newsstand stay separate).
+  const blankVariantMatches = candidates.filter(
+    (c) => normalizeComicVariantKey(getComicVariant(c)) === ''
+  );
+  return blankVariantMatches.length === 1 ? blankVariantMatches[0] : null;
+}
+
+/**
+ * Merges incoming valuation fields onto an existing matched item while preserving
+ * its ID, cover art, notes, Comic Vine ID, metadata sync state, location, rating, and loans.
+ */
+export function mergeItemValuationUpdate(
+  existing: CollectionItem,
+  incoming: CollectionItem
+): { updated: CollectionItem; changed: boolean } {
+  const exCf = { ...(existing.customFields || {}) };
+  const inCf = incoming.customFields || {};
+  let changed = false;
+
+  const setCustomNum = (key: string, nextVal: unknown) => {
+    if (typeof nextVal !== 'number' || !Number.isFinite(nextVal) || nextVal < 0) return;
+    const rounded = Math.min(10000000, Math.round(nextVal * 100) / 100);
+    if (exCf[key] !== rounded) {
+      exCf[key] = rounded;
+      changed = true;
+    }
+  };
+
+  setCustomNum('covrPriceValue', inCf.covrPriceValue);
+  setCustomNum('myValue', inCf.myValue);
+  setCustomNum('clzValue', inCf.clzValue);
+  setCustomNum('coverPrice', inCf.coverPrice);
+
+  let nextCurrentValue = existing.currentValue || 0;
+  let nextPurchasePrice = existing.purchasePrice || 0;
+
+  const explicitIncomingValue =
+    typeof inCf.clzValue === 'number' && Number.isFinite(inCf.clzValue)
+      ? inCf.clzValue
+      : typeof inCf.myValue === 'number' && Number.isFinite(inCf.myValue)
+        ? inCf.myValue
+        : typeof inCf.covrPriceValue === 'number' && Number.isFinite(inCf.covrPriceValue)
+          ? inCf.covrPriceValue
+          : undefined;
+
+  if (explicitIncomingValue !== undefined) {
+    const roundedVal = Math.min(10000000, Math.max(0, Math.round(explicitIncomingValue * 100) / 100));
+    if (Math.abs(roundedVal - nextCurrentValue) > 0.001) {
+      nextCurrentValue = roundedVal;
+      changed = true;
+    }
+  } else if (nextCurrentValue <= 0 && incoming.currentValue > 0) {
+    const roundedVal = Math.min(10000000, Math.round(incoming.currentValue * 100) / 100);
+    if (Math.abs(roundedVal - nextCurrentValue) > 0.001) {
+      nextCurrentValue = roundedVal;
+      changed = true;
+    }
+  }
+
+  const incomingCoverOrPurchase =
+    typeof inCf.coverPrice === 'number' && Number.isFinite(inCf.coverPrice)
+      ? inCf.coverPrice
+      : incoming.purchasePrice;
+
+  if (nextPurchasePrice <= 0 && typeof incomingCoverOrPurchase === 'number' && incomingCoverOrPurchase > 0) {
+    const roundedPurchase = Math.min(10000000, Math.round(incomingCoverOrPurchase * 100) / 100);
+    if (Math.abs(roundedPurchase - nextPurchasePrice) > 0.001) {
+      nextPurchasePrice = roundedPurchase;
+      changed = true;
+    }
+  }
+
+  const updated: CollectionItem = {
+    ...existing,
+    currentValue: nextCurrentValue,
+    purchasePrice: nextPurchasePrice,
+    customFields: exCf,
+  };
+
+  return { updated, changed };
+}
+
+export function classifyImportDuplicates(
+  items: CollectionItem[],
+  existingItems: CollectionItem[]
+): {
+  inFileDuplicateCount: number;
+  existingDuplicateCount: number;
+  duplicateIds: Set<string>;
+  inFileDuplicateIds: Set<string>;
+  matchedExistingById: Map<string, string>;
+  matchedExistingItems: Map<string, CollectionItem>;
+  valuationChangeCount: number;
+} {
+  const existingIndex = createDuplicateIndex(existingItems);
+  const seenKeys = new Set<string>();
+  const duplicateIds = new Set<string>();
+  const inFileDuplicateIds = new Set<string>();
+  const matchedExistingById = new Map<string, string>();
+  const matchedExistingItems = new Map<string, CollectionItem>();
+  let inFileDuplicateCount = 0;
+  let existingDuplicateCount = 0;
+  let valuationChangeCount = 0;
+
+  for (const item of items) {
+    const exactKey = buildDuplicateKey(item);
+    if (seenKeys.has(exactKey)) {
+      inFileDuplicateCount++;
+      duplicateIds.add(item.id);
+      inFileDuplicateIds.add(item.id);
+      continue;
+    }
+    seenKeys.add(exactKey);
+
+    const matched = findDuplicateMatch(item, existingIndex);
+    if (matched) {
+      existingDuplicateCount++;
+      duplicateIds.add(item.id);
+      matchedExistingById.set(item.id, matched.id);
+      matchedExistingItems.set(item.id, matched);
+      if (mergeItemValuationUpdate(matched, item).changed) {
+        valuationChangeCount++;
+      }
+    }
+  }
+
+  return {
+    inFileDuplicateCount,
+    existingDuplicateCount,
+    duplicateIds,
+    inFileDuplicateIds,
+    matchedExistingById,
+    matchedExistingItems,
+    valuationChangeCount,
+  };
 }
 
 function getValueByAliases(row: Record<string, string>, aliases: string[]): string {
@@ -1073,13 +1314,19 @@ function normalizeClzComicRow(
   const publisher = getValueByAliases(row, ['publisher', 'imprint']);
   const releaseDateRaw = getValueByAliases(row, ['releasedate', 'coverdate', 'pubdate', 'year']);
   const format = getValueByAliases(row, ['format', 'binding', 'type']);
-  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate']);
+  const addedDateRaw = getValueByAliases(row, ['addeddate', 'dateadded', 'purchasedate', 'added']);
   const coverPriceNum = parseCurrency(getValueByAliases(row, ['coverprice', 'purchaseprice', 'price']));
   const covrPriceNum = parseCurrency(getValueByAliases(row, ['covrpricevalue', 'covrprice', 'guidevalue']));
   const myValueNum = parseCurrency(getValueByAliases(row, ['myvalue', 'personalvalue']));
   const valueNum = parseCurrency(getValueByAliases(row, ['value', 'currentvalue', 'marketvalue', 'estimatedvalue']));
 
-  const title = (issue ? `${series} #${issue}` : series).slice(0, FIELD_LIMITS.title);
+  const title = (
+    issue
+      ? `${series} #${issue}`
+      : variantDescription
+        ? `${series} — ${variantDescription}`
+        : series
+  ).slice(0, FIELD_LIMITS.title);
   const releaseYear = extractYearFromDate(releaseDateRaw);
   const purchaseDate = parseDateToIso(addedDateRaw);
 
@@ -1210,24 +1457,11 @@ function finalizeResult(
   hasValuationColumnsPopulated: boolean,
   existingItems: CollectionItem[]
 ): ImportParseResult {
-  const existingKeys = new Set(existingItems.map(buildDuplicateKey));
-  const seenKeys = new Set<string>();
-  const duplicateIds = new Set<string>();
-  let inFileDuplicateCount = 0;
-  let existingDuplicateCount = 0;
+  const dupes = classifyImportDuplicates(items, existingItems);
   let totalCoverPrice = 0;
   let totalEstimatedValue = 0;
 
   for (const item of items) {
-    const key = buildDuplicateKey(item);
-    if (seenKeys.has(key)) {
-      inFileDuplicateCount++;
-      duplicateIds.add(item.id);
-    } else if (existingKeys.has(key)) {
-      existingDuplicateCount++;
-      duplicateIds.add(item.id);
-    }
-    seenKeys.add(key);
     totalCoverPrice += item.purchasePrice || 0;
     totalEstimatedValue += item.currentValue || 0;
   }
@@ -1238,9 +1472,13 @@ function finalizeResult(
     items,
     customFieldDefs,
     skippedRows,
-    inFileDuplicateCount,
-    existingDuplicateCount,
-    duplicateIds,
+    inFileDuplicateCount: dupes.inFileDuplicateCount,
+    existingDuplicateCount: dupes.existingDuplicateCount,
+    duplicateIds: dupes.duplicateIds,
+    inFileDuplicateIds: dupes.inFileDuplicateIds,
+    matchedExistingById: dupes.matchedExistingById,
+    matchedExistingItems: dupes.matchedExistingItems,
+    valuationChangeCount: dupes.valuationChangeCount,
     totalCoverPrice: Math.round(totalCoverPrice * 100) / 100,
     totalEstimatedValue: Math.round(totalEstimatedValue * 100) / 100,
     hasValuationColumnsPopulated,
@@ -1312,14 +1550,18 @@ export function parseImportFileDetailed(
   const rawHeaders = records[0];
   const normHeaders = rawHeaders.map(normalizeHeaderKey);
   const headerSet = new Set(normHeaders);
+  const clzNormHeaders = rawHeaders.map(normalizeClzItemHeaderKey);
+  const clzHeaderSet = new Set(clzNormHeaders);
 
   const isCacheCsv = headerSet.has('collectiontype') && headerSet.has('title');
   const isClzComics =
-    headerSet.has('series') &&
-    (headerSet.has('issue') ||
-      headerSet.has('variantdescription') ||
-      headerSet.has('coverprice') ||
-      headerSet.has('covrpricevalue'));
+    !isCacheCsv &&
+    clzHeaderSet.has('series') &&
+    (clzHeaderSet.has('issue') ||
+      clzHeaderSet.has('variantdescription') ||
+      clzHeaderSet.has('edition') ||
+      clzHeaderSet.has('coverprice') ||
+      clzHeaderSet.has('covrpricevalue'));
   const isClzMusic =
     !isCacheCsv &&
     headerSet.has('artist') &&
@@ -1344,9 +1586,9 @@ export function parseImportFileDetailed(
       headerSet.has('distributor') ||
       headerSet.has('genres'));
 
-  const buildNormRow = (vals: string[]): Record<string, string> => {
+  const buildNormRow = (vals: string[], headers = normHeaders): Record<string, string> => {
     const row: Record<string, string> = {};
-    normHeaders.forEach((h, idx) => {
+    headers.forEach((h, idx) => {
       if (h) row[h] = vals[idx] ?? '';
     });
     return row;
@@ -1359,7 +1601,11 @@ export function parseImportFileDetailed(
     const limit = Math.min(records.length, MAX_IMPORT_ROWS + 1);
 
     for (let i = 1; i < limit; i++) {
-      const parsed = normalizeClzComicRow(buildNormRow(records[i]), familyId, ownerId);
+      const parsed = normalizeClzComicRow(
+        buildNormRow(records[i], clzNormHeaders),
+        familyId,
+        ownerId
+      );
       if (parsed.item) {
         items.push(parsed.item);
         if (parsed.hasExplicitValuation) hasExplicitValuation = true;

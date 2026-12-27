@@ -995,17 +995,70 @@ export function createLocalSqlRouter(): Router {
         existingFieldKeys.add(scopeKey);
       }
 
-      const existingItemRows = await db.all<{ id: string }>(
-        'SELECT id FROM items WHERE family_id = ?',
+      const upsert = req.body?.upsert === true;
+      const updateMode = req.body?.updateMode === 'valuations' ? 'valuations' : 'full';
+      const existingItemRows = await db.all<{
+        id: string;
+        custom_fields_json: string;
+        current_value: number;
+        purchase_price: number;
+      }>(
+        'SELECT id, custom_fields_json, current_value, purchase_price FROM items WHERE family_id = ?',
         [req.localUser!.familyId]
       );
       const existingItemIds = new Set(existingItemRows.map((r) => String(r.id)));
+      const existingCustomFieldsById = new Map<string, Record<string, string | number | boolean>>();
+      if (upsert && updateMode === 'valuations') {
+        for (const r of existingItemRows) {
+          try {
+            const parsed = JSON.parse(String(r.custom_fields_json || '{}'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              existingCustomFieldsById.set(String(r.id), parsed as Record<string, string | number | boolean>);
+            }
+          } catch {
+            existingCustomFieldsById.set(String(r.id), {});
+          }
+        }
+      }
 
       let insertedCount = 0;
+      let updatedCount = 0;
       for (const raw of items) {
         if (!raw || typeof raw !== 'object') continue;
         const id = cleanId(raw.id) || makeServerId('item');
-        if (existingItemIds.has(id)) continue;
+        if (existingItemIds.has(id)) {
+          if (!upsert) continue;
+          if (updateMode === 'valuations') {
+            const mergedCf = cleanCustomFields({
+              ...(existingCustomFieldsById.get(id) || {}),
+              ...(raw.customFields && typeof raw.customFields === 'object' && !Array.isArray(raw.customFields)
+                ? (raw.customFields as Record<string, unknown>)
+                : {}),
+            });
+            await db.run(
+              `UPDATE items SET
+                purchase_price = ?,
+                current_value = ?,
+                custom_fields_json = ?,
+                updated_at = ?
+               WHERE id = ? AND family_id = ?`,
+              [
+                cleanNum(raw.purchasePrice, 0, 10000000, 0),
+                cleanNum(raw.currentValue, 0, 10000000, 0),
+                JSON.stringify(mergedCf),
+                now,
+                id,
+                req.localUser!.familyId,
+              ]
+            );
+            existingCustomFieldsById.set(id, mergedCf);
+            updatedCount++;
+          } else {
+            await insertOrUpdateItem(db, req.localUser!.familyId, req.localUser!.uid, raw, false, id);
+            updatedCount++;
+          }
+          continue;
+        }
         const colType = VALID_TYPES.has(String(raw.collectionType)) ? String(raw.collectionType) : 'books';
         const condition = VALID_CONDITIONS.has(String(raw.condition)) ? String(raw.condition) : 'near_mint';
         const status = VALID_STATUSES.has(String(raw.status)) ? String(raw.status) : 'owned';
@@ -1054,7 +1107,7 @@ export function createLocalSqlRouter(): Router {
         existingItemIds.add(id);
         insertedCount++;
       }
-      res.status(201).json({ count: insertedCount });
+      res.status(201).json({ count: insertedCount, updatedCount });
     } catch {
       res.status(500).json({ error: 'Unable to import items.' });
     }

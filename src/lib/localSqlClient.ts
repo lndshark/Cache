@@ -266,11 +266,17 @@ export async function deleteLocalSqlCollection(
 
 export async function bulkImportLocalSqlItems(
   items: CollectionItem[],
-  customFieldDefs: CustomFieldDef[] = []
-): Promise<{ count: number; items?: CollectionItem[] }> {
+  customFieldDefs: CustomFieldDef[] = [],
+  options?: { upsert?: boolean; updateMode?: 'valuations' | 'full' }
+): Promise<{ count: number; updatedCount?: number; items?: CollectionItem[] }> {
   return apiJson('/api/local/items/bulk', {
     method: 'POST',
-    body: JSON.stringify({ items, customFieldDefs }),
+    body: JSON.stringify({
+      items,
+      customFieldDefs,
+      ...(options?.upsert ? { upsert: true } : {}),
+      ...(options?.updateMode ? { updateMode: options.updateMode } : {}),
+    }),
   });
 }
 

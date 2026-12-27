@@ -8,9 +8,10 @@ import {
   makeSafeId,
 } from '../types';
 import {
-  buildDuplicateKey,
+  classifyImportDuplicates,
   DetectedImportFormat,
   ImportParseResult,
+  normalizeClzItemHeaderKey,
   parseCsvRecords,
   parseImportFileDetailed,
 } from './exportImport';
@@ -137,7 +138,7 @@ const HEADER_ALIASES: Record<MappableField, { exact: string[]; partial: string[]
     partial: ['currentvalue', 'guidevalue', 'marketvalue', 'myvalue', 'covrprice', 'estimatedvalue'],
   },
   purchaseDate: {
-    exact: ['purchasedate', 'addeddate', 'dateadded', 'dateread', 'acquired', 'dateacquired'],
+    exact: ['purchasedate', 'addeddate', 'dateadded', 'added', 'dateread', 'acquired', 'dateacquired'],
     partial: ['addeddate', 'dateadded', 'purchasedate', 'acquired'],
   },
   location: {
@@ -327,12 +328,17 @@ function detectFormatFromHeaders(headers: string[]): {
   collectionType: CollectionType;
 } {
   const set = new Set(headers.map(normHeader));
+  const clzSet = new Set(headers.map(normalizeClzItemHeaderKey));
   if (set.has('collectiontype') && set.has('title')) {
     return { format: 'cache_csv', label: 'Cache CSV', isStructuredPreset: true, collectionType: 'books' };
   }
   if (
-    set.has('series') &&
-    (set.has('issue') || set.has('variantdescription') || set.has('coverprice') || set.has('covrpricevalue'))
+    clzSet.has('series') &&
+    (clzSet.has('issue') ||
+      clzSet.has('variantdescription') ||
+      clzSet.has('edition') ||
+      clzSet.has('coverprice') ||
+      clzSet.has('covrpricevalue'))
   ) {
     return { format: 'clz_comics_csv', label: 'CLZ Comics CSV', isStructuredPreset: true, collectionType: 'comics' };
   }
@@ -405,13 +411,14 @@ function scoreHeaderMatch(
   columnValues: string[]
 ): { score: number; confidence: MatchConfidence; reason: string } {
   const norm = normHeader(header);
+  const clzNorm = normalizeClzItemHeaderKey(header);
   const aliases = HEADER_ALIASES[field];
 
-  if (aliases.exact.includes(norm)) {
+  if (aliases.exact.includes(norm) || aliases.exact.includes(clzNorm)) {
     return { score: 100, confidence: 'high', reason: `Matched header "${header}"` };
   }
   for (const partial of aliases.partial) {
-    if (norm && norm.includes(partial)) {
+    if (norm && (norm.includes(partial) || clzNorm.includes(partial))) {
       // Avoid matching "Cover Price" or "CovrPrice Value" as format/title
       if (field === 'title' && (norm.includes('price') || norm.includes('date'))) continue;
       if (field === 'format' && norm.includes('date')) continue;
@@ -675,10 +682,15 @@ export function buildImportResultWithMapping(
     const notes = readCell(vals, 'notes');
     const qtyRaw = readCell(vals, 'quantity');
 
-    const title = (collectionType === 'comics' && issue ? `${baseTitle} #${issue}` : baseTitle).slice(
-      0,
-      FIELD_LIMITS.title
-    );
+    const title = (
+      collectionType === 'comics'
+        ? issue
+          ? `${baseTitle} #${issue}`
+          : variant
+            ? `${baseTitle} — ${variant}`
+            : baseTitle
+        : baseTitle
+    ).slice(0, FIELD_LIMITS.title);
 
     const purchaseNum = parseCurrency(purchaseRaw);
     const valueNum = parseCurrency(valueRaw);
@@ -694,6 +706,8 @@ export function buildImportResultWithMapping(
       customFields.series = baseTitle.slice(0, 240);
       if (issue) customFields.issue = issue.slice(0, 80);
       if (variant) customFields.variantDescription = variant.slice(0, 240);
+      if (purchaseNum !== undefined) customFields.coverPrice = Math.min(10000000, Math.max(0, purchaseNum));
+      if (valueNum !== undefined) customFields.covrPriceValue = Math.min(10000000, Math.max(0, valueNum));
     }
     if (genreRaw.length > FIELD_LIMITS.genre) {
       customFields.genresFull = genreRaw.slice(0, 240);
@@ -748,23 +762,7 @@ export function buildImportResultWithMapping(
         ]
       : [];
 
-  const existingKeys = new Set(existingItems.map(buildDuplicateKey));
-  const seenKeys = new Set<string>();
-  const duplicateIds = new Set<string>();
-  let inFileDuplicateCount = 0;
-  let existingDuplicateCount = 0;
-
-  for (const item of items) {
-    const key = buildDuplicateKey(item);
-    if (seenKeys.has(key)) {
-      inFileDuplicateCount++;
-      duplicateIds.add(item.id);
-    } else if (existingKeys.has(key)) {
-      existingDuplicateCount++;
-      duplicateIds.add(item.id);
-    }
-    seenKeys.add(key);
-  }
+  const dupes = classifyImportDuplicates(items, existingItems);
 
   return {
     format: analysis.detectedFormat,
@@ -772,9 +770,13 @@ export function buildImportResultWithMapping(
     items,
     customFieldDefs,
     skippedRows,
-    inFileDuplicateCount,
-    existingDuplicateCount,
-    duplicateIds,
+    inFileDuplicateCount: dupes.inFileDuplicateCount,
+    existingDuplicateCount: dupes.existingDuplicateCount,
+    duplicateIds: dupes.duplicateIds,
+    inFileDuplicateIds: dupes.inFileDuplicateIds,
+    matchedExistingById: dupes.matchedExistingById,
+    matchedExistingItems: dupes.matchedExistingItems,
+    valuationChangeCount: dupes.valuationChangeCount,
     totalCoverPrice: Math.round(totalCoverPrice * 100) / 100,
     totalEstimatedValue: Math.round(totalEstimatedValue * 100) / 100,
     hasValuationColumnsPopulated: hasExplicitValuation,

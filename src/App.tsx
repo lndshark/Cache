@@ -523,14 +523,31 @@ export default function App() {
   const handleImportItems = async (
     imported: CollectionItem[],
     incomingFieldDefs: CustomFieldDef[] = [],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void,
+    options?: { updatedItems?: CollectionItem[] }
   ) => {
+    const updatedItems = options?.updatedItems ?? [];
+    const totalOps = imported.length + updatedItems.length;
     if (isSqlMode) {
       const chunkSize = 150;
+      let completed = 0;
+      let sentDefs = false;
       for (let i = 0; i < imported.length; i += chunkSize) {
         const chunk = imported.slice(i, i + chunkSize);
-        await bulkImportLocalSqlItems(chunk, i === 0 ? incomingFieldDefs : []);
-        onProgress?.(Math.min(i + chunk.length, imported.length), imported.length);
+        await bulkImportLocalSqlItems(chunk, !sentDefs ? incomingFieldDefs : []);
+        sentDefs = true;
+        completed += chunk.length;
+        onProgress?.(Math.min(completed, totalOps), totalOps);
+      }
+      for (let i = 0; i < updatedItems.length; i += chunkSize) {
+        const chunk = updatedItems.slice(i, i + chunkSize);
+        await bulkImportLocalSqlItems(chunk, !sentDefs ? incomingFieldDefs : [], {
+          upsert: true,
+          updateMode: 'valuations',
+        });
+        sentDefs = true;
+        completed += chunk.length;
+        onProgress?.(Math.min(completed, totalOps), totalOps);
       }
       await loadSqlVault();
     } else {
@@ -543,8 +560,17 @@ export default function App() {
           return additions.length > 0 ? [...prev, ...additions] : prev;
         });
       }
-      setItems((prev) => [...imported, ...prev]);
-      onProgress?.(imported.length, imported.length);
+      setItems((prev) => {
+        const updatesById = new Map(updatedItems.map((u) => [u.id, u]));
+        const nextExisting =
+          updatesById.size > 0
+            ? prev.map((it) => updatesById.get(it.id) ?? it)
+            : prev;
+        const existingIds = new Set(nextExisting.map((it) => it.id));
+        const trulyNew = imported.filter((it) => !existingIds.has(it.id));
+        return trulyNew.length > 0 ? [...trulyNew, ...nextExisting] : nextExisting;
+      });
+      onProgress?.(totalOps, totalOps);
     }
   };
 

@@ -58,7 +58,8 @@ interface SettingsViewProps {
   onImportItems: (
     items: CollectionItem[],
     customFieldDefs?: CustomFieldDef[],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void,
+    options?: { updatedItems?: CollectionItem[] }
   ) => Promise<void>;
   onSaveItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
   onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
