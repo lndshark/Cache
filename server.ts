@@ -14,6 +14,11 @@ import {
   fetchMarketValuations,
   ValuationCollectionType,
 } from './server/marketValuation.ts';
+import {
+  ComicLookupHints,
+  lookupComicVineAccurate,
+  parseComicQuery,
+} from './server/comicVine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -356,46 +361,46 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
   return deduplicateResults(results).slice(0, 8);
 }
 
-async function lookupComics(query: string, barcode: string): Promise<MetadataCandidate[]> {
+async function lookupComics(
+  query: string,
+  barcode: string,
+  hints: ComicLookupHints = {}
+): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const term = query || barcode;
-  if (!term) return results;
+  if (!term && !hints.series) return results;
+
+  const parsed = parseComicQuery(query, hints);
 
   // Comic Vine if key configured (.env or Settings)
   const comicVineKey = await getEffectiveProviderKey('COMICVINE_API_KEY');
-  if (comicVineKey && query) {
-    try {
-      const data = await fetchJsonWithTimeout(
-        `https://comicvine.gamespot.com/api/search/?api_key=${encodeURIComponent(comicVineKey)}&format=json&resources=volume,issue&query=${encodeURIComponent(query)}&limit=6`
-      );
-      for (const item of data?.results || []) {
-        results.push({
-          title: sanitizeText(item.name || item.volume?.name, 200),
-          subtitle: item.issue_number ? `Issue #${sanitizeText(String(item.issue_number), 20)}` : '',
-          creator: sanitizeText(item.publisher?.name, 140),
-          publisher: sanitizeText(item.publisher?.name, 140),
-          releaseYear: parseYear(item.start_year || item.cover_date),
-          barcode,
-          format: item.resource_type === 'issue' ? 'Single Issue' : 'Trade Paperback',
-          genre: 'Comic',
-          coverUrl: sanitizeImageUrl(item.image?.medium_url || item.image?.small_url),
-          estimatedValue: 22,
-          metadataSource: 'Comic Vine',
-        });
-      }
-    } catch {
-      // Fallback to Open Library
+  if (comicVineKey && (query || hints.series)) {
+    const cvResults = await lookupComicVineAccurate(
+      query,
+      barcode,
+      comicVineKey,
+      hints,
+      (url) => fetchJsonWithTimeout(url)
+    );
+    for (const c of cvResults) {
+      results.push(c);
+    }
+    // Never pollute exact single-issue Comic Vine lookups with unrelated Open Library books
+    if (results.length > 0 || parsed.issueBase) {
+      return deduplicateResults(results).slice(0, 8);
     }
   }
 
-  // Open Library graphic novels / comics lookup
-  const olBooks = await lookupBooks(query ? `${query} comic` : '', barcode);
-  for (const b of olBooks) {
-    results.push({
-      ...b,
-      format: b.format === 'Hardcover' ? 'Hardcover Omnibus' : 'Trade Paperback',
-      genre: b.genre || 'Graphic Novel',
-    });
+  // Open Library graphic novels / collected editions fallback (only when no specific single issue was requested)
+  if (!parsed.issueBase) {
+    const olBooks = await lookupBooks(query ? `${query} comic` : '', barcode);
+    for (const b of olBooks) {
+      results.push({
+        ...b,
+        format: b.format === 'Hardcover' ? 'Hardcover Omnibus' : 'Trade Paperback',
+        genre: b.genre || 'Graphic Novel',
+      });
+    }
   }
 
   return deduplicateResults(results).slice(0, 8);
@@ -657,8 +662,12 @@ async function startServer() {
     const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
     const q = sanitizeText(req.query.q, 160);
     const barcode = sanitizeText(req.query.barcode, 40).replace(/[^0-9A-Za-z\-]/g, '');
+    const seriesHint = sanitizeText(req.query.series, 140);
+    const issueHint = sanitizeText(req.query.issue, 30);
+    const publisherHint = sanitizeText(req.query.publisher, 120);
+    const yearHint = parseYear(req.query.year);
 
-    if (!q && !barcode) {
+    if (!q && !barcode && !seriesHint) {
       res.status(400).json({ error: 'Provide a search query or barcode.' });
       return;
     }
@@ -685,7 +694,13 @@ async function startServer() {
       if (type === 'books') results = await lookupBooks(q, barcode);
       else if (type === 'movies') results = await lookupMovies(q, barcode);
       else if (type === 'music') results = await lookupMusic(q, barcode);
-      else if (type === 'comics') results = await lookupComics(q, barcode);
+      else if (type === 'comics')
+        results = await lookupComics(q, barcode, {
+          series: seriesHint || undefined,
+          issue: issueHint || undefined,
+          year: yearHint,
+          publisher: publisherHint || undefined,
+        });
       else if (type === 'games') results = await lookupGames(q, barcode);
 
       res.json({ type, query: q, barcode, results });

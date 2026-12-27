@@ -137,6 +137,16 @@ export function ItemFormModal({
       const params = new URLSearchParams({ type: collectionType });
       if (barcode.trim()) params.set('barcode', barcode.trim());
       if (title.trim()) params.set('q', title.trim());
+      if (collectionType === 'comics') {
+        if (releaseYear.trim()) params.set('year', releaseYear.trim());
+        if (publisher.trim()) params.set('publisher', publisher.trim());
+        if (typeof customFields.series === 'string' && customFields.series.trim()) {
+          params.set('series', customFields.series.trim());
+        }
+        if (customFields.issue !== undefined && String(customFields.issue).trim()) {
+          params.set('issue', String(customFields.issue).trim());
+        }
+      }
       const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
       const data = await res.json();
       const first = data?.results?.[0];

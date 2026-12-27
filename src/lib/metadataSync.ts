@@ -46,7 +46,45 @@ function cleanCoverUrl(raw?: string): string {
   return '';
 }
 
-export function buildSyncQuery(item: CollectionItem): { query: string; barcode: string } {
+export interface SyncQuerySpec {
+  query: string;
+  barcode: string;
+  series?: string;
+  issue?: string;
+  year?: number;
+  publisher?: string;
+}
+
+function normalizeComicText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\bvol(?:ume)?\.?\s*\d+\b/g, ' ')
+    .replace(/\(\s*(?:18|19|20)\d{2}\s*\)/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^the\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeIssueNum(raw: string | number | undefined | null): string {
+  if (raw === undefined || raw === null) return '';
+  let s = String(raw).trim().toLowerCase().replace(/^#/, '').trim();
+  if (/^\d+$/.test(s)) return String(parseInt(s, 10));
+  const m = s.match(/^0*(\d+)([a-z]+)$/);
+  if (m) return `${parseInt(m[1], 10)}${m[2]}`;
+  return s;
+}
+
+function baseIssueNum(raw: string | number | undefined | null): string {
+  const norm = normalizeIssueNum(raw);
+  const m = norm.match(/^(-?\d+)[a-z]+$/);
+  return m ? m[1] : norm;
+}
+
+export function buildSyncQuery(item: CollectionItem): SyncQuerySpec {
   const barcode = (item.barcode || '').trim();
   const rawTitle = (item.title || '').trim();
   const creator = (item.creator || '').trim();
@@ -60,13 +98,23 @@ export function buildSyncQuery(item: CollectionItem): { query: string; barcode: 
     const issueRaw =
       cf.issue !== undefined && cf.issue !== null && String(cf.issue).trim() !== ''
         ? String(cf.issue).trim()
-        : (rawTitle.match(/#([A-Za-z0-9\-./()]+)$/)?.[1] || '').trim();
+        : (rawTitle.match(/#([A-Za-z0-9\-./()½]+)$/)?.[1] || '').trim();
 
     // Strip ", Vol. 1" noise and variant trailing cover letters (e.g. 684A -> 684) for better hit rates
-    const cleanSeries = series.replace(/,\s*Vol\.\s*\d+/i, '').trim();
-    const cleanIssue = issueRaw.replace(/^(-?\d+)[A-Za-z]+$/, '$1');
+    const cleanSeries = series
+      .replace(/,\s*vol(?:ume)?\.?\s*\d+/i, '')
+      .replace(/\(\s*(?:18|19|20)\d{2}\s*\)/g, '')
+      .trim();
+    const cleanIssue = baseIssueNum(issueRaw);
     const query = [cleanSeries, cleanIssue].filter(Boolean).join(' ').slice(0, 120);
-    return { query, barcode };
+    return {
+      query,
+      barcode,
+      series: cleanSeries || undefined,
+      issue: issueRaw || undefined,
+      year: item.releaseYear && item.releaseYear >= 1900 ? item.releaseYear : undefined,
+      publisher: item.publisher?.trim() || undefined,
+    };
   }
 
   if (item.collectionType === 'books') {
@@ -94,8 +142,27 @@ export function buildSyncQuery(item: CollectionItem): { query: string; barcode: 
   return { query: rawTitle.slice(0, 120), barcode };
 }
 
-export function needsMetadataSync(item: CollectionItem, scope: SyncScope): boolean {
-  if (scope === 'all') return true;
+export function canQueryForSync(item: CollectionItem): boolean {
+  const { query, barcode } = buildSyncQuery(item);
+  return Boolean(query || barcode);
+}
+
+export function needsMetadataSync(
+  item: CollectionItem,
+  scope: SyncScope,
+  mergeMode: SyncMergeMode = 'fill_missing'
+): boolean {
+  if (scope === 'all') {
+    if (mergeMode === 'overwrite') return true;
+    // In fill_missing mode, skip items that already have cover and core metadata
+    return (
+      !item.coverUrl?.trim() ||
+      !item.creator?.trim() ||
+      !item.publisher?.trim() ||
+      !item.releaseYear ||
+      !item.genre?.trim()
+    );
+  }
   if (scope === 'missing_cover') return !item.coverUrl?.trim();
   return (
     !item.coverUrl?.trim() ||
@@ -106,19 +173,48 @@ export function needsMetadataSync(item: CollectionItem, scope: SyncScope): boole
   );
 }
 
+export interface SyncCandidatePartition {
+  eligible: CollectionItem[];
+  skipped: CollectionItem[];
+  queued: CollectionItem[];
+}
+
+export function partitionSyncCandidates(
+  items: CollectionItem[],
+  collectionFilter: 'all' | CollectionType,
+  scope: SyncScope,
+  mergeMode: SyncMergeMode = 'fill_missing',
+  limitCount: number | null = null,
+  onlyIds?: Set<string> | null
+): SyncCandidatePartition {
+  const eligible: CollectionItem[] = [];
+  const skipped: CollectionItem[] = [];
+
+  for (const item of items) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
+    if (collectionFilter !== 'all' && item.collectionType !== collectionFilter) continue;
+
+    if (!needsMetadataSync(item, scope, mergeMode) || !canQueryForSync(item)) {
+      skipped.push(item);
+    } else {
+      eligible.push(item);
+    }
+  }
+
+  const queued = limitCount && limitCount > 0 ? eligible.slice(0, limitCount) : eligible;
+  return { eligible, skipped, queued };
+}
+
 export function filterSyncCandidates(
   items: CollectionItem[],
   collectionFilter: 'all' | CollectionType,
   scope: SyncScope,
   limitCount: number | null,
-  onlyIds?: Set<string> | null
+  onlyIds?: Set<string> | null,
+  mergeMode: SyncMergeMode = 'fill_missing'
 ): CollectionItem[] {
-  const filtered = items.filter((item) => {
-    if (onlyIds && !onlyIds.has(item.id)) return false;
-    if (collectionFilter !== 'all' && item.collectionType !== collectionFilter) return false;
-    return needsMetadataSync(item, scope);
-  });
-  return limitCount && limitCount > 0 ? filtered.slice(0, limitCount) : filtered;
+  return partitionSyncCandidates(items, collectionFilter, scope, mergeMode, limitCount, onlyIds)
+    .queued;
 }
 
 export function mergeCandidateIntoItem(
@@ -215,19 +311,90 @@ export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
+/**
+ * Pick the highest-confidence metadata candidate for automatic sync.
+ * For comics, strictly requires a matching series name AND exact issue number (when present)
+ * so mismatched covers from search fallbacks are never applied automatically.
+ */
+export function pickBestSyncCandidate(
+  item: CollectionItem,
+  candidates: MetadataCandidate[]
+): MetadataCandidate | null {
+  if (candidates.length === 0) return null;
+
+  if (item.collectionType !== 'comics') {
+    return (
+      (!item.coverUrl?.trim() && candidates.find((c) => Boolean(c.coverUrl?.trim()))) ||
+      candidates[0]
+    );
+  }
+
+  const spec = buildSyncQuery(item);
+  const expectedSeries = normalizeComicText(spec.series || item.title);
+  const expectedIssueBase = baseIssueNum(spec.issue);
+  const expectedYear = spec.year;
+
+  let best: MetadataCandidate | null = null;
+  let bestScore = -1;
+
+  for (const cand of candidates) {
+    const candTitle = String(cand.title || '').trim();
+    const hashMatch = candTitle.match(/^(.+?)\s+#([A-Za-z0-9\-./½]+)$/);
+    const candSeriesRaw = hashMatch ? hashMatch[1] : candTitle;
+    const candIssueRaw = hashMatch
+      ? hashMatch[2]
+      : (cand.subtitle?.match(/#\s*([A-Za-z0-9\-./½]+)/)?.[1] || '');
+
+    const candSeries = normalizeComicText(candSeriesRaw);
+    const candIssueBase = baseIssueNum(candIssueRaw);
+
+    if (!expectedSeries || !candSeries) continue;
+    const seriesMatches =
+      candSeries === expectedSeries ||
+      (expectedSeries.split(' ').length >= 2 &&
+        expectedSeries.split(' ').every((t) => candSeries.split(' ').includes(t)));
+    if (!seriesMatches) continue;
+
+    if (expectedIssueBase && candIssueBase !== expectedIssueBase) {
+      continue;
+    }
+
+    let score = candSeries === expectedSeries ? 100 : 60;
+    if (cand.metadataSource === 'Comic Vine') score += 30;
+    if (cand.coverUrl?.trim()) score += 15;
+    if (expectedYear && cand.releaseYear) {
+      const diff = Math.abs(cand.releaseYear - expectedYear);
+      if (diff === 0) score += 50;
+      else if (diff === 1) score += 25;
+      else if (diff > 3) score -= 40;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return best;
+}
+
 export async function lookupMetadataWithBackoff(
   item: CollectionItem,
   signal?: AbortSignal,
   onWait?: (seconds: number, reason: string) => void
 ): Promise<SyncLookupResult> {
-  const { query, barcode } = buildSyncQuery(item);
-  if (!query && !barcode) {
+  const { query, barcode, series, issue, year, publisher } = buildSyncQuery(item);
+  if (!query && !barcode && !series) {
     return { status: 'ok', candidates: [] };
   }
 
   const params = new URLSearchParams({ type: item.collectionType });
   if (query) params.set('q', query);
   if (barcode) params.set('barcode', barcode);
+  if (series) params.set('series', series);
+  if (issue) params.set('issue', issue);
+  if (year) params.set('year', String(year));
+  if (publisher) params.set('publisher', publisher);
 
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

@@ -10,10 +10,11 @@ import {
 } from 'lucide-react';
 import { COLLECTION_META, CollectionItem, CollectionType } from '../types';
 import {
-  filterSyncCandidates,
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
   needsMetadataSync,
+  partitionSyncCandidates,
+  pickBestSyncCandidate,
   sleepAbortable,
   SYNC_PACING_LABELS,
   SYNC_PACING_MS,
@@ -25,7 +26,7 @@ import {
 interface SyncLogEntry {
   id: string;
   title: string;
-  status: 'updated' | 'unchanged' | 'no_match' | 'error';
+  status: 'updated' | 'skipped' | 'no_match' | 'error';
   detail: string;
 }
 
@@ -60,10 +61,11 @@ export function MetadataSyncPanel({
   const [currentTitle, setCurrentTitle] = useState('');
   const [waitBanner, setWaitBanner] = useState('');
   const [stats, setStats] = useState({
-    done: 0,
-    total: 0,
+    counted: 0,
+    target: 0,
     updated: 0,
-    unchanged: 0,
+    skipped: 0,
+    preSkipped: 0,
     noMatch: 0,
     errors: 0,
   });
@@ -79,21 +81,21 @@ export function MetadataSyncPanel({
     return { missingCover, missingAny, total: items.length };
   }, [items]);
 
-  const queuePreview = useMemo(
+  const partition = useMemo(
     () =>
-      filterSyncCandidates(
+      partitionSyncCandidates(
         items,
         collectionFilter,
         scope,
+        mergeMode,
         batchCap === 0 ? null : batchCap
       ),
-    [items, collectionFilter, scope, batchCap]
+    [items, collectionFilter, scope, mergeMode, batchCap]
   );
 
-  const totalMatching = useMemo(
-    () => filterSyncCandidates(items, collectionFilter, scope, null).length,
-    [items, collectionFilter, scope]
-  );
+  const queuePreview = partition.queued;
+  const totalMatching = partition.eligible.length;
+  const preSkippedCount = partition.skipped.length;
 
   const estimatedSeconds = Math.round(
     (queuePreview.length * SYNC_PACING_MS[pacing]) / 1000
@@ -108,8 +110,15 @@ export function MetadataSyncPanel({
     setLog((prev) => [entry, ...prev].slice(0, 10));
   };
 
-  const runSync = async (targets: CollectionItem[], activeMergeMode: SyncMergeMode, activePacing: SyncPacing) => {
-    if (targets.length === 0 || running) return;
+  const runSync = async (
+    eligiblePool: CollectionItem[],
+    activeMergeMode: SyncMergeMode,
+    activePacing: SyncPacing,
+    limitCount: number | null,
+    initialPreSkipped: number
+  ) => {
+    if (eligiblePool.length === 0 || running) return;
+    const batchGoal = limitCount && limitCount > 0 ? Math.min(limitCount, eligiblePool.length) : eligiblePool.length;
     const controller = new AbortController();
     abortRef.current = controller;
     pausedRef.current = false;
@@ -117,18 +126,27 @@ export function MetadataSyncPanel({
     setRunning(true);
     setWaitBanner('');
     setLog([]);
+
+    let counted = 0;
+    let updated = 0;
+    let runtimeSkipped = 0;
+    let noMatch = 0;
+    let errors = 0;
+
     setStats({
-      done: 0,
-      total: targets.length,
+      counted: 0,
+      target: batchGoal,
       updated: 0,
-      unchanged: 0,
+      skipped: initialPreSkipped,
+      preSkipped: initialPreSkipped,
       noMatch: 0,
       errors: 0,
     });
 
     const delayMs = SYNC_PACING_MS[activePacing];
 
-    for (let i = 0; i < targets.length; i++) {
+    for (let i = 0; i < eligiblePool.length; i++) {
+      if (counted >= batchGoal) break;
       if (controller.signal.aborted) break;
 
       while (pausedRef.current && !controller.signal.aborted) {
@@ -136,7 +154,7 @@ export function MetadataSyncPanel({
       }
       if (controller.signal.aborted) break;
 
-      const item = targets[i];
+      const item = eligiblePool[i];
       setCurrentTitle(item.title);
       setWaitBanner('');
 
@@ -150,7 +168,17 @@ export function MetadataSyncPanel({
       if (controller.signal.aborted) break;
 
       if (res.status === 'rate_limited') {
-        setStats((s) => ({ ...s, done: i + 1, errors: s.errors + 1 }));
+        counted += 1;
+        errors += 1;
+        setStats({
+          counted,
+          target: batchGoal,
+          updated,
+          skipped: initialPreSkipped + runtimeSkipped,
+          preSkipped: initialPreSkipped,
+          noMatch,
+          errors,
+        });
         pushLog({
           id: `${item.id}-${i}`,
           title: item.title,
@@ -162,7 +190,8 @@ export function MetadataSyncPanel({
       }
 
       if (res.status === 'error') {
-        setStats((s) => ({ ...s, done: i + 1, errors: s.errors + 1 }));
+        counted += 1;
+        errors += 1;
         pushLog({
           id: `${item.id}-${i}`,
           title: item.title,
@@ -170,7 +199,8 @@ export function MetadataSyncPanel({
           detail: res.error || 'Lookup error',
         });
       } else if (res.candidates.length === 0) {
-        setStats((s) => ({ ...s, done: i + 1, noMatch: s.noMatch + 1 }));
+        counted += 1;
+        noMatch += 1;
         pushLog({
           id: `${item.id}-${i}`,
           title: item.title,
@@ -178,48 +208,82 @@ export function MetadataSyncPanel({
           detail: 'No match found',
         });
       } else {
-        // Prefer first candidate that includes cover artwork when missing cover
-        const best =
-          (!item.coverUrl?.trim() && res.candidates.find((c) => Boolean(c.coverUrl?.trim()))) ||
-          res.candidates[0];
-        const { updatedItem, changedFields } = mergeCandidateIntoItem(
-          item,
-          best,
-          activeMergeMode
-        );
-        if (changedFields.length > 0) {
-          try {
-            await onSaveItem(updatedItem, false);
-            setStats((s) => ({ ...s, done: i + 1, updated: s.updated + 1 }));
-            pushLog({
-              id: `${item.id}-${i}`,
-              title: item.title,
-              status: 'updated',
-              detail: `Updated ${changedFields.join(', ')}`,
-            });
-          } catch {
-            setStats((s) => ({ ...s, done: i + 1, errors: s.errors + 1 }));
-            pushLog({
-              id: `${item.id}-${i}`,
-              title: item.title,
-              status: 'error',
-              detail: 'Could not save update',
-            });
-          }
-        } else {
-          setStats((s) => ({ ...s, done: i + 1, unchanged: s.unchanged + 1 }));
+        const best = pickBestSyncCandidate(item, res.candidates);
+        if (!best) {
+          counted += 1;
+          noMatch += 1;
           pushLog({
             id: `${item.id}-${i}`,
             title: item.title,
-            status: 'unchanged',
-            detail: 'Already up to date',
+            status: 'no_match',
+            detail: 'No exact series/issue match',
           });
+        } else {
+          const { updatedItem, changedFields } = mergeCandidateIntoItem(
+            item,
+            best,
+            activeMergeMode
+          );
+          if (changedFields.length > 0) {
+            try {
+              await onSaveItem(updatedItem, false);
+              counted += 1;
+              updated += 1;
+              pushLog({
+                id: `${item.id}-${i}`,
+                title: item.title,
+                status: 'updated',
+                detail: `Updated ${changedFields.join(', ')}`,
+              });
+            } catch {
+              counted += 1;
+              errors += 1;
+              pushLog({
+                id: `${item.id}-${i}`,
+                title: item.title,
+                status: 'error',
+                detail: 'Could not save update',
+              });
+            }
+          } else {
+            // Item does not require an update — skip without counting toward batch limit
+            runtimeSkipped += 1;
+            pushLog({
+              id: `${item.id}-${i}`,
+              title: item.title,
+              status: 'skipped',
+              detail: 'Skipped (no update needed)',
+            });
+          }
         }
       }
 
-      if (i < targets.length - 1 && !controller.signal.aborted) {
+      setStats({
+        counted,
+        target: batchGoal,
+        updated,
+        skipped: initialPreSkipped + runtimeSkipped,
+        preSkipped: initialPreSkipped,
+        noMatch,
+        errors,
+      });
+
+      if (counted < batchGoal && i < eligiblePool.length - 1 && !controller.signal.aborted) {
         await sleepAbortable(delayMs, controller.signal);
       }
+    }
+
+    // If the eligible pool ran out before hitting batchLimit due to runtime skips, complete the bar cleanly
+    if (!controller.signal.aborted && counted < batchGoal) {
+      setStats({
+        counted,
+        target: counted || batchGoal,
+        updated,
+        skipped: initialPreSkipped + runtimeSkipped,
+        preSkipped: initialPreSkipped,
+        noMatch,
+        errors,
+      });
     }
 
     abortRef.current = null;
@@ -233,11 +297,11 @@ export function MetadataSyncPanel({
     if (!autoSyncRequest || !canEdit || running) return;
     if (lastHandledTokenRef.current === autoSyncRequest.token) return;
     const idSet = new Set(autoSyncRequest.itemIds);
-    const targets = filterSyncCandidates(items, 'all', 'missing_any', null, idSet);
-    if (targets.length === 0) return;
+    const autoPart = partitionSyncCandidates(items, 'all', 'missing_any', 'fill_missing', null, idSet);
+    if (autoPart.eligible.length === 0) return;
     lastHandledTokenRef.current = autoSyncRequest.token;
     onAutoSyncHandled?.();
-    void runSync(targets, 'fill_missing', 'balanced');
+    void runSync(autoPart.eligible, 'fill_missing', 'balanced', null, autoPart.skipped.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoSyncRequest, items, canEdit, running]);
 
@@ -247,7 +311,7 @@ export function MetadataSyncPanel({
     };
   }, []);
 
-  const pct = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
+  const pct = stats.target > 0 ? Math.min(100, Math.round((stats.counted / stats.target) * 100)) : 0;
 
   return (
     <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-5">
@@ -365,12 +429,17 @@ export function MetadataSyncPanel({
                 {queuePreview.length.toLocaleString()}
               </span>{' '}
               queued ({formatEta(estimatedSeconds)} at {SYNC_PACING_MS[pacing] / 1000}s/item)
+              {preSkippedCount > 0
+                ? ` · ${preSkippedCount.toLocaleString()} skipped (not counted)`
+                : ''}
               {totalMatching > queuePreview.length
-                ? ` · ${totalMatching.toLocaleString()} total match filter`
+                ? ` · ${totalMatching.toLocaleString()} need update`
                 : ''}
             </span>
           ) : (
-            'All items matching the current filter already have covers and metadata.'
+            preSkippedCount > 0
+              ? `All ${preSkippedCount.toLocaleString()} matching items are already complete — nothing to sync.`
+              : 'All items matching the current filter already have covers and metadata.'
           )}
         </p>
 
@@ -403,7 +472,15 @@ export function MetadataSyncPanel({
               <button
                 type="button"
                 disabled={queuePreview.length === 0}
-                onClick={() => void runSync(queuePreview, mergeMode, pacing)}
+                onClick={() =>
+                  void runSync(
+                    partition.eligible,
+                    mergeMode,
+                    pacing,
+                    batchCap === 0 ? null : batchCap,
+                    preSkippedCount
+                  )
+                }
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -422,7 +499,7 @@ export function MetadataSyncPanel({
       )}
 
       {/* Progress & Stats */}
-      {stats.total > 0 && (
+      {(stats.target > 0 || stats.skipped > 0) && (
         <div className="space-y-2.5 pt-2 border-t border-[#252B36]">
           <div className="h-1.5 w-full rounded-full bg-[#0D0F12] overflow-hidden">
             <div
@@ -432,11 +509,11 @@ export function MetadataSyncPanel({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#98A2B3]">
             <span>
-              {stats.done.toLocaleString()} / {stats.total.toLocaleString()} ({pct}%)
+              {stats.counted.toLocaleString()} / {stats.target.toLocaleString()} ({pct}%)
             </span>
             <span className="flex flex-wrap items-center gap-3">
               <span className="text-emerald-400">{stats.updated} updated</span>
-              <span>{stats.unchanged} unchanged</span>
+              <span>{stats.skipped} skipped</span>
               <span>{stats.noMatch} no match</span>
               {stats.errors > 0 && <span className="text-rose-400">{stats.errors} errors</span>}
             </span>
