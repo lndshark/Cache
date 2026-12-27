@@ -5,6 +5,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createLocalSqlRouter } from './server/routes.ts';
 import { getEffectiveProviderKey, getProviderKeyMeta } from './server/secrets.ts';
+import {
+  AiIdentifyError,
+  identifyItemFromImage,
+  validateImagePayload,
+} from './server/aiIdentify.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -588,6 +593,16 @@ async function startServer() {
     });
   });
 
+  // Polite per-collection rate limiting for batch metadata sync
+  const metadataBuckets = new Map<string, number[]>();
+  const RATE_LIMITS: Record<CollectionType, { max: number; windowMs: number }> = {
+    books: { max: 3, windowMs: 2000 },
+    movies: { max: 4, windowMs: 2000 },
+    comics: { max: 2, windowMs: 2000 },
+    music: { max: 1, windowMs: 1000 },
+    games: { max: 3, windowMs: 2000 },
+  };
+
   app.get('/api/metadata/lookup', async (req: Request, res: Response) => {
     const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;
     const type: CollectionType = ALLOWED_TYPES.has(rawType) ? rawType : 'books';
@@ -598,6 +613,23 @@ async function startServer() {
       res.status(400).json({ error: 'Provide a search query or barcode.' });
       return;
     }
+
+    const rule = RATE_LIMITS[type] || RATE_LIMITS.books;
+    const now = Date.now();
+    const history = (metadataBuckets.get(type) || []).filter((ts) => now - ts < rule.windowMs);
+    if (history.length >= rule.max) {
+      const oldest = history[0];
+      const retryAfterSec = Math.max(1, Math.ceil((rule.windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'Metadata provider rate limit active. Retrying shortly.',
+        retryAfterSeconds: retryAfterSec,
+        results: [],
+      });
+      return;
+    }
+    history.push(now);
+    metadataBuckets.set(type, history);
 
     try {
       let results: MetadataCandidate[] = [];
@@ -612,6 +644,105 @@ async function startServer() {
       res.status(502).json({ error: 'Unable to reach external metadata providers right now.', results: [] });
     }
   });
+
+  // Rate-limited AI-assisted item identification from cover/spine/label photo
+  const aiIdentifyTimestamps: number[] = [];
+  const AI_IDENTIFY_MAX = 6;
+  const AI_IDENTIFY_WINDOW_MS = 30_000;
+
+  app.post(
+    '/api/metadata/identify-image',
+    express.json({ limit: '6mb' }),
+    async (req: Request, res: Response) => {
+      const now = Date.now();
+      while (aiIdentifyTimestamps.length > 0 && now - aiIdentifyTimestamps[0] >= AI_IDENTIFY_WINDOW_MS) {
+        aiIdentifyTimestamps.shift();
+      }
+      if (aiIdentifyTimestamps.length >= AI_IDENTIFY_MAX) {
+        const retryAfterSec = Math.max(
+          1,
+          Math.ceil((AI_IDENTIFY_WINDOW_MS - (now - aiIdentifyTimestamps[0])) / 1000)
+        );
+        res.setHeader('Retry-After', String(retryAfterSec));
+        res.status(429).json({
+          error: `Please wait ${retryAfterSec}s before scanning another photo.`,
+          retryAfterSeconds: retryAfterSec,
+        });
+        return;
+      }
+
+      const validated = validateImagePayload(req.body?.imageBase64, req.body?.mimeType);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const rawHint = sanitizeText(req.body?.collectionHint, 20).toLowerCase();
+      const collectionHint: 'auto' | CollectionType = ALLOWED_TYPES.has(rawHint as CollectionType)
+        ? (rawHint as CollectionType)
+        : 'auto';
+
+      aiIdentifyTimestamps.push(now);
+
+      try {
+        const identification = await identifyItemFromImage(
+          validated.base64,
+          validated.mimeType,
+          collectionHint
+        );
+
+        let catalogMatches: MetadataCandidate[] = [];
+        const query = identification.searchQuery || identification.title;
+        const barcode = identification.barcode;
+
+        if (query || barcode) {
+          try {
+            if (identification.collectionType === 'books') {
+              catalogMatches = await lookupBooks(query, barcode);
+            } else if (identification.collectionType === 'movies') {
+              catalogMatches = await lookupMovies(query, barcode);
+            } else if (identification.collectionType === 'music') {
+              catalogMatches = await lookupMusic(query, barcode);
+            } else if (identification.collectionType === 'comics') {
+              catalogMatches = await lookupComics(query, barcode);
+            } else if (identification.collectionType === 'games') {
+              catalogMatches = await lookupGames(query, barcode);
+            }
+          } catch {
+            // Non-fatal: still return the AI identification even if catalog providers are unreachable
+            catalogMatches = [];
+          }
+        }
+
+        const aiCandidate: MetadataCandidate | null = identification.title
+          ? {
+              title: identification.title,
+              subtitle: identification.subtitle || undefined,
+              creator: identification.creator || undefined,
+              publisher: identification.publisher || undefined,
+              releaseYear: identification.releaseYear,
+              barcode: identification.barcode || undefined,
+              format: identification.format || undefined,
+              genre: identification.genre || undefined,
+              metadataSource: 'AI Photo Match',
+              notes: identification.notes || undefined,
+            }
+          : null;
+
+        res.json({
+          identification,
+          aiCandidate,
+          catalogMatches,
+        });
+      } catch (err: unknown) {
+        if (err instanceof AiIdentifyError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        res.status(502).json({ error: 'Unable to analyze this image right now.' });
+      }
+    }
+  );
 
   app.get('/api/metadata/valuation', (req: Request, res: Response) => {
     const rawType = sanitizeText(req.query.type, 20).toLowerCase() as CollectionType;

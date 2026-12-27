@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calculator, Loader2, Lock, Search, X } from 'lucide-react';
+import { Calculator, Loader2, Lock, Search, Sparkles, X } from 'lucide-react';
 import {
   COLLECTION_META,
   CollectionItem,
@@ -10,11 +10,13 @@ import {
   CurrencyCode,
   CustomFieldDef,
   ItemStatus,
+  MetadataCandidate,
   STATUS_LABELS,
   makeSafeId,
 } from '../types';
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
 import { CoverArtwork } from './CoverArtwork';
+import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 
 interface ItemFormModalProps {
   open: boolean;
@@ -70,6 +72,7 @@ export function ItemFormModal({
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [estimating, setEstimating] = useState(false);
+  const [showPhotoLookup, setShowPhotoLookup] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
@@ -97,6 +100,7 @@ export function ItemFormModal({
     setNotes(initialItem?.notes || '');
     setMetadataSource(initialItem?.metadataSource || '');
     setCustomFields({ ...(initialItem?.customFields || {}) });
+    setShowPhotoLookup(false);
     setFeedback('');
     setPrivateNote('');
 
@@ -149,6 +153,26 @@ export function ItemFormModal({
     } finally {
       setLookingUp(false);
     }
+  };
+
+  const applyPhotoCandidate = (candidate: MetadataCandidate, detectedType: CollectionType) => {
+    setCollectionType(detectedType);
+    if (candidate.title) setTitle(candidate.title);
+    if (candidate.subtitle) setSubtitle(candidate.subtitle);
+    if (candidate.creator) setCreator(candidate.creator);
+    if (candidate.publisher) setPublisher(candidate.publisher);
+    if (candidate.releaseYear) setReleaseYear(String(candidate.releaseYear));
+    if (candidate.barcode) setBarcode(candidate.barcode);
+    if (candidate.format) setFormat(candidate.format);
+    if (candidate.genre) setGenre(candidate.genre);
+    if (candidate.coverUrl) setCoverUrl(candidate.coverUrl);
+    if (candidate.metadataSource) setMetadataSource(candidate.metadataSource);
+    if (candidate.estimatedValue && Number(currentValue) === 0) {
+      setCurrentValue(String(candidate.estimatedValue));
+    }
+    if (!notes.trim() && candidate.notes) setNotes(candidate.notes);
+    setShowPhotoLookup(false);
+    setFeedback(`Pre-filled details from ${candidate.metadataSource || 'AI Photo Match'}.`);
   };
 
   const handleEstimateValue = async () => {
@@ -319,25 +343,46 @@ export function ItemFormModal({
           <div className="md:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Title *</label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Enter title"
-                  className="flex-1 px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  className="flex-1 min-w-[160px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
                 />
                 <button
                   type="button"
                   onClick={handleQuickLookup}
                   disabled={lookingUp}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {lookingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5 text-[#D99B26]" />}
                   Auto-fill
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPhotoLookup((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    showPhotoLookup
+                      ? 'bg-[#D99B26]/15 border-[#D99B26] text-[#E6AC3C]'
+                      : 'bg-[#1C212A] border-[#2C3340] text-[#F1F3F5] hover:border-[#D99B26]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#D99B26]" />
+                  Photo Lookup
+                </button>
               </div>
+              {showPhotoLookup && (
+                <div className="mt-3 p-4 rounded-xl bg-[#0D0F12]/70 border border-[#252B36]">
+                  <PhotoIdentifyPanel
+                    compact
+                    defaultHint={collectionType}
+                    onSelectCandidate={applyPhotoCandidate}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2">

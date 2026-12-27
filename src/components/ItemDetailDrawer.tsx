@@ -1,15 +1,32 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Lock, Pencil, Trash2, UserCheck, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  CheckCircle2,
+  Loader2,
+  Lock,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import {
   COLLECTION_META,
   CollectionItem,
   CONDITION_LABELS,
   CurrencyCode,
   CustomFieldDef,
+  MetadataCandidate,
   STATUS_LABELS,
   formatMoney,
 } from '../types';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
+import {
+  lookupMetadataWithBackoff,
+  mergeCandidateIntoItem,
+  SyncMergeMode,
+} from '../lib/metadataSync';
 import { CoverArtwork } from './CoverArtwork';
 
 interface ItemDetailDrawerProps {
@@ -23,6 +40,7 @@ interface ItemDetailDrawerProps {
   onDelete: (item: CollectionItem) => void;
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
+  onSyncSave?: (item: CollectionItem) => Promise<void>;
 }
 
 export function ItemDetailDrawer({
@@ -36,6 +54,7 @@ export function ItemDetailDrawer({
   onDelete,
   onLoanItem,
   onReturnLoan,
+  onSyncSave,
 }: ItemDetailDrawerProps) {
   const [decryptedNote, setDecryptedNote] = useState<string>('');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'ok' | 'locked'>('idle');
@@ -45,6 +64,14 @@ export function ItemDetailDrawer({
   const [dueDate, setDueDate] = useState('');
   const [loanBusy, setLoanBusy] = useState(false);
 
+  // Manual single-item metadata sync state
+  const [syncing, setSyncing] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncMode, setSyncMode] = useState<SyncMergeMode>('fill_missing');
+  const [syncCandidates, setSyncCandidates] = useState<MetadataCandidate[]>([]);
+  const [syncMsg, setSyncMsg] = useState('');
+  const [syncError, setSyncError] = useState('');
+
   useEffect(() => {
     setShowLoanForm(false);
     setBorrowerName('');
@@ -52,6 +79,10 @@ export function ItemDetailDrawer({
     setDueDate('');
     setDecryptedNote('');
     setNoteStatus('idle');
+    setSyncOpen(false);
+    setSyncCandidates([]);
+    setSyncMsg('');
+    setSyncError('');
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
       decryptString(item.encryptedPrivateNotes, encryptionPassphrase)
         .then((plain) => {
@@ -61,6 +92,50 @@ export function ItemDetailDrawer({
         .catch(() => setNoteStatus('locked'));
     }
   }, [item, encryptionPassphrase]);
+
+  const handleFetchSync = async () => {
+    if (!item || !onSyncSave) return;
+    setSyncOpen(true);
+    setSyncing(true);
+    setSyncError('');
+    setSyncMsg('');
+    setSyncCandidates([]);
+    try {
+      const res = await lookupMetadataWithBackoff(item, undefined, (_s, reason) => {
+        setSyncMsg(reason);
+      });
+      setSyncMsg('');
+      if (res.status === 'rate_limited' || res.status === 'error') {
+        setSyncError(res.error || 'Unable to reach metadata provider.');
+      } else if (res.candidates.length === 0) {
+        setSyncError('No matching metadata found for this item.');
+      } else {
+        setSyncCandidates(res.candidates);
+      }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleApplyCandidate = async (candidate: MetadataCandidate) => {
+    if (!item || !onSyncSave) return;
+    const { updatedItem, changedFields } = mergeCandidateIntoItem(item, candidate, syncMode);
+    if (changedFields.length === 0) {
+      setSyncMsg('No new fields to update in current mode.');
+      return;
+    }
+    setSyncing(true);
+    setSyncError('');
+    try {
+      await onSyncSave(updatedItem);
+      setSyncCandidates([]);
+      setSyncMsg(`Synced ${changedFields.join(', ')}.`);
+    } catch {
+      setSyncError('Could not save synced metadata.');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   if (!item) return null;
 
@@ -339,23 +414,124 @@ export function ItemDetailDrawer({
           </div>
         )}
 
+        {/* Inline Manual Metadata Sync Panel */}
+        {canEdit && onSyncSave && syncOpen && (
+          <div className="rounded-xl bg-[#151920] border border-[#252B36] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F1F3F5]">
+                <RefreshCw className={`w-3.5 h-3.5 text-[#D99B26] ${syncing ? 'animate-spin' : ''}`} />
+                Metadata & Cover Sync
+              </p>
+              <div className="flex items-center gap-2">
+                <select
+                  value={syncMode}
+                  disabled={syncing}
+                  onChange={(e) => setSyncMode(e.target.value as SyncMergeMode)}
+                  className="px-2 py-1 rounded bg-[#0D0F12] border border-[#252B36] text-[11px] text-[#F1F3F5]"
+                >
+                  <option value="fill_missing">Fill missing</option>
+                  <option value="overwrite">Replace metadata</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSyncOpen(false)}
+                  aria-label="Close sync panel"
+                  className="text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {syncing && (
+              <p className="inline-flex items-center gap-2 text-xs text-[#E6AC3C]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {syncMsg || 'Searching external catalogs…'}
+              </p>
+            )}
+            {!syncing && syncError && (
+              <p className="inline-flex items-center gap-1.5 text-xs text-rose-400">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {syncError}
+              </p>
+            )}
+            {!syncing && syncMsg && (
+              <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                {syncMsg}
+              </p>
+            )}
+
+            {syncCandidates.length > 0 && (
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {syncCandidates.slice(0, 5).map((cand, idx) => (
+                  <div
+                    key={`${cand.title}-${idx}`}
+                    className="flex items-center justify-between gap-3 rounded-lg bg-[#0D0F12] border border-[#252B36] p-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-12 rounded overflow-hidden shrink-0 border border-[#252B36]">
+                        <CoverArtwork
+                          title={cand.title}
+                          collectionType={item.collectionType}
+                          coverUrl={cand.coverUrl}
+                          aspect="portrait"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-[#F1F3F5] truncate">{cand.title}</p>
+                        <p className="text-[11px] text-[#98A2B3] truncate">
+                          {[cand.creator, cand.releaseYear || '', cand.metadataSource]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={() => void handleApplyCandidate(cand)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-[11px] font-semibold hover:bg-[#E6AC3C] shrink-0 cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Actions */}
         {canEdit && (
-          <div className="flex items-center justify-between pt-4 border-t border-[#252B36]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#252B36]">
             <button
               onClick={() => onDelete(item)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
               Delete
             </button>
-            <button
-              onClick={() => onEdit(item)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-sm font-semibold hover:bg-[#E6AC3C] transition-colors cursor-pointer"
-            >
-              <Pencil className="w-4 h-4" />
-              Edit Item
-            </button>
+            <div className="flex items-center gap-2">
+              {onSyncSave && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void handleFetchSync()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#D99B26] ${syncing ? 'animate-spin' : ''}`} />
+                  Sync Metadata
+                </button>
+              )}
+              <button
+                onClick={() => onEdit(item)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-sm font-semibold hover:bg-[#E6AC3C] transition-colors cursor-pointer"
+              >
+                <Pencil className="w-4 h-4" />
+                Edit Item
+              </button>
+            </div>
           </div>
         )}
       </aside>

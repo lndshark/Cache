@@ -1031,6 +1031,7 @@ export default function App() {
               onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
               onImportItems={handleImportItems}
+              onSaveItem={handleSaveItem}
             />
           ) : (
             <CollectionBrowser
@@ -1126,6 +1127,7 @@ export default function App() {
         onDelete={handleDeleteItem}
         onLoanItem={handleCreateLoan}
         onReturnLoan={handleReturnByItem}
+        onSyncSave={(updated) => handleSaveItem(updated, false)}
       />
     </div>
   );

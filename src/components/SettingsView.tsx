@@ -23,6 +23,7 @@ import {
   sanitizeFieldKey,
 } from '../types';
 import { CsvImportModal } from './CsvImportModal';
+import { AutoSyncRequest, MetadataSyncPanel } from './MetadataSyncPanel';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
 
 interface SettingsViewProps {
@@ -58,6 +59,7 @@ interface SettingsViewProps {
     customFieldDefs?: CustomFieldDef[],
     onProgress?: (done: number, total: number) => void
   ) => Promise<void>;
+  onSaveItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
   databasePanel?: ReactNode;
   storageModeLabel?: string;
   canManageProviderKeys?: boolean;
@@ -86,6 +88,7 @@ export function SettingsView({
   onExportCollectionClzCsv,
   onExportJson,
   onImportItems,
+  onSaveItem,
   databasePanel,
   storageModeLabel,
   canManageProviderKeys = false,
@@ -105,8 +108,9 @@ export function SettingsView({
   const [cfType, setCfType] = useState<CustomFieldType>('text');
   const [cfOptions, setCfOptions] = useState('');
 
-  // Import modal state
+  // Import modal & post-import sync state
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [autoSyncRequest, setAutoSyncRequest] = useState<AutoSyncRequest | null>(null);
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
     books: existingItems.filter((i) => i.collectionType === 'books').length,
@@ -530,8 +534,20 @@ export function SettingsView({
           onClose={() => setImportModalOpen(false)}
           onImportItems={onImportItems}
           onSuccess={flash}
+          onRequestPostImportSync={(itemIds) =>
+            setAutoSyncRequest({ token: Date.now(), itemIds })
+          }
         />
       </section>
+
+      {/* Metadata & Cover Sync */}
+      <MetadataSyncPanel
+        items={existingItems}
+        canEdit={canEdit}
+        onSaveItem={onSaveItem}
+        autoSyncRequest={autoSyncRequest}
+        onAutoSyncHandled={() => setAutoSyncRequest(null)}
+      />
 
       {/* External Metadata Services & Server-Side Keys */}
       <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">

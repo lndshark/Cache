@@ -23,6 +23,11 @@ import {
   parseBarcodeList,
   ParsedBarcodeEntry,
 } from '../lib/barcodeListParser';
+import {
+  lookupMetadataWithBackoff,
+  sleepAbortable,
+  SYNC_PACING_MS,
+} from '../lib/metadataSync';
 
 type LookupStatus = 'pending' | 'loading' | 'matched' | 'not_found' | 'error';
 
@@ -69,6 +74,7 @@ export function BarcodeBatchImporter({
   const [rows, setRows] = useState<LookupRow[]>([]);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupDone, setLookupDone] = useState(0);
+  const [rateWaitNotice, setRateWaitNotice] = useState('');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
 
@@ -102,6 +108,7 @@ export function BarcodeBatchImporter({
     if (targets.length === 0) return;
 
     setImportError('');
+    setRateWaitNotice('');
     setLookingUp(true);
     setBusy(true);
     setLookupDone(0);
@@ -117,67 +124,91 @@ export function BarcodeBatchImporter({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    let completed = 0;
-    const queue = initial.map((_, i) => i);
+    // Respect provider limits: music/comics run sequentially with gentle pacing
+    const pacingMs =
+      collectionType === 'music'
+        ? 1100
+        : collectionType === 'comics'
+          ? 1100
+          : SYNC_PACING_MS.fast;
 
-    const worker = async () => {
-      while (queue.length > 0 && !controller.signal.aborted) {
-        const idx = queue.shift();
-        if (idx === undefined) break;
-        const entry = initial[idx].entry;
+    for (let idx = 0; idx < initial.length; idx++) {
+      if (controller.signal.aborted) break;
+      const entry = initial[idx].entry;
 
+      setRows((prev) =>
+        prev.map((r, i) => (i === idx ? { ...r, status: 'loading' } : r))
+      );
+
+      const probeItem: CollectionItem = {
+        id: `probe_${idx}`,
+        familyId,
+        ownerId,
+        collectionType,
+        title: '',
+        creator: '',
+        barcode: entry.normalized,
+        format: '',
+        condition,
+        status: 'owned',
+        location,
+        purchasePrice: 0,
+        currentValue: 0,
+        rating: 0,
+        quantity: 1,
+        genre: '',
+        notes: '',
+        coverUrl: '',
+        createdAt: '',
+        updatedAt: '',
+      };
+
+      const outcome = await lookupMetadataWithBackoff(
+        probeItem,
+        controller.signal,
+        (_secs, reason) => setRateWaitNotice(reason)
+      );
+      setRateWaitNotice('');
+
+      if (controller.signal.aborted) break;
+
+      if (outcome.status === 'ok') {
+        const best = outcome.candidates[0] || null;
         setRows((prev) =>
-          prev.map((r, i) => (i === idx ? { ...r, status: 'loading' } : r))
+          prev.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  status: best ? 'matched' : 'not_found',
+                  candidate: best,
+                  selected: Boolean(best),
+                }
+              : r
+          )
         );
-
-        try {
-          const params = new URLSearchParams({
-            type: collectionType,
-            barcode: entry.normalized,
-          });
-          const res = await fetch(`/api/metadata/lookup?${params.toString()}`, {
-            signal: controller.signal,
-          });
-          if (!res.ok) throw new Error('Lookup failed');
-          const data = await res.json();
-          const list: MetadataCandidate[] = Array.isArray(data?.results) ? data.results : [];
-          const best = list[0] || null;
-          setRows((prev) =>
-            prev.map((r, i) =>
-              i === idx
-                ? {
-                    ...r,
-                    status: best ? 'matched' : 'not_found',
-                    candidate: best,
-                    selected: Boolean(best),
-                  }
-                : r
-            )
-          );
-        } catch {
-          if (controller.signal.aborted) break;
-          setRows((prev) =>
-            prev.map((r, i) =>
-              i === idx
-                ? {
-                    ...r,
-                    status: 'error',
-                    candidate: null,
-                    selected: false,
-                  }
-                : r
-            )
-          );
-        } finally {
-          completed++;
-          setLookupDone(completed);
-        }
+      } else {
+        setRows((prev) =>
+          prev.map((r, i) =>
+            i === idx
+              ? {
+                  ...r,
+                  status: 'error',
+                  candidate: null,
+                  selected: false,
+                }
+              : r
+          )
+        );
       }
-    };
 
-    // Gentle concurrency of 2 to stay friendly to free metadata providers
-    await Promise.all([worker(), worker()]);
+      setLookupDone(idx + 1);
+      if (idx < initial.length - 1 && !controller.signal.aborted) {
+        await sleepAbortable(pacingMs, controller.signal);
+      }
+    }
+
     abortRef.current = null;
+    setRateWaitNotice('');
     setLookingUp(false);
     setBusy(false);
   };
@@ -376,7 +407,7 @@ export function BarcodeBatchImporter({
           {lookingUp ? (
             <span className="inline-flex items-center gap-2 text-[#E6AC3C] font-mono tabular-nums">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Looking up {lookupDone} of {rows.length}…
+              {rateWaitNotice || `Looking up ${lookupDone} of ${rows.length}…`}
             </span>
           ) : rows.length > 0 ? (
             <span className="font-mono tabular-nums">

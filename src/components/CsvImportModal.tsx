@@ -45,6 +45,7 @@ interface CsvImportModalProps {
     onProgress?: (done: number, total: number) => void
   ) => Promise<void>;
   onSuccess: (message: string) => void;
+  onRequestPostImportSync?: (itemIds: string[]) => void;
 }
 
 const CONFIDENCE_STYLE: Record<MatchConfidence, { label: string; className: string }> = {
@@ -63,6 +64,7 @@ export function CsvImportModal({
   onClose,
   onImportItems,
   onSuccess,
+  onRequestPostImportSync,
 }: CsvImportModalProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<'file' | 'barcodes'>('file');
@@ -76,6 +78,7 @@ export function CsvImportModal({
   const [mappingCustomized, setMappingCustomized] = useState(false);
   const [showSecondary, setShowSecondary] = useState(false);
   const [skipDuplicates, setSkipDuplicates] = useState(false);
+  const [syncAfterImport, setSyncAfterImport] = useState(false);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState('');
@@ -141,6 +144,7 @@ export function CsvImportModal({
     setMappingCustomized(false);
     setShowSecondary(false);
     setSkipDuplicates(false);
+    setSyncAfterImport(false);
     setProgress(null);
     setError('');
   };
@@ -228,9 +232,18 @@ export function CsvImportModal({
         setProgress({ done, total });
       });
       const countLabel = itemsToImport.length.toLocaleString();
+      const shouldSync = syncAfterImport;
+      const importedIds = itemsToImport.map((i) => i.id);
       resetFile();
       onClose();
-      onSuccess(`Imported ${countLabel} item${itemsToImport.length === 1 ? '' : 's'}.`);
+      onSuccess(
+        shouldSync
+          ? `Imported ${countLabel} item${itemsToImport.length === 1 ? '' : 's'}. Starting rate-limited metadata & cover sync…`
+          : `Imported ${countLabel} item${itemsToImport.length === 1 ? '' : 's'}.`
+      );
+      if (shouldSync) {
+        onRequestPostImportSync?.(importedIds);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed. Please try again.');
     } finally {
@@ -613,6 +626,29 @@ export function CsvImportModal({
                       ? `${parseResult.existingDuplicateCount.toLocaleString()} already in vault`
                       : ''}
                     )
+                  </span>
+                </label>
+              )}
+
+              {/* Post-import metadata & cover sync opt-in */}
+              {onRequestPostImportSync && parseResult && itemsToImport.length > 0 && (
+                <label className="flex items-start gap-2.5 text-xs text-[#F1F3F5] rounded-lg bg-[#151920] border border-[#252B36] px-4 py-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncAfterImport}
+                    disabled={importing}
+                    onChange={(e) => setSyncAfterImport(e.target.checked)}
+                    className="w-4 h-4 rounded accent-[#D99B26] mt-0.5 shrink-0"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block">
+                      Sync missing covers & metadata after import (rate-limited)
+                    </span>
+                    <span className="block text-[11px] text-[#98A2B3]">
+                      {itemsToImport.length > 100
+                        ? `Estimated ${Math.ceil(itemsToImport.length / 60)} min at ~1s/item. You can also sync in smaller batches anytime from Settings.`
+                        : `Fetches missing artwork and catalog details safely at ~1s/item (~${itemsToImport.length}s).`}
+                    </span>
                   </span>
                 </label>
               )}
