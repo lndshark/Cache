@@ -307,6 +307,17 @@ export async function deleteLocalSqlCustomField(id: string): Promise<void> {
   });
 }
 
+export async function uploadCoverImage(dataUrl: string): Promise<string> {
+  const res = await apiJson<{ url: string }>('/api/local/uploads/cover', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl }),
+  });
+  if (!res?.url || typeof res.url !== 'string') {
+    throw new Error('Server did not return a cover URL.');
+  }
+  return res.url;
+}
+
 export async function createLocalSqlLoan(payload: {
   id: string;
   itemId: string;

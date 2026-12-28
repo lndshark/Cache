@@ -27,6 +27,11 @@ import {
 import { AuthedRequest, requireEditor, requireLocalAuth } from './server/auth.ts';
 import { BackgroundSyncManager } from './server/backgroundSync.ts';
 import {
+  decodeAndValidateCoverDataUrl,
+  resolveCoverUploadFile,
+  saveCoverUpload,
+} from './server/uploads.ts';
+import {
   buildSyncQuery,
   SyncMergeMode,
   SyncPacing,
@@ -416,7 +421,7 @@ async function lookupComics(
 ): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const term = query || barcode;
-  if (!term && !hints.series) return results;
+  if (!term && !hints.series && !hints.comicVineId) return results;
 
   const parsed = parseComicQuery(query, hints);
 
@@ -434,10 +439,12 @@ async function lookupComics(
     for (const c of cvResults) {
       results.push(c);
     }
-    // Never pollute exact single-issue Comic Vine lookups with unrelated Open Library books
-    if (results.length > 0 || parsed.issueBase) {
+    // Never pollute exact single-issue or direct-ID Comic Vine lookups with unrelated Open Library books
+    if (results.length > 0 || parsed.issueBase || hints.comicVineId) {
       return deduplicateResults(results).slice(0, 8);
     }
+  } else if (hints.comicVineId) {
+    throw new Error('COMICVINE_API_KEY_MISSING');
   }
 
   // Open Library graphic novels / collected editions fallback (only when no specific single issue was requested)
@@ -532,7 +539,6 @@ function deduplicateResults(items: MetadataCandidate[]): MetadataCandidate[] {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
 
   // Minimal security headers compatible with iframe preview
   app.use((_req, res, next) => {
@@ -540,6 +546,43 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  // Authenticated cover image upload (mounted before global 1mb JSON limit)
+  app.post(
+    '/api/local/uploads/cover',
+    requireLocalAuth,
+    requireEditor,
+    express.json({ limit: '4mb' }),
+    (req: AuthedRequest, res: Response) => {
+      const validated = decodeAndValidateCoverDataUrl(req.body?.dataUrl);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+      try {
+        const saved = saveCoverUpload(validated.buffer, validated.format.ext);
+        res.status(201).json({ url: saved.url });
+      } catch {
+        res.status(500).json({ error: 'Unable to save uploaded cover image.' });
+      }
+    }
+  );
+
+  // Serve uploaded cover images with strict filename allowlist & path confinement
+  app.get('/api/uploads/:filename', (req: Request, res: Response) => {
+    const file = resolveCoverUploadFile(String(req.params.filename || ''));
+    if (!file) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(file.filePath);
+  });
+
+  app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, service: 'cache' });
@@ -849,7 +892,7 @@ async function startServer() {
     const seriesHint = sanitizeText(req.query.series, 140);
     const issueHint = sanitizeText(req.query.issue, 30);
     const publisherHint = sanitizeText(req.query.publisher, 120);
-    const comicVineIdHint = sanitizeText(req.query.comicVineId, 30);
+    const comicVineIdHint = sanitizeText(req.query.comicVineId, 240);
     const yearHint = parseYear(req.query.year);
 
     if (!q && !barcode && !seriesHint && !comicVineIdHint) {
@@ -897,6 +940,13 @@ async function startServer() {
         ...(type === 'comics' ? { comicVineQuota: defaultComicVineLimiter.getQuotaSnapshot() } : {}),
       });
     } catch (err) {
+      if (err instanceof Error && err.message === 'COMICVINE_API_KEY_MISSING') {
+        res.status(400).json({
+          error: 'Add a Comic Vine API key in Settings before looking up items by Comic Vine ID.',
+          results: [],
+        });
+        return;
+      }
       if (err instanceof ComicVineRateLimitError) {
         res.setHeader('Retry-After', String(err.retryAfterSeconds));
         res.status(429).json({

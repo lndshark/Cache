@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Calculator, Heart, Loader2, Lock, Search, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Calculator, Heart, Loader2, Lock, Search, Sparkles, Upload, X } from 'lucide-react';
 import {
   COLLECTION_META,
   CollectionItem,
@@ -16,7 +16,14 @@ import {
   makeSafeId,
 } from '../types';
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
-import { COMIC_VINE_ID_KEY, METADATA_SYNCED_AT_KEY } from '../lib/metadataSync';
+import {
+  COMIC_VINE_ID_KEY,
+  METADATA_SYNCED_AT_KEY,
+  lookupByComicVineId,
+  parseComicVineIdInput,
+} from '../lib/metadataSync';
+import { prepareCoverDataUrl } from '../lib/imageUpload';
+import { uploadCoverImage } from '../lib/localSqlClient';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import {
@@ -34,6 +41,7 @@ interface ItemFormModalProps {
   currency: CurrencyCode;
   customFieldDefs: CustomFieldDef[];
   encryptionPassphrase?: string;
+  isSqlMode?: boolean;
   onClose: () => void;
   onSave: (item: CollectionItem, isNew: boolean) => Promise<void>;
 }
@@ -47,10 +55,12 @@ export function ItemFormModal({
   currency,
   customFieldDefs,
   encryptionPassphrase,
+  isSqlMode = false,
   onClose,
   onSave,
 }: ItemFormModalProps) {
   const isNew = !initialItem?.id;
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
   const [title, setTitle] = useState('');
@@ -78,6 +88,9 @@ export function ItemFormModal({
 
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [comicVineInput, setComicVineInput] = useState('');
+  const [fetchingComicVine, setFetchingComicVine] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
   const [marketResult, setMarketResult] = useState<MarketValuationResult | null>(null);
@@ -110,6 +123,8 @@ export function ItemFormModal({
     setNotes(initialItem?.notes || '');
     setMetadataSource(initialItem?.metadataSource || '');
     setCustomFields({ ...(initialItem?.customFields || {}) });
+    const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
+    setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
     setShowPhotoLookup(false);
     setMarketOpen(false);
     setMarketResult(null);
@@ -155,13 +170,96 @@ export function ItemFormModal({
     return next;
   };
 
+  const applyCandidateFields = (
+    first: Partial<MetadataCandidate>,
+    opts?: { preserveTitle?: boolean; message?: string }
+  ) => {
+    if ((!opts?.preserveTitle || !title.trim()) && first.title) setTitle(first.title);
+    if (first.subtitle) setSubtitle(first.subtitle);
+    if (first.creator) setCreator(first.creator);
+    if (first.publisher) setPublisher(first.publisher);
+    if (first.releaseYear) setReleaseYear(String(first.releaseYear));
+    if (first.barcode) setBarcode(first.barcode);
+    if (first.genre) setGenre(first.genre);
+    if (first.format) setFormat(first.format);
+    if (first.coverUrl) setCoverUrl(first.coverUrl);
+    if (first.metadataSource) setMetadataSource(first.metadataSource);
+    if (first.estimatedValue && Number(currentValue) === 0) {
+      setCurrentValue(String(first.estimatedValue));
+    }
+    if (!notes.trim() && first.notes) setNotes(first.notes);
+    setCustomFields((prev) => applySyncCustomFields(prev, first));
+    if (
+      first.externalIdSource === 'Comic Vine' &&
+      typeof first.externalId === 'string' &&
+      /^(4000|4050)-(\d{1,12})$/.test(first.externalId.trim())
+    ) {
+      setComicVineInput(first.externalId.trim());
+    }
+    setFeedback(opts?.message || `Loaded details from ${first.metadataSource || 'catalog'}.`);
+  };
+
+  const handleCoverFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingCover(true);
+    setFeedback('');
+    try {
+      const dataUrl = await prepareCoverDataUrl(file);
+      if (isSqlMode) {
+        const uploadedUrl = await uploadCoverImage(dataUrl);
+        setCoverUrl(uploadedUrl);
+        setFeedback('Cover image uploaded. Save to apply it to this item.');
+      } else {
+        setCoverUrl(dataUrl);
+        setFeedback('Cover photo attached to this item. Save to store it in your encrypted vault.');
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not upload cover image.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleFetchComicVineId = async () => {
+    const normalized = parseComicVineIdInput(comicVineInput);
+    if (!normalized) {
+      setFeedback('Enter a valid Comic Vine ID (e.g. 4000-12345 or 4050-6789) or paste a Comic Vine URL.');
+      return;
+    }
+    setFetchingComicVine(true);
+    setFeedback('');
+    try {
+      const res = await lookupByComicVineId(normalized);
+      if (res.status !== 'ok') {
+        setFeedback(res.error || 'Unable to reach Comic Vine right now.');
+        return;
+      }
+      const match = res.candidates[0];
+      if (!match) {
+        setFeedback(`No Comic Vine record found for ${normalized}.`);
+        return;
+      }
+      setComicVineInput(normalized);
+      applyCandidateFields(
+        { ...match, externalId: match.externalId || normalized, externalIdSource: 'Comic Vine' },
+        { preserveTitle: false, message: `Loaded ${match.title} from Comic Vine (${normalized}).` }
+      );
+    } finally {
+      setFetchingComicVine(false);
+    }
+  };
+
   const handleQuickLookup = async () => {
-    const existingCvId =
-      typeof customFields[COMIC_VINE_ID_KEY] === 'string'
+    const rawCvCandidate =
+      comicVineInput.trim() ||
+      (typeof customFields[COMIC_VINE_ID_KEY] === 'string'
         ? String(customFields[COMIC_VINE_ID_KEY]).trim()
-        : '';
-    if (!barcode.trim() && !title.trim() && !existingCvId) {
-      setFeedback('Enter a title or barcode to fetch metadata.');
+        : '');
+    const parsedCvId = parseComicVineIdInput(rawCvCandidate);
+    if (!barcode.trim() && !title.trim() && !parsedCvId) {
+      setFeedback('Enter a title, barcode, or Comic Vine ID to fetch metadata.');
       return;
     }
     setLookingUp(true);
@@ -179,33 +277,25 @@ export function ItemFormModal({
         if (customFields.issue !== undefined && String(customFields.issue).trim()) {
           params.set('issue', String(customFields.issue).trim());
         }
-        if (/^(4000|4050)-(\d{1,12})$/.test(existingCvId)) {
-          params.set('comicVineId', existingCvId);
+        if (parsedCvId) {
+          params.set('comicVineId', parsedCvId);
         }
       }
       const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
       const data = await res.json();
+      if (!res.ok) {
+        setFeedback(data?.error || 'Unable to reach metadata catalog right now.');
+        return;
+      }
       const first = data?.results?.[0];
       if (!first) {
         setFeedback('No catalog match found.');
         return;
       }
-      if (!title.trim() && first.title) setTitle(first.title);
-      if (first.subtitle) setSubtitle(first.subtitle);
-      if (first.creator) setCreator(first.creator);
-      if (first.publisher) setPublisher(first.publisher);
-      if (first.releaseYear) setReleaseYear(String(first.releaseYear));
-      if (first.barcode) setBarcode(first.barcode);
-      if (first.genre) setGenre(first.genre);
-      if (first.format) setFormat(first.format);
-      if (first.coverUrl) setCoverUrl(first.coverUrl);
-      if (first.metadataSource) setMetadataSource(first.metadataSource);
-      if (first.estimatedValue && Number(currentValue) === 0) {
-        setCurrentValue(String(first.estimatedValue));
-      }
-      if (!notes.trim() && first.notes) setNotes(first.notes);
-      setCustomFields((prev) => applySyncCustomFields(prev, first));
-      setFeedback(`Loaded details from ${first.metadataSource}.`);
+      applyCandidateFields(first, {
+        preserveTitle: true,
+        message: `Loaded details from ${first.metadataSource}.`,
+      });
     } catch {
       setFeedback('Unable to reach metadata catalog right now.');
     } finally {
@@ -282,6 +372,20 @@ export function ItemFormModal({
       setFeedback('Please enter a title.');
       return;
     }
+    const nextCustomFields: Record<string, string | number | boolean> = { ...customFields };
+    if (collectionType === 'comics') {
+      const trimmedCv = comicVineInput.trim();
+      if (trimmedCv) {
+        const parsedCv = parseComicVineIdInput(trimmedCv);
+        if (!parsedCv) {
+          setFeedback('Comic Vine ID must be like 4000-12345, 4050-6789, or a Comic Vine URL.');
+          return;
+        }
+        nextCustomFields[COMIC_VINE_ID_KEY] = parsedCv;
+      } else {
+        delete nextCustomFields[COMIC_VINE_ID_KEY];
+      }
+    }
     setSaving(true);
     setFeedback('');
     try {
@@ -320,7 +424,7 @@ export function ItemFormModal({
         coverUrl: coverUrl.trim(),
         notes: notes.trim(),
         tags,
-        customFields,
+        customFields: nextCustomFields,
         loanedTo: initialItem?.loanedTo || '',
         loanDate: initialItem?.loanDate || '',
         loanDueDate: initialItem?.loanDueDate || '',
@@ -407,10 +511,47 @@ export function ItemFormModal({
               />
             </div>
             <input
-              type="url"
-              value={coverUrl}
+              ref={coverFileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              onChange={(e) => void handleCoverFileChange(e)}
+              className="hidden"
+            />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={uploadingCover}
+                onClick={() => coverFileInputRef.current?.click()}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {uploadingCover ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 text-[#D99B26]" />
+                )}
+                {uploadingCover ? 'Uploading…' : coverUrl ? 'Replace' : 'Upload Photo'}
+              </button>
+              {coverUrl && (
+                <button
+                  type="button"
+                  onClick={() => setCoverUrl('')}
+                  aria-label="Remove cover image"
+                  title="Remove cover"
+                  className="px-2.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[#98A2B3] hover:text-rose-400 hover:border-rose-500/40 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              value={coverUrl.startsWith('data:image/') ? '' : coverUrl}
               onChange={(e) => setCoverUrl(e.target.value)}
-              placeholder="Cover image URL"
+              placeholder={
+                coverUrl.startsWith('data:image/')
+                  ? 'Uploaded photo attached'
+                  : 'Or paste image URL'
+              }
               className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
             />
           </div>
@@ -529,6 +670,36 @@ export function ItemFormModal({
                 />
               </div>
             </div>
+
+            {collectionType === 'comics' && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+                  Comic Vine ID or URL
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={comicVineInput}
+                    onChange={(e) => setComicVineInput(e.target.value)}
+                    placeholder="e.g. 4000-33282 or paste Comic Vine issue URL"
+                    className="flex-1 min-w-[200px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingComicVine || !comicVineInput.trim()}
+                    onClick={() => void handleFetchComicVineId()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {fetchingComicVine ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5 text-[#D99B26]" />
+                    )}
+                    Fetch by ID
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

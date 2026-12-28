@@ -1100,6 +1100,7 @@ export default function App() {
         currency={activeCurrency}
         customFieldDefs={customFieldDefs}
         encryptionPassphrase={sessionPassphrase || undefined}
+        isSqlMode={isSqlMode}
         onClose={() => {
           setFormOpen(false);
           setEditingItem(null);

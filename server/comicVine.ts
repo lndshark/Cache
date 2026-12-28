@@ -413,8 +413,19 @@ export function scoreAndConvertIssues(
 
 export function normalizeComicVineId(raw?: string | null): string {
   const s = String(raw || '').trim();
-  const match = s.match(/^(4000|4050)-(\d{1,12})$/);
-  return match ? `${match[1]}-${match[2]}` : '';
+  if (!s) return '';
+  const direct = s.match(/^(4000|4050)-(\d{1,12})$/);
+  if (direct) return `${direct[1]}-${direct[2]}`;
+  try {
+    const parsed = new URL(s);
+    if (/(^|\.)comicvine\.gamespot\.com$/i.test(parsed.hostname)) {
+      const urlMatch = parsed.pathname.match(/(?:^|\/)(4000|4050)-(\d{1,12})(?:\/|$)/);
+      if (urlMatch) return `${urlMatch[1]}-${urlMatch[2]}`;
+    }
+  } catch {
+    // Ignore non-URL strings
+  }
+  return '';
 }
 
 function formatVolumeCandidate(volume: ComicVineVolume, fallbackTitle: string, barcode: string): ComicVineCandidate {

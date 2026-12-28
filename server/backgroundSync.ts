@@ -96,10 +96,13 @@ function cleanStr(val: unknown, maxLen: number): string {
   return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLen);
 }
 
+const LOCAL_UPLOAD_RE = /^\/api\/uploads\/cover_[a-f0-9]{24,64}\.(?:jpg|jpeg|png|webp|gif)$/;
+
 function cleanCoverUrl(val: unknown): string {
   const s = cleanStr(val, 580);
   if (!s) return '';
   if (s.startsWith('/src/assets/') || s.startsWith('/assets/')) return s;
+  if (LOCAL_UPLOAD_RE.test(s)) return s;
   try {
     const parsed = new URL(s);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

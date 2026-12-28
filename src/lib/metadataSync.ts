@@ -21,6 +21,29 @@ export function isItemMetadataSynced(item: CollectionItem): boolean {
   return Boolean(getItemSyncedAt(item));
 }
 
+/**
+ * Parses either a raw Comic Vine identifier (`4000-12345` issue / `4050-6789` volume)
+ * or a pasted Comic Vine web URL (e.g. `https://comicvine.gamespot.com/.../4000-12345/`).
+ */
+export function parseComicVineIdInput(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const direct = s.match(/^(4000|4050)-(\d{1,12})$/);
+  if (direct) return `${direct[1]}-${direct[2]}`;
+  try {
+    const parsed = new URL(s);
+    if (/(^|\.)comicvine\.gamespot\.com$/i.test(parsed.hostname)) {
+      const urlMatch = parsed.pathname.match(/(?:^|\/)(4000|4050)-(\d{1,12})(?:\/|$)/);
+      if (urlMatch) return `${urlMatch[1]}-${urlMatch[2]}`;
+    }
+  } catch {
+    // Allow forgiving inline copy-paste like "comicvine.gamespot.com/.../4000-12345"
+    const embedded = s.match(/comicvine\.gamespot\.com\/[^\s]*?(?:^|\/)(4000|4050)-(\d{1,12})(?:\/|$|\?|#)/i);
+    if (embedded) return `${embedded[1]}-${embedded[2]}`;
+  }
+  return '';
+}
+
 export function getItemComicVineId(item: CollectionItem): string {
   const raw = item.customFields?.[COMIC_VINE_ID_KEY];
   if (typeof raw !== 'string') return '';
@@ -132,12 +155,20 @@ export interface MergeOutcome {
   changedFields: string[];
 }
 
+const LOCAL_UPLOAD_COVER_RE = /^\/api\/uploads\/cover_[a-f0-9]{24,64}\.(?:jpg|jpeg|png|webp|gif)$/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
 function cleanCoverUrl(raw?: string): string {
-  const s = String(raw || '').trim().slice(0, 580);
+  const s = String(raw || '').trim();
   if (!s) return '';
   if (s.startsWith('/src/assets/') || s.startsWith('/assets/')) return s;
+  if (LOCAL_UPLOAD_COVER_RE.test(s)) return s;
+  if (s.startsWith('data:image/')) {
+    return s.length <= 3_000_000 && SAFE_DATA_IMAGE_RE.test(s) ? s : '';
+  }
+  const capped = s.slice(0, 580);
   try {
-    const u = new URL(s);
+    const u = new URL(capped);
     if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
   } catch {
     return '';
@@ -632,4 +663,82 @@ export async function lookupMetadataWithBackoff(
   }
 
   return { status: 'error', candidates: [], error: 'Lookup retries exhausted.' };
+}
+
+/**
+ * Fetches a specific Comic Vine issue (`4000-...`) or volume (`4050-...`) directly
+ * using either a raw ID or a pasted Comic Vine URL.
+ */
+export async function lookupByComicVineId(
+  rawInput: string,
+  signal?: AbortSignal
+): Promise<SyncLookupResult & { normalizedId?: string }> {
+  const normalizedId = parseComicVineIdInput(rawInput);
+  if (!normalizedId) {
+    return {
+      status: 'error',
+      candidates: [],
+      error: 'Enter a valid Comic Vine ID (e.g. 4000-12345 or 4050-6789) or paste a Comic Vine URL.',
+    };
+  }
+  const params = new URLSearchParams({
+    type: 'comics',
+    comicVineId: normalizedId,
+  });
+  try {
+    const res = await fetch(`/api/metadata/lookup?${params.toString()}`, { signal });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      const retryHeader = Number(res.headers.get('Retry-After'));
+      const retryAfterSeconds =
+        Number.isFinite(retryHeader) && retryHeader > 0
+          ? Math.ceil(retryHeader)
+          : Number.isFinite(Number(body?.retryAfterSeconds))
+            ? Math.ceil(Number(body.retryAfterSeconds))
+            : undefined;
+      return {
+        status: 'rate_limited',
+        candidates: [],
+        normalizedId,
+        retryAfterSeconds,
+        provider: typeof body?.provider === 'string' ? body.provider : 'comicvine',
+        comicVineQuota: body?.comicVineQuota as ComicVineQuotaSnapshot | undefined,
+        error:
+          typeof body?.error === 'string' && body.error
+            ? body.error
+            : 'Comic Vine rate limit reached. Please try again shortly.',
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: 'error',
+        candidates: [],
+        normalizedId,
+        error:
+          typeof body?.error === 'string' && body.error
+            ? body.error
+            : `Lookup failed (${res.status}).`,
+      };
+    }
+    const candidates: MetadataCandidate[] = Array.isArray(body?.results) ? body.results : [];
+    const exact = candidates.filter(
+      (c) =>
+        c.externalIdSource === 'Comic Vine' &&
+        typeof c.externalId === 'string' &&
+        c.externalId.trim() === normalizedId
+    );
+    return {
+      status: 'ok',
+      normalizedId,
+      candidates: exact.length > 0 ? exact : candidates,
+      comicVineQuota: body?.comicVineQuota as ComicVineQuotaSnapshot | undefined,
+    };
+  } catch {
+    return {
+      status: 'error',
+      candidates: [],
+      normalizedId,
+      error: 'Unable to reach metadata proxy.',
+    };
+  }
 }

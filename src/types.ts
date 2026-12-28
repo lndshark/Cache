@@ -269,9 +269,17 @@ export function sanitizeFieldKey(label: string): string {
     .slice(0, 48);
 }
 
+const LOCAL_UPLOAD_COVER_RE = /^\/api\/uploads\/cover_[a-f0-9]{24,64}\.(?:jpg|jpeg|png|webp|gif)$/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_DATA_IMAGE_LEN = 3_000_000;
+
 export function isValidCoverUrl(url?: string): boolean {
   if (!url) return false;
   if (url.startsWith('/src/assets/') || url.startsWith('/assets/')) return true;
+  if (LOCAL_UPLOAD_COVER_RE.test(url)) return true;
+  if (url.startsWith('data:image/')) {
+    return url.length <= MAX_DATA_IMAGE_LEN && SAFE_DATA_IMAGE_RE.test(url);
+  }
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';

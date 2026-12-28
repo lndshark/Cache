@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen, Disc3, Film, Gamepad2, Layers } from 'lucide-react';
 import { CollectionType, COLLECTION_META, isValidCoverUrl } from '../types';
 
@@ -43,6 +43,11 @@ export function CoverArtwork({
   className = '',
 }: CoverArtworkProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [coverUrl]);
+
   const canShowImg = Boolean(coverUrl && isValidCoverUrl(coverUrl) && !failed);
   const aspectClass =
     aspect === 'square'

@@ -31,8 +31,10 @@ import {
   getComicVineUrl,
   getItemComicVineId,
   getItemSyncedAt,
+  lookupByComicVineId,
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
+  parseComicVineIdInput,
   stampItemSynced,
   SyncMergeMode,
 } from '../lib/metadataSync';
@@ -90,6 +92,7 @@ export function ItemDetailDrawer({
   const [syncCandidates, setSyncCandidates] = useState<MetadataCandidate[]>([]);
   const [syncMsg, setSyncMsg] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [comicVineInput, setComicVineInput] = useState('');
   const [statusBusy, setStatusBusy] = useState(false);
 
   // Market valuation state
@@ -111,6 +114,7 @@ export function ItemDetailDrawer({
     setSyncCandidates([]);
     setSyncMsg('');
     setSyncError('');
+    setComicVineInput(item ? getItemComicVineId(item) : '');
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
@@ -143,6 +147,41 @@ export function ItemDetailDrawer({
         setSyncError('No matching metadata found for this item.');
       } else {
         setSyncCandidates(res.candidates);
+      }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSyncByComicVineId = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!item || !onSyncSave) return;
+    const normalized = parseComicVineIdInput(comicVineInput);
+    if (!normalized) {
+      setSyncError('Enter a valid Comic Vine ID (e.g. 4000-12345 or 4050-6789) or paste a Comic Vine URL.');
+      setSyncMsg('');
+      return;
+    }
+    setSyncOpen(true);
+    setSyncing(true);
+    setSyncError('');
+    setSyncMsg('');
+    setSyncCandidates([]);
+    try {
+      const res = await lookupByComicVineId(normalized);
+      if (res.status !== 'ok') {
+        setSyncError(res.error || 'Unable to reach Comic Vine.');
+      } else if (res.candidates.length === 0) {
+        setSyncError(`No Comic Vine record found for ${normalized}.`);
+      } else {
+        setComicVineInput(normalized);
+        setSyncCandidates(
+          res.candidates.map((c) => ({
+            ...c,
+            externalId: c.externalId || normalized,
+            externalIdSource: 'Comic Vine',
+          }))
+        );
       }
     } finally {
       setSyncing(false);
@@ -615,22 +654,40 @@ export function ItemDetailDrawer({
                 )}
               </dd>
             </div>
-            {comicVineId && (
+            {(comicVineId || (item.collectionType === 'comics' && canEdit && onSyncSave)) && (
               <div>
                 <dt className="text-xs text-[#98A2B3]">Comic Vine ID</dt>
-                <dd className="font-mono text-xs">
-                  {comicVineUrl ? (
-                    <a
-                      href={comicVineUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors"
-                    >
-                      {comicVineId}
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
+                <dd className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                  {comicVineId ? (
+                    comicVineUrl ? (
+                      <a
+                        href={comicVineUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors"
+                      >
+                        {comicVineId}
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <span className="text-[#F1F3F5]">{comicVineId}</span>
+                    )
                   ) : (
-                    <span className="text-[#F1F3F5]">{comicVineId}</span>
+                    <span className="text-[#667085] font-sans">Not linked</span>
+                  )}
+                  {item.collectionType === 'comics' && canEdit && onSyncSave && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComicVineInput(comicVineId);
+                        setSyncOpen(true);
+                        setSyncError('');
+                        setSyncMsg('');
+                      }}
+                      className="text-[11px] font-sans text-[#98A2B3] hover:text-[#E6AC3C] underline underline-offset-2 cursor-pointer"
+                    >
+                      {comicVineId ? 'Change' : 'Enter ID'}
+                    </button>
                   )}
                 </dd>
               </div>
@@ -713,6 +770,33 @@ export function ItemDetailDrawer({
                 </button>
               </div>
             </div>
+
+            {item.collectionType === 'comics' && (
+              <form
+                onSubmit={(e) => void handleSyncByComicVineId(e)}
+                className="space-y-1.5 pt-2 border-t border-[#252B36]/70"
+              >
+                <label className="block text-[11px] text-[#98A2B3]">
+                  Sync by Comic Vine ID or URL
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={comicVineInput}
+                    onChange={(e) => setComicVineInput(e.target.value)}
+                    placeholder="4000-33282 or comicvine URL"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={syncing || !comicVineInput.trim()}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Sync by ID
+                  </button>
+                </div>
+              </form>
+            )}
 
             {syncing && (
               <p className="inline-flex items-center gap-2 text-xs text-[#E6AC3C]">

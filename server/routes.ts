@@ -43,10 +43,13 @@ function cleanNum(val: unknown, min: number, max: number, fallback = 0): number 
   return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
 }
 
+const LOCAL_UPLOAD_RE = /^\/api\/uploads\/cover_[a-f0-9]{24,64}\.(?:jpg|jpeg|png|webp|gif)$/;
+
 function cleanCoverUrl(val: unknown): string {
   const s = cleanStr(val, 580);
   if (!s) return '';
   if (s.startsWith('/src/assets/') || s.startsWith('/assets/')) return s;
+  if (LOCAL_UPLOAD_RE.test(s)) return s;
   try {
     const parsed = new URL(s);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
