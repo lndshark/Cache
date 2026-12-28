@@ -56,6 +56,7 @@ export interface ResourceQuotaStatus {
 export interface ComicVineQuotaSnapshot {
   resources: Record<ComicVineResource, ResourceQuotaStatus>;
   cooldownSeconds: number;
+  cooldownUntilMs: number | null;
   cache: {
     volumeSearches: number;
     volumeIssues: number;
@@ -362,11 +363,13 @@ export class ComicVineLimiter {
         resetInSeconds,
       };
     }
+    const cooldownUntilMs = this.cooldownUntil > now ? this.cooldownUntil : null;
     const cooldownSeconds =
-      this.cooldownUntil > now ? Math.max(1, Math.ceil((this.cooldownUntil - now) / 1000)) : 0;
+      cooldownUntilMs !== null ? Math.max(1, Math.ceil((cooldownUntilMs - now) / 1000)) : 0;
     return {
       resources,
       cooldownSeconds,
+      cooldownUntilMs,
       cache: {
         volumeSearches: this.volumeSearchCache.size,
         volumeIssues: this.volumeIssuesCache.size,

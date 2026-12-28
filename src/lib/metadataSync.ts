@@ -95,6 +95,7 @@ export interface ComicVineQuotaSnapshot {
   configured?: boolean;
   resources: Record<'volumes' | 'issues' | 'volume' | 'issue' | 'search', ResourceQuotaStatus>;
   cooldownSeconds: number;
+  cooldownUntilMs?: number | null;
   cache: {
     volumeSearches: number;
     volumeIssues: number;

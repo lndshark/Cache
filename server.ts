@@ -24,6 +24,14 @@ import {
   ComicVineResource,
   defaultComicVineLimiter,
 } from './server/comicVineLimiter.ts';
+import { AuthedRequest, requireEditor, requireLocalAuth } from './server/auth.ts';
+import { BackgroundSyncManager } from './server/backgroundSync.ts';
+import {
+  buildSyncQuery,
+  SyncMergeMode,
+  SyncPacing,
+  SyncScope,
+} from './src/lib/metadataSync.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -695,6 +703,132 @@ async function startServer() {
       configured: meta.configured,
       ...defaultComicVineLimiter.getQuotaSnapshot(),
     });
+  });
+
+  // Persistent server-side background metadata sync (runs independently of browser tabs/focus)
+  const backgroundSyncManager = new BackgroundSyncManager(
+    async (item) => {
+      const spec = buildSyncQuery(item);
+      if (!spec.query && !spec.barcode && !spec.series && !spec.comicVineId) {
+        return { candidates: [] };
+      }
+      if (item.collectionType === 'books') {
+        return { candidates: await lookupBooks(spec.query, spec.barcode) };
+      }
+      if (item.collectionType === 'movies') {
+        return { candidates: await lookupMovies(spec.query, spec.barcode) };
+      }
+      if (item.collectionType === 'music') {
+        return { candidates: await lookupMusic(spec.query, spec.barcode) };
+      }
+      if (item.collectionType === 'comics') {
+        return {
+          candidates: await lookupComics(spec.query, spec.barcode, {
+            series: spec.series,
+            issue: spec.issue,
+            year: spec.year,
+            publisher: spec.publisher,
+            comicVineId: spec.comicVineId,
+          }),
+        };
+      }
+      return { candidates: await lookupGames(spec.query, spec.barcode) };
+    },
+    async () => {
+      const meta = await getProviderKeyMeta('COMICVINE_API_KEY');
+      return meta.configured;
+    }
+  );
+
+  const ALLOWED_SYNC_SCOPES = new Set<SyncScope>(['missing_any', 'missing_cover', 'all']);
+  const ALLOWED_SYNC_MERGE_MODES = new Set<SyncMergeMode>(['fill_missing', 'overwrite']);
+  const ALLOWED_SYNC_PACINGS = new Set<SyncPacing>(['conservative', 'balanced', 'fast']);
+
+  app.get('/api/metadata/sync/status', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const snapshot = await backgroundSyncManager.getStatus(req.localUser!.familyId);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to read background sync status.' });
+    }
+  });
+
+  app.post('/api/metadata/sync/start', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    try {
+      const body = req.body || {};
+      const rawFilter = sanitizeText(body.collectionFilter, 20).toLowerCase();
+      const collectionFilter: 'all' | CollectionType = ALLOWED_TYPES.has(rawFilter as CollectionType)
+        ? (rawFilter as CollectionType)
+        : 'all';
+      const rawScope = sanitizeText(body.scope, 24).toLowerCase() as SyncScope;
+      const scope: SyncScope = ALLOWED_SYNC_SCOPES.has(rawScope) ? rawScope : 'missing_any';
+      const rawMerge = sanitizeText(body.mergeMode, 24).toLowerCase() as SyncMergeMode;
+      const mergeMode: SyncMergeMode = ALLOWED_SYNC_MERGE_MODES.has(rawMerge) ? rawMerge : 'fill_missing';
+      const rawPacing = sanitizeText(body.pacing, 24).toLowerCase() as SyncPacing;
+      const pacing: SyncPacing = ALLOWED_SYNC_PACINGS.has(rawPacing) ? rawPacing : 'balanced';
+      const rawBatch = Number(body.batchCap);
+      const batchCap =
+        Number.isFinite(rawBatch) && rawBatch > 0 ? Math.min(25000, Math.round(rawBatch)) : null;
+      const excludeSynced = typeof body.excludeSynced === 'boolean' ? body.excludeSynced : true;
+      const rawIds: unknown[] = Array.isArray(body.onlyIds) ? body.onlyIds : [];
+      const onlyIds =
+        rawIds.length > 0
+          ? rawIds
+              .map((x) => sanitizeText(x, 128))
+              .filter((id) => /^[a-zA-Z0-9_\-]+$/.test(id))
+              .slice(0, 25000)
+          : null;
+
+      const result = await backgroundSyncManager.start({
+        familyId: req.localUser!.familyId,
+        collectionFilter,
+        scope,
+        mergeMode,
+        pacing,
+        batchCap,
+        excludeSynced,
+        onlyIds: onlyIds && onlyIds.length > 0 ? onlyIds : null,
+      });
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Unable to start background metadata sync.' });
+    }
+  });
+
+  app.post('/api/metadata/sync/pause', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    try {
+      const snapshot = await backgroundSyncManager.pause(req.localUser!.familyId);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to pause metadata sync.' });
+    }
+  });
+
+  app.post('/api/metadata/sync/resume', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    try {
+      const snapshot = await backgroundSyncManager.resume(req.localUser!.familyId);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to resume metadata sync.' });
+    }
+  });
+
+  app.post('/api/metadata/sync/stop', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    try {
+      const snapshot = await backgroundSyncManager.stop(req.localUser!.familyId);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to stop metadata sync.' });
+    }
+  });
+
+  app.post('/api/metadata/sync/dismiss', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    try {
+      const snapshot = await backgroundSyncManager.dismissNotice(req.localUser!.familyId);
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to dismiss sync notice.' });
+    }
   });
 
   // Polite per-collection rate limiting for batch metadata sync

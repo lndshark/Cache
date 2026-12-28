@@ -74,7 +74,7 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
             Metadata &amp; Cover Sync
           </h2>
           <p className="text-xs text-[#98A2B3] max-w-2xl leading-relaxed">
-            Fetch missing cover artwork and catalog details through Cache&apos;s server proxy. Comics are automatically grouped by series and cached server-side to stay within Comic Vine&apos;s 200 req/resource/hr limit; large initial syncs run in the background and pause automatically until quota resets.
+            Fetch missing cover artwork and catalog details through Cache&apos;s server proxy. Comics are automatically grouped by series and cached server-side to stay within Comic Vine&apos;s 200 req/resource/hr limit; syncs and rate-limit cooldowns run continuously in the background until finished or manually paused or stopped.
           </p>
         </div>
 

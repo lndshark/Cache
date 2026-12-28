@@ -848,7 +848,9 @@ export default function App() {
       items={items}
       canEdit={canEdit}
       sessionActive={true}
+      isSqlMode={isSqlMode}
       onSaveItem={handleSaveItem}
+      onRefreshVault={loadSqlVault}
     >
     <div className="min-h-screen bg-[#0D0F12] text-[#F1F3F5] flex">
       <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0">

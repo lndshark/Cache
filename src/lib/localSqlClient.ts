@@ -346,3 +346,86 @@ export async function deleteProviderApiKey(
     method: 'DELETE',
   });
 }
+
+export interface ServerSyncLogEntry {
+  id: string;
+  title: string;
+  status: 'updated' | 'skipped' | 'no_match' | 'error';
+  detail: string;
+}
+
+export interface ServerSyncStats {
+  counted: number;
+  target: number;
+  updated: number;
+  skipped: number;
+  preSkipped: number;
+  noMatch: number;
+  errors: number;
+}
+
+export interface ServerSyncSnapshot {
+  running: boolean;
+  paused: boolean;
+  currentTitle: string;
+  waitBanner: string;
+  waitUntilMs: number | null;
+  waitRemainingSeconds: number;
+  stats: ServerSyncStats;
+  log: ServerSyncLogEntry[];
+  completedNotice: string;
+  comicVineQuota?: {
+    configured?: boolean;
+    resources: Record<
+      'volumes' | 'issues' | 'volume' | 'issue' | 'search',
+      { used: number; limit: number; remaining: number; resetInSeconds: number }
+    >;
+    cooldownSeconds: number;
+    cooldownUntilMs?: number | null;
+    cache: {
+      volumeSearches: number;
+      volumeIssues: number;
+      directEntities: number;
+      cacheHits: number;
+      apiCalls: number;
+    };
+  };
+  updatedRevision: number;
+  version: number;
+}
+
+export async function fetchBackgroundSyncStatus(): Promise<ServerSyncSnapshot> {
+  return apiJson<ServerSyncSnapshot>('/api/metadata/sync/status');
+}
+
+export async function startBackgroundSync(payload: {
+  collectionFilter: string;
+  scope: string;
+  mergeMode: string;
+  pacing: string;
+  batchCap: number | null;
+  excludeSynced: boolean;
+  onlyIds?: string[];
+}): Promise<{ started: boolean; queued: number; snapshot: ServerSyncSnapshot }> {
+  return apiJson('/api/metadata/sync/start', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function pauseBackgroundSync(): Promise<ServerSyncSnapshot> {
+  return apiJson<ServerSyncSnapshot>('/api/metadata/sync/pause', { method: 'POST' });
+}
+
+export async function resumeBackgroundSync(): Promise<ServerSyncSnapshot> {
+  return apiJson<ServerSyncSnapshot>('/api/metadata/sync/resume', { method: 'POST' });
+}
+
+export async function stopBackgroundSync(): Promise<ServerSyncSnapshot> {
+  return apiJson<ServerSyncSnapshot>('/api/metadata/sync/stop', { method: 'POST' });
+}
+
+export async function dismissBackgroundSyncNotice(): Promise<ServerSyncSnapshot> {
+  return apiJson<ServerSyncSnapshot>('/api/metadata/sync/dismiss', { method: 'POST' });
+}
+

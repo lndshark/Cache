@@ -26,6 +26,15 @@ import {
   SyncPacing,
   SyncScope,
 } from '../lib/metadataSync';
+import {
+  dismissBackgroundSyncNotice,
+  fetchBackgroundSyncStatus,
+  pauseBackgroundSync,
+  resumeBackgroundSync,
+  ServerSyncSnapshot,
+  startBackgroundSync,
+  stopBackgroundSync,
+} from '../lib/localSqlClient';
 
 export interface SyncLogEntry {
   id: string;
@@ -64,6 +73,7 @@ interface MetadataSyncContextValue {
 
   running: boolean;
   paused: boolean;
+  serverBacked: boolean;
   currentTitle: string;
   waitBanner: string;
   stats: SyncStats;
@@ -85,15 +95,115 @@ interface MetadataSyncProviderProps {
   items: CollectionItem[];
   canEdit: boolean;
   sessionActive: boolean;
+  isSqlMode?: boolean;
   onSaveItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  onRefreshVault?: () => Promise<void>;
   children: ReactNode;
+}
+
+/**
+ * Sleeps using a real wall-clock deadline (`Date.now()`) and an inline Web Worker
+ * timer when available so background browser tabs cannot freeze cooldowns or sync loops.
+ */
+function sleepWallClock(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted || ms <= 0) {
+      resolve();
+      return;
+    }
+
+    let settled = false;
+    let worker: Worker | null = null;
+    let workerUrl: string | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+        worker = null;
+      }
+      if (workerUrl) {
+        try {
+          URL.revokeObjectURL(workerUrl);
+        } catch {
+          // ignore
+        }
+        workerUrl = null;
+      }
+      signal?.removeEventListener('abort', finish);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onWake);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onWake);
+      }
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const targetMs = Date.now() + ms;
+    const onWake = () => {
+      if (Date.now() >= targetMs) {
+        finish();
+      }
+    };
+
+    signal?.addEventListener('abort', finish, { once: true });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onWake);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onWake);
+    }
+
+    // Always attach a regular timer as a safety net
+    fallbackTimer = setTimeout(finish, ms);
+
+    // Also schedule via an inline Worker so Chrome/Safari tab throttling does not stall waits
+    if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      try {
+        const blob = new Blob([`setTimeout(function(){postMessage(1);},${Math.max(1, Math.round(ms))});`], {
+          type: 'application/javascript',
+        });
+        workerUrl = URL.createObjectURL(blob);
+        worker = new Worker(workerUrl);
+        worker.onmessage = finish;
+        worker.onerror = () => {
+          // Fallback timer already active
+        };
+      } catch {
+        // CSP or environment blocked blob Worker; fallback timer handles wake
+      }
+    }
+  });
+}
+
+function formatWaitBannerText(kind: 'comicvine' | 'generic', remainingSeconds: number): string {
+  return kind === 'comicvine'
+    ? `Comic Vine limit reached — waiting ${formatWaitDuration(remainingSeconds)} and resuming automatically…`
+    : `Rate limit active — waiting ${formatWaitDuration(remainingSeconds)} and continuing automatically…`;
 }
 
 export function MetadataSyncProvider({
   items,
   canEdit,
   sessionActive,
+  isSqlMode = false,
   onSaveItem,
+  onRefreshVault,
   children,
 }: MetadataSyncProviderProps) {
   const [collectionFilter, setCollectionFilter] = useState<'all' | CollectionType>('all');
@@ -120,12 +230,22 @@ export function MetadataSyncProvider({
   const [log, setLog] = useState<SyncLogEntry[]>([]);
   const [comicVineQuota, setComicVineQuota] = useState<ComicVineQuotaSnapshot | null>(null);
 
+  // Wall-clock deadline for active cooldown display (never relies on counting ticks!)
+  const waitStateRef = useRef<{ untilMs: number | null; kind: 'comicvine' | 'generic' }>({
+    untilMs: null,
+    kind: 'comicvine',
+  });
+
   const abortRef = useRef<AbortController | null>(null);
   const pausedRef = useRef(false);
   const runningRef = useRef(false);
   const itemsRef = useRef<CollectionItem[]>(items);
   const onSaveItemRef = useRef(onSaveItem);
+  const onRefreshVaultRef = useRef(onRefreshVault);
   const pendingAutoSyncIdsRef = useRef<string[] | null>(null);
+  const lastSeenRevisionRef = useRef<number>(-1);
+  const lastVaultRefreshAtRef = useRef<number>(0);
+  const wasServerRunningRef = useRef<boolean>(false);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -135,9 +255,138 @@ export function MetadataSyncProvider({
     onSaveItemRef.current = onSaveItem;
   }, [onSaveItem]);
 
-  // Fetch Comic Vine hourly budget status once signed in
   useEffect(() => {
-    if (!sessionActive) return;
+    onRefreshVaultRef.current = onRefreshVault;
+  }, [onRefreshVault]);
+
+  const updateWaitDisplayFromDeadline = useCallback(() => {
+    const { untilMs, kind } = waitStateRef.current;
+    if (!untilMs) return;
+    const remSec = Math.ceil((untilMs - Date.now()) / 1000);
+    if (remSec <= 0) {
+      waitStateRef.current.untilMs = null;
+      setWaitBanner('');
+      return;
+    }
+    setWaitBanner(formatWaitBannerText(kind, remSec));
+  }, []);
+
+  // Recompute displayed countdown from real wall-clock `Date.now()` (never decrements a counter!)
+  useEffect(() => {
+    if (!running) return;
+    const interval = setInterval(() => {
+      if (waitStateRef.current.untilMs) {
+        updateWaitDisplayFromDeadline();
+      }
+    }, 1000);
+    const onWake = () => {
+      if (waitStateRef.current.untilMs) {
+        updateWaitDisplayFromDeadline();
+      }
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [running, updateWaitDisplayFromDeadline]);
+
+  const applyServerSnapshot = useCallback(
+    (snap: ServerSyncSnapshot) => {
+      const prevRunning = wasServerRunningRef.current;
+      wasServerRunningRef.current = snap.running;
+      runningRef.current = snap.running;
+      pausedRef.current = snap.paused;
+
+      setRunning(snap.running);
+      setPaused(snap.paused);
+      setCurrentTitle(snap.currentTitle);
+      setStats(snap.stats);
+      setLog(snap.log);
+      setCompletedNotice(snap.completedNotice);
+
+      if (snap.comicVineQuota) {
+        setComicVineQuota(snap.comicVineQuota as ComicVineQuotaSnapshot);
+      }
+
+      if (snap.waitUntilMs && snap.waitUntilMs > Date.now()) {
+        const isCv = snap.waitBanner.toLowerCase().includes('comic vine');
+        waitStateRef.current = {
+          untilMs: snap.waitUntilMs,
+          kind: isCv ? 'comicvine' : 'generic',
+        };
+        updateWaitDisplayFromDeadline();
+      } else {
+        waitStateRef.current.untilMs = null;
+        setWaitBanner(snap.waitBanner || '');
+      }
+
+      // Refresh vault items when server writes updates (throttled while actively syncing, immediate on finish)
+      const revision = snap.updatedRevision;
+      const shouldRefreshNow =
+        lastSeenRevisionRef.current >= 0 &&
+        revision > lastSeenRevisionRef.current &&
+        (Date.now() - lastVaultRefreshAtRef.current >= 4000 || !snap.running || snap.paused);
+      const justFinished = prevRunning && !snap.running && revision > lastSeenRevisionRef.current;
+
+      if (lastSeenRevisionRef.current === -1) {
+        lastSeenRevisionRef.current = revision;
+      } else if (shouldRefreshNow || justFinished) {
+        lastSeenRevisionRef.current = revision;
+        lastVaultRefreshAtRef.current = Date.now();
+        void onRefreshVaultRef.current?.();
+      }
+    },
+    [updateWaitDisplayFromDeadline]
+  );
+
+  // SQL mode: connect immediately to server-side background sync & keep polling accurately
+  useEffect(() => {
+    if (!sessionActive || !isSqlMode) return;
+    let active = true;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = (isRunningNow: boolean) => {
+      if (!active) return;
+      if (pollTimer !== null) clearTimeout(pollTimer);
+      pollTimer = setTimeout(poll, isRunningNow ? 1500 : 12000);
+    };
+
+    const poll = async () => {
+      if (!active) return;
+      try {
+        const snap = await fetchBackgroundSyncStatus();
+        if (!active) return;
+        applyServerSnapshot(snap);
+        scheduleNext(snap.running);
+      } catch {
+        scheduleNext(runningRef.current);
+      }
+    };
+
+    const onWake = () => {
+      if (active && (!document.hidden || runningRef.current)) {
+        void poll();
+      }
+    };
+
+    void poll();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+
+    return () => {
+      active = false;
+      if (pollTimer !== null) clearTimeout(pollTimer);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [sessionActive, isSqlMode, applyServerSnapshot]);
+
+  // Browser-vault mode: fetch Comic Vine hourly budget status once signed in
+  useEffect(() => {
+    if (!sessionActive || isSqlMode) return;
     let active = true;
     fetch('/api/metadata/comicvine/quota')
       .then((res) => (res.ok ? res.json() : null))
@@ -152,14 +401,14 @@ export function MetadataSyncProvider({
     return () => {
       active = false;
     };
-  }, [sessionActive]);
+  }, [sessionActive, isSqlMode]);
 
-  // Stop background sync cleanly only on sign-out or full page unload
+  // Only abort the client-side browser loop on sign-out or unmount (never aborts server SQL sync!)
   useEffect(() => {
-    if (!sessionActive && runningRef.current) {
+    if (!sessionActive && !isSqlMode && runningRef.current) {
       abortRef.current?.abort();
     }
-  }, [sessionActive]);
+  }, [sessionActive, isSqlMode]);
 
   useEffect(() => {
     return () => {
@@ -192,7 +441,9 @@ export function MetadataSyncProvider({
     setLog((prev) => [entry, ...prev].slice(0, 20));
   }, []);
 
-  const runSyncPool = useCallback(
+  // Client-side sync loop used ONLY for Browser Encrypted Vault (non-SQL) mode.
+  // Uses real wall-clock deadlines + Web Worker timers so background tabs do not freeze cooldowns.
+  const runBrowserSyncPool = useCallback(
     async (
       eligiblePool: CollectionItem[],
       activeMergeMode: SyncMergeMode,
@@ -212,6 +463,7 @@ export function MetadataSyncProvider({
       abortRef.current = controller;
       pausedRef.current = false;
       runningRef.current = true;
+      waitStateRef.current.untilMs = null;
       setPaused(false);
       setRunning(true);
       setWaitBanner('');
@@ -249,7 +501,6 @@ export function MetadataSyncProvider({
         }
         if (controller.signal.aborted) break;
 
-        // Re-read the latest version of the item in case user edited/deleted it mid-sync
         const queuedItem = eligiblePool[i];
         const liveItem = itemsRef.current.find((x) => x.id === queuedItem.id);
         if (!liveItem || !needsMetadataSync(liveItem, activeScope, activeMergeMode, activeExcludeSynced)) {
@@ -259,9 +510,9 @@ export function MetadataSyncProvider({
         }
 
         setCurrentTitle(liveItem.title);
+        waitStateRef.current.untilMs = null;
         setWaitBanner('');
 
-        // Keep retrying on HTTP 429 / Comic Vine hourly limits until quota resets or user pauses/stops
         let lookupRes = await lookupMetadataWithBackoff(
           liveItem,
           controller.signal,
@@ -273,31 +524,43 @@ export function MetadataSyncProvider({
             configured: prev?.configured ?? true,
           }));
         }
+
         while (lookupRes.status === 'rate_limited' && !controller.signal.aborted) {
           consecutiveRateLimits += 1;
           const isComicVine = lookupRes.provider === 'comicvine';
           const rawWait = lookupRes.retryAfterSeconds;
-          const waitSec = isComicVine
+          const fallbackWaitSec = isComicVine
             ? Math.min(3600, Math.max(5, rawWait || 60 * Math.min(5, consecutiveRateLimits)))
             : Math.min(120, Math.max(10, rawWait || 10 * consecutiveRateLimits));
-          for (let rem = waitSec; rem > 0 && !controller.signal.aborted; rem--) {
-            while (pausedRef.current && !controller.signal.aborted) {
-              await sleepAbortable(250, controller.signal);
-            }
-            if (controller.signal.aborted) break;
-            setWaitBanner(
-              isComicVine
-                ? `Comic Vine limit reached — waiting ${formatWaitDuration(rem)} and resuming automatically…`
-                : `Rate limit active — waiting ${formatWaitDuration(rem)} and continuing automatically…`
-            );
-            await sleepAbortable(1000, controller.signal);
+          const serverUntilMs = isComicVine ? lookupRes.comicVineQuota?.cooldownUntilMs : null;
+          const deadlineMs =
+            serverUntilMs && serverUntilMs > Date.now()
+              ? Math.max(serverUntilMs, Date.now() + 1000)
+              : Date.now() + fallbackWaitSec * 1000;
+
+          waitStateRef.current = {
+            untilMs: deadlineMs,
+            kind: isComicVine ? 'comicvine' : 'generic',
+          };
+          updateWaitDisplayFromDeadline();
+
+          // Sleep in wall-clock chunks using Web Worker timers so inactive tabs keep advancing accurately
+          while (!controller.signal.aborted) {
+            const remainingMs = deadlineMs - Date.now();
+            if (remainingMs <= 0) break;
+            await sleepWallClock(Math.min(1000, remainingMs), controller.signal);
           }
+
+          waitStateRef.current.untilMs = null;
+          setWaitBanner('');
           if (controller.signal.aborted) break;
+
+          // If user manually paused during the cooldown, hold here until resumed (cooldown already elapsed in real time)
           while (pausedRef.current && !controller.signal.aborted) {
             await sleepAbortable(250, controller.signal);
           }
           if (controller.signal.aborted) break;
-          setWaitBanner('');
+
           lookupRes = await lookupMetadataWithBackoff(
             liveItem,
             controller.signal,
@@ -311,6 +574,7 @@ export function MetadataSyncProvider({
           }
         }
 
+        waitStateRef.current.untilMs = null;
         setWaitBanner('');
         if (controller.signal.aborted) break;
         consecutiveRateLimits = 0;
@@ -372,12 +636,11 @@ export function MetadataSyncProvider({
                 });
               }
             } else {
-              // Item already matches catalog — stamp as synced so future batch syncs skip it
               if (!isItemMetadataSynced(liveItem) || (best.externalIdSource === 'Comic Vine' && best.externalId)) {
                 try {
                   await onSaveItemRef.current(stampItemSynced(liveItem, best), false);
                 } catch {
-                  // Non-fatal: still count as skipped
+                  // Non-fatal
                 }
               }
               runtimeSkipped += 1;
@@ -394,7 +657,7 @@ export function MetadataSyncProvider({
         publishStats();
 
         if (counted < batchGoal && i < eligiblePool.length - 1 && !controller.signal.aborted) {
-          await sleepAbortable(delayMs, controller.signal);
+          await sleepWallClock(delayMs, controller.signal);
         }
       }
 
@@ -405,6 +668,7 @@ export function MetadataSyncProvider({
       abortRef.current = null;
       pausedRef.current = false;
       runningRef.current = false;
+      waitStateRef.current.untilMs = null;
       setPaused(false);
       setRunning(false);
       setCurrentTitle('');
@@ -422,12 +686,28 @@ export function MetadataSyncProvider({
         );
       }
     },
-    [pushLog]
+    [pushLog, updateWaitDisplayFromDeadline]
   );
 
   const startSync = useCallback(async () => {
     if (!canEdit || runningRef.current) return;
-    await runSyncPool(
+    if (isSqlMode) {
+      try {
+        const res = await startBackgroundSync({
+          collectionFilter,
+          scope,
+          mergeMode,
+          pacing,
+          batchCap: batchCap === 0 ? null : batchCap,
+          excludeSynced,
+        });
+        applyServerSnapshot(res.snapshot);
+      } catch {
+        setCompletedNotice('Could not start background metadata sync.');
+      }
+      return;
+    }
+    await runBrowserSyncPool(
       partition.eligible,
       mergeMode,
       pacing,
@@ -436,10 +716,42 @@ export function MetadataSyncProvider({
       scope,
       excludeSynced
     );
-  }, [canEdit, partition, mergeMode, pacing, batchCap, scope, excludeSynced, runSyncPool]);
+  }, [
+    canEdit,
+    isSqlMode,
+    collectionFilter,
+    scope,
+    mergeMode,
+    pacing,
+    batchCap,
+    excludeSynced,
+    partition,
+    applyServerSnapshot,
+    runBrowserSyncPool,
+  ]);
 
   const startRefreshAll = useCallback(async () => {
     if (!canEdit || runningRef.current) return;
+    if (isSqlMode) {
+      setScope('all');
+      setMergeMode('overwrite');
+      setExcludeSynced(false);
+      setBatchCap(0);
+      try {
+        const res = await startBackgroundSync({
+          collectionFilter,
+          scope: 'all',
+          mergeMode: 'overwrite',
+          pacing,
+          batchCap: null,
+          excludeSynced: false,
+        });
+        applyServerSnapshot(res.snapshot);
+      } catch {
+        setCompletedNotice('Could not start Refresh All sync.');
+      }
+      return;
+    }
     const refreshPart = partitionSyncCandidates(
       itemsRef.current,
       collectionFilter,
@@ -454,7 +766,7 @@ export function MetadataSyncProvider({
     setMergeMode('overwrite');
     setExcludeSynced(false);
     setBatchCap(0);
-    await runSyncPool(
+    await runBrowserSyncPool(
       refreshPart.eligible,
       'overwrite',
       pacing,
@@ -463,18 +775,35 @@ export function MetadataSyncProvider({
       'all',
       false
     );
-  }, [canEdit, collectionFilter, pacing, runSyncPool]);
+  }, [canEdit, isSqlMode, collectionFilter, pacing, applyServerSnapshot, runBrowserSyncPool]);
 
   const startAutoSync = useCallback(
     (itemIds: string[]) => {
       if (!canEdit || itemIds.length === 0) return;
+      if (isSqlMode) {
+        window.setTimeout(() => {
+          void startBackgroundSync({
+            collectionFilter: 'all',
+            scope: 'missing_any',
+            mergeMode: 'fill_missing',
+            pacing: 'balanced',
+            batchCap: null,
+            excludeSynced: true,
+            onlyIds: itemIds,
+          })
+            .then((res) => applyServerSnapshot(res.snapshot))
+            .catch(() => {
+              // Non-fatal
+            });
+        }, 300);
+        return;
+      }
       if (runningRef.current) {
         pendingAutoSyncIdsRef.current = Array.from(
           new Set([...(pendingAutoSyncIdsRef.current || []), ...itemIds])
         );
         return;
       }
-      // Defer one tick so newly imported items finish landing in React state
       window.setTimeout(() => {
         const idSet = new Set(itemIds);
         const autoPart = partitionSyncCandidates(
@@ -487,7 +816,7 @@ export function MetadataSyncProvider({
           true
         );
         if (autoPart.eligible.length === 0) return;
-        void runSyncPool(
+        void runBrowserSyncPool(
           autoPart.eligible,
           'fill_missing',
           'balanced',
@@ -498,26 +827,42 @@ export function MetadataSyncProvider({
         );
       }, 250);
     },
-    [canEdit, runSyncPool]
+    [canEdit, isSqlMode, applyServerSnapshot, runBrowserSyncPool]
   );
 
-  // If items were imported while a sync was already running, run them automatically once current sync finishes
+  // Browser mode only: drain any newly imported items queued while a sync was running
   useEffect(() => {
-    if (running || !canEdit || !pendingAutoSyncIdsRef.current?.length) return;
+    if (isSqlMode || running || !canEdit || !pendingAutoSyncIdsRef.current?.length) return;
     const queued = pendingAutoSyncIdsRef.current;
     pendingAutoSyncIdsRef.current = null;
     startAutoSync(queued);
-  }, [running, canEdit, startAutoSync]);
+  }, [isSqlMode, running, canEdit, startAutoSync]);
 
   const togglePause = useCallback(() => {
+    if (isSqlMode) {
+      const action = pausedRef.current ? resumeBackgroundSync() : pauseBackgroundSync();
+      void action.then(applyServerSnapshot).catch(() => {});
+      return;
+    }
     const next = !pausedRef.current;
     pausedRef.current = next;
     setPaused(next);
-  }, []);
+  }, [isSqlMode, applyServerSnapshot]);
 
   const stopSync = useCallback(() => {
+    if (isSqlMode) {
+      void stopBackgroundSync().then(applyServerSnapshot).catch(() => {});
+      return;
+    }
     abortRef.current?.abort();
-  }, []);
+  }, [isSqlMode, applyServerSnapshot]);
+
+  const dismissNotice = useCallback(() => {
+    setCompletedNotice('');
+    if (isSqlMode) {
+      void dismissBackgroundSyncNotice().then(applyServerSnapshot).catch(() => {});
+    }
+  }, [isSqlMode, applyServerSnapshot]);
 
   const pct =
     stats.target > 0 ? Math.min(100, Math.round((stats.counted / stats.target) * 100)) : 0;
@@ -541,13 +886,14 @@ export function MetadataSyncProvider({
       comicVineQuota,
       running,
       paused,
+      serverBacked: isSqlMode,
       currentTitle,
       waitBanner,
       stats,
       pct,
       log,
       completedNotice,
-      dismissCompletedNotice: () => setCompletedNotice(''),
+      dismissCompletedNotice: dismissNotice,
       startSync,
       startRefreshAll,
       startAutoSync,
@@ -566,12 +912,14 @@ export function MetadataSyncProvider({
       comicVineQuota,
       running,
       paused,
+      isSqlMode,
       currentTitle,
       waitBanner,
       stats,
       pct,
       log,
       completedNotice,
+      dismissNotice,
       startSync,
       startRefreshAll,
       startAutoSync,
