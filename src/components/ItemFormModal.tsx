@@ -327,13 +327,14 @@ export function ItemFormModal({
     let frontFinal = card.frontImageUrl;
     let backFinal = card.backImageUrl;
     let savedLocally = false;
+    const uploadErrors: string[] = [];
 
     if (isSqlMode && frontFinal.startsWith('data:image/')) {
       try {
         frontFinal = await uploadCoverImage(frontFinal);
         savedLocally = true;
-      } catch {
-        // leave data URL fallback error to feedback
+      } catch (err) {
+        uploadErrors.push(`front image upload failed: ${err instanceof Error ? err.message : 'unknown error'}`);
         frontFinal = '';
       }
     } else if (frontFinal.startsWith('data:image/')) {
@@ -344,7 +345,8 @@ export function ItemFormModal({
       try {
         backFinal = await uploadCoverImage(backFinal);
         savedLocally = true;
-      } catch {
+      } catch (err) {
+        uploadErrors.push(`back image upload failed: ${err instanceof Error ? err.message : 'unknown error'}`);
         backFinal = '';
       }
     } else if (backFinal.startsWith('data:image/')) {
@@ -360,7 +362,9 @@ export function ItemFormModal({
     setFeedback(
       `Loaded ${card.title} from ${sourceLabel}${
         sides ? ` (${sides} image${savedLocally ? ' saved locally' : ''})` : ''
-      }${card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''}.`
+      }${card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''}.${
+        uploadErrors.length > 0 ? ` Warning: ${uploadErrors.join('; ')}.` : ''
+      }`
     );
   };
 
