@@ -397,11 +397,25 @@ export function ItemFormModal({
     e.target.value = '';
     if (fileList.length === 0) return;
 
+    const jsonFile = fileList.find((f) => /\.json$/i.test(f.name) || f.type === 'application/json');
+    if (jsonFile) {
+      if (jsonFile.size > 5 * 1024 * 1024) {
+        setFeedback('Bookmarklet JSON file must be under 5 MB.');
+        return;
+      }
+      try {
+        await handleImportCardBookmarklet(await jsonFile.text());
+      } catch (err) {
+        setFeedback(err instanceof Error ? err.message : 'Could not read bookmarklet JSON file.');
+      }
+      return;
+    }
+
     const htmlFile = fileList.find((f) => /\.(html?|xhtml)$/i.test(f.name) || f.type === 'text/html');
     const imageFiles = fileList.filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(f.name));
 
     if (!htmlFile) {
-      setFeedback('Select a saved .html page (you can also include its _files images together).');
+      setFeedback('Select a saved .html page (with optional _files images) or a .json file saved by the bookmarklet.');
       return;
     }
     if (htmlFile.size > 5 * 1024 * 1024) {
@@ -438,6 +452,7 @@ export function ItemFormModal({
       setCardBookmarkletText('');
       setShowCardBookmarkletPaste(false);
     } catch (err) {
+      setShowCardBookmarkletPaste(true);
       setFeedback(err instanceof Error ? err.message : 'Invalid bookmarklet JSON.');
     }
   };
@@ -1170,7 +1185,7 @@ export function ItemFormModal({
                     ref={tcdbHtmlInputRef}
                     type="file"
                     multiple
-                    accept=".html,.htm,text/html,image/jpeg,image/png,image/webp,image/gif"
+                    accept=".html,.htm,.json,text/html,application/json,image/jpeg,image/png,image/webp,image/gif"
                     onChange={(e) => void handleTcdbHtmlFile(e)}
                     className="hidden"
                   />
@@ -1178,11 +1193,11 @@ export function ItemFormModal({
                     <button
                       type="button"
                       onClick={() => tcdbHtmlInputRef.current?.click()}
-                      title="Select a saved .html file (and optionally its _files images)"
+                      title="Select a saved .html file (with optional _files images) or a .json file from the bookmarklet"
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
                     >
                       <FileCode2 className="w-3.5 h-3.5 text-[#D99B26]" />
-                      Import Saved HTML
+                      Import HTML / JSON
                     </button>
                     <button
                       type="button"
@@ -1207,17 +1222,17 @@ export function ItemFormModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-[#667085]">
-                    TCDB blocks direct hotlinked images—use the updated bookmarklet on a card page to save front &amp; back scans permanently in Cache, or upload photos above.
+                    TCDB blocks direct hotlinked images—click the updated bookmarklet on a card page, then use <strong className="text-[#98A2B3]">Paste Bookmarklet</strong> or <strong className="text-[#98A2B3]">Save .json</strong> → <strong className="text-[#98A2B3]">Import HTML / JSON</strong>.
                   </p>
 
                   {showCardBookmarkletPaste && (
-                    <div className="flex gap-2 pt-1">
-                      <input
-                        type="text"
+                    <div className="flex gap-2 items-start pt-1">
+                      <textarea
+                        rows={2}
                         value={cardBookmarkletText}
                         onChange={(e) => setCardBookmarkletText(e.target.value)}
-                        placeholder="Paste JSON copied by the Cache TCDB bookmarklet…"
-                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                        placeholder="Paste JSON copied by the Cache TCDB bookmarklet (or select the saved .json file above)…"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26] resize-y"
                       />
                       <button
                         type="button"

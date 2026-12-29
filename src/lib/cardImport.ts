@@ -829,11 +829,30 @@ export function parseBookmarkletJson(
 ):
   | { kind: 'card'; card: ImportedCardData }
   | { kind: 'checklist'; checklist: ImportedChecklistData } {
+  const cleaned = String(raw || '').replace(/^\uFEFF/, '').trim();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.trim());
+    parsed = JSON.parse(cleaned);
   } catch {
-    throw new Error('Clipboard text is not valid bookmarklet JSON. Click the Cache bookmarklet on a tcdb.com page first.');
+    if (/^javascript:/i.test(cleaned)) {
+      throw new Error(
+        'Your clipboard still contains the bookmarklet code (javascript:...), not card data. Save it to your bookmarks bar, click it on a tcdb.com page, wait for the Cache panel, and then click Paste Bookmarklet.'
+      );
+    }
+    if (/^https?:\/\//i.test(cleaned)) {
+      throw new Error(
+        'Your clipboard contains a web URL, not bookmarklet JSON. Open that page on tcdb.com and click the Cache bookmarklet first.'
+      );
+    }
+    if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+      throw new Error(
+        'Clipboard JSON is incomplete or truncated. Click Copy to Cache (or Save .json) on the Cache panel inside tcdb.com and try again.'
+      );
+    }
+    const preview = cleaned.replace(/[\u0000-\u001F\u007F]/g, ' ').slice(0, 28);
+    throw new Error(
+      `Clipboard text is not valid bookmarklet JSON${preview ? ` (starts with "${preview}...")` : ''}. Click the Cache bookmarklet on a tcdb.com page first.`
+    );
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -954,10 +973,12 @@ export const CACHE_TCDB_BOOKMARKLET =
   `function cleanUrl(u){if(!u)return '';try{var a=new URL(u,location.origin);if(!/\\/Images\\/Cards\\//i.test(a.pathname))return '';a.pathname=a.pathname.replace(/\\/Thumbs\\//i,'/');a.search='';a.hash='';return a.toString();}catch(e){return '';}}` +
   `function sameOrigin(u){if(!u)return '';try{var a=new URL(u,location.origin);var ah=a.hostname.toLowerCase();if(ah!=='tcdb.com'&&ah!=='www.tcdb.com')return '';a.protocol=location.protocol;a.host=location.host;return a.toString();}catch(e){return '';}}` +
   `function price(s){var m=(s||'').match(/\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/);return m?parseFloat(m[1].replace(/,/g,''))||0:0;}` +
-  `function execCopy(str){try{var ta=document.createElement('textarea');ta.value=str;ta.style.cssText='position:fixed;top:-9999px;left:-9999px;opacity:0;';document.body.appendChild(ta);ta.focus();ta.select();var ok=document.execCommand('copy');ta.remove();return !!ok;}catch(e){return false;}}` +
+  `function dlJson(str,name){try{var bl=new Blob([str],{type:'application/json'});var u=URL.createObjectURL(bl);var a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u);},1500);return true;}catch(e){return false;}}` +
+  `function execCopy(str){try{var ta=document.createElement('textarea');ta.value=str;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:0;top:0;width:2em;height:2em;padding:0;border:0;outline:0;background:transparent;color:transparent;z-index:-1;';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,str.length);var ok=document.execCommand('copy');ta.remove();return !!ok;}catch(e){return false;}}` +
+  `function writeClip(str,onOk,onErr){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(str).then(onOk,function(){if(execCopy(str))onOk();else onErr();});}else if(execCopy(str)){onOk();}else{onErr();}}` +
   `function removePanel(){var old=document.getElementById('cache-tcdb-panel');if(old)old.remove();}` +
-  `function showPanel(msg,jsonStr,btnLabel){removePanel();var d=document.createElement('div');d.id='cache-tcdb-panel';d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;max-width:340px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 14px;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.6);';var p=document.createElement('div');p.textContent=msg;p.style.cssText='margin-bottom:8px;font-weight:600;';d.appendChild(p);var row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;';if(jsonStr){var b=document.createElement('button');b.type='button';b.textContent=btnLabel||'Copy to Cache';b.style.cssText='flex:1;padding:7px 10px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px/1 system-ui,sans-serif;cursor:pointer;';b.onclick=function(){var done=function(){p.textContent='Copied! Switch to Cache and click Paste Bookmarklet.';b.textContent='Copied';};if(execCopy(jsonStr)){done();return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(jsonStr).then(done,function(){p.textContent='Select text below and press Ctrl+C / Cmd+C:';var tx=document.createElement('textarea');tx.value=jsonStr;tx.readOnly=true;tx.style.cssText='width:100%;height:70px;margin-top:8px;background:#0D0F12;color:#F1F3F5;border:1px solid #2C3340;border-radius:6px;font:11px monospace;';d.appendChild(tx);tx.focus();tx.select();});}else{p.textContent='Select text below and press Ctrl+C / Cmd+C:';var tx=document.createElement('textarea');tx.value=jsonStr;tx.readOnly=true;tx.style.cssText='width:100%;height:70px;margin-top:8px;background:#0D0F12;color:#F1F3F5;border:1px solid #2C3340;border-radius:6px;font:11px monospace;';d.appendChild(tx);tx.focus();tx.select();}};row.appendChild(b);}var x=document.createElement('button');x.type='button';x.textContent='Close';x.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#98A2B3;font:600 12px/1 system-ui,sans-serif;cursor:pointer;';x.onclick=removePanel;row.appendChild(x);d.appendChild(row);document.body.appendChild(d);if(!jsonStr){return;}if(btnLabel==='auto'){setTimeout(removePanel,6000);}}` +
-  `function copyNow(obj,msg){var s=JSON.stringify(obj);if(execCopy(s)){showPanel(msg,s,'Copy Again');return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(s).then(function(){showPanel(msg,s,'Copy Again');},function(){showPanel('Click Copy below to copy card data to Cache:',s,'Copy to Cache');});}else{showPanel('Click Copy below to copy card data to Cache:',s,'Copy to Cache');}}` +
+  `function showPanel(msg,jsonStr,btnLabel,fileName){removePanel();var d=document.createElement('div');d.id='cache-tcdb-panel';d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;max-width:360px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 14px;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.6);';var p=document.createElement('div');p.textContent=msg;p.style.cssText='margin-bottom:8px;font-weight:600;';d.appendChild(p);var row=document.createElement('div');row.style.cssText='display:flex;gap:6px;flex-wrap:wrap;align-items:center;';if(jsonStr){var b=document.createElement('button');b.type='button';b.textContent=btnLabel||'Copy to Cache';b.style.cssText='flex:1;padding:7px 10px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px/1 system-ui,sans-serif;cursor:pointer;';b.onclick=function(){writeClip(jsonStr,function(){p.textContent='Copied! Switch to Cache and click Paste Bookmarklet.';b.textContent='Copied';},function(){p.textContent='Copy blocked - press Ctrl+C / Cmd+C below or click Save .json:';var tx=d.querySelector('textarea')||document.createElement('textarea');tx.value=jsonStr;tx.readOnly=true;tx.style.cssText='width:100%;height:70px;margin-top:8px;background:#0D0F12;color:#F1F3F5;border:1px solid #2C3340;border-radius:6px;font:11px monospace;';if(!tx.parentNode)d.appendChild(tx);tx.focus();tx.select();tx.setSelectionRange(0,jsonStr.length);});};row.appendChild(b);var sbtn=document.createElement('button');sbtn.type='button';sbtn.textContent='Save .json';sbtn.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#F1F3F5;font:600 12px/1 system-ui,sans-serif;cursor:pointer;';sbtn.onclick=function(){dlJson(jsonStr,fileName||'cache-tcdb.json');p.textContent='Saved '+(fileName||'cache-tcdb.json')+'! Select it via Import Saved HTML in Cache.';};row.appendChild(sbtn);}var x=document.createElement('button');x.type='button';x.textContent='Close';x.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#98A2B3;font:600 12px/1 system-ui,sans-serif;cursor:pointer;';x.onclick=removePanel;row.appendChild(x);d.appendChild(row);document.body.appendChild(d);}` +
+  `function copyNow(obj,msg,fileName){var s=JSON.stringify(obj);writeClip(s,function(){showPanel(msg,s,'Copy Again',fileName);},function(){showPanel('Click Copy below or Save .json to import into Cache:',s,'Copy to Cache',fileName);});}` +
   `function grab(imgEl){try{if(!imgEl||!imgEl.complete||!imgEl.naturalWidth)return '';var maxW=480;var w=imgEl.naturalWidth,ht=imgEl.naturalHeight;var sc=w>maxW?maxW/w:1;var cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(w*sc));cv.height=Math.max(1,Math.round(ht*sc));var ctx=cv.getContext('2d');if(!ctx)return '';ctx.fillStyle='#0D0F12';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(imgEl,0,0,cv.width,cv.height);var du=cv.toDataURL('image/jpeg',0.8);if(du.length>=400000)du=cv.toDataURL('image/jpeg',0.6);return du.length<900000?du:'';}catch(e){return '';}}` +
   `function loadCap(url){var so=sameOrigin(url);return new Promise(function(res){if(!so){res('');return;}var done=false;var im=new Image();var t=setTimeout(function(){if(!done){done=true;res('');}},3500);im.onload=function(){if(!done){done=true;clearTimeout(t);res(grab(im));}};im.onerror=function(){if(!done){done=true;clearTimeout(t);res('');}};im.src=so;});}` +
   `var p=location.pathname;` +
@@ -983,14 +1004,14 @@ export const CACHE_TCDB_BOOKMARKLET =
   `var bkUrl=urls.find(function(u){return u!==frUrl&&isBk(u);})||(bkObj?cleanUrl(bkObj.src):'')||'';` +
   `var val=0;var body=document.body?document.body.innerText:'';var pm=body.match(/(?:Median|Average|Avg|Est\\.?\\s*Value|Price)[^\\n$]{0,40}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i);if(pm)val=price(pm[0]);` +
   `var frData=frObj?grab(frObj.el):'';var bkData=bkObj?grab(bkObj.el):'';` +
+  `var fn='cache-tcdb-card-'+(cid||'export')+'.json';` +
   `function build(fd,bd){var frF=fd||frUrl||(frObj?frObj.src:'');var bkF=bd||bkUrl||(bkObj?bkObj.src:'');var emb=(fd&&bd)?' (front & back images saved)':fd?' (front image saved)':bd?' (back image saved)':' (URLs only - image could not be read)';return {obj:{source:'cache-tcdb-bookmarklet',kind:'card',card:{title:title,player:player,series:series,cardNumber:num,frontImageUrl:frF,backImageUrl:bkF,estimatedValue:val,tcdbUrl:location.href}},msg:'Cache: '+(title||'Card')+emb};}` +
   `var needFr=!frData&&(frUrl||(frObj&&frObj.src));var needBk=!bkData&&(bkUrl||(bkObj&&bkObj.src));` +
-  `if(!needFr&&!needBk){var r0=build(frData,bkData);copyNow(r0.obj,r0.msg.replace('Cache: ','Cache: Copied '));return;}` +
-  `if(frData||bkData){var rSync=build(frData,bkData);execCopy(JSON.stringify(rSync.obj));}` +
-  `showPanel('Cache: Capturing card images...','','');` +
+  `if(!needFr&&!needBk){var r0=build(frData,bkData);copyNow(r0.obj,r0.msg.replace('Cache: ','Cache: Copied '),fn);return;}` +
+  `showPanel('Cache: Capturing card images...','','',fn);` +
   `Promise.all([needFr?loadCap(frUrl||(frObj?frObj.src:'')):Promise.resolve(frData),needBk?loadCap(bkUrl||(bkObj?bkObj.src:'')):Promise.resolve(bkData)]).then(function(caps){` +
   `var r1=build(caps[0]||frData,caps[1]||bkData);var s=JSON.stringify(r1.obj);` +
-  `if(execCopy(s)){showPanel(r1.msg.replace('Cache: ','Cache: Copied ')+'!',s,'Copy Again');}else{showPanel(r1.msg+' - click Copy below:',s,'Copy to Cache');}` +
+  `writeClip(s,function(){showPanel(r1.msg.replace('Cache: ','Cache: Copied ')+'!',s,'Copy Again',fn);},function(){showPanel(r1.msg+' - click Copy below or Save .json:',s,'Copy to Cache',fn);});` +
   `});` +
   `return;}` +
   `var rows=document.querySelectorAll('tr');var cards=[];var seen={};` +
@@ -1008,7 +1029,7 @@ export const CACHE_TCDB_BOOKMARKLET =
   `var fr='',bk='';tr.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src||im.getAttribute('data-src')||'';if(!/\\/Images\\/Cards\\//i.test(s))return;var iu=cleanUrl(s);if(!iu)return;if(!fr&&/Fr\\./i.test(iu))fr=iu;else if(!bk&&/Bk\\./i.test(iu))bk=iu;else if(!fr)fr=iu;});` +
   `cards.push({cardNumber:num,title:num?(pl||'Card')+' #'+num:pl,player:pl,team:tm,notes:nt,tcdbUrl:u,frontImageUrl:fr,backImageUrl:bk,estimatedValue:pc?price(pc):0});` +
   `});` +
-  `if(!cards.length){showPanel('Cache: No cards found on this page. Open a Checklist.cfm or ViewCard.cfm page.','','');return;}` +
+  `if(!cards.length){showPanel('Cache: No cards found on this page. Open a Checklist.cfm or ViewCard.cfm page.','','','');return;}` +
   `var ct=(txt(document.querySelector('h1'))||document.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist\\s*$/i,'').trim();` +
-  `copyNow({source:'cache-tcdb-bookmarklet',kind:'checklist',checklist:{title:ct,seriesUrl:location.href,cards:cards}},'Cache: Copied '+cards.length+' cards from "'+ct+'"!');` +
+  `copyNow({source:'cache-tcdb-bookmarklet',kind:'checklist',checklist:{title:ct,seriesUrl:location.href,cards:cards}},'Cache: Copied '+cards.length+' cards from "'+ct+'"!','cache-tcdb-checklist.json');` +
   `})();`;
