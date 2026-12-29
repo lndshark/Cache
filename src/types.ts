@@ -1,5 +1,5 @@
-export type CollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
-export const ALL_COLLECTION_TYPES: CollectionType[] = ['books', 'movies', 'comics', 'music', 'games'];
+export type CollectionType = 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
+export const ALL_COLLECTION_TYPES: CollectionType[] = ['books', 'movies', 'comics', 'cards', 'music', 'games'];
 
 export function normalizeEnabledCollections(raw?: unknown): CollectionType[] {
   if (!Array.isArray(raw)) return [...ALL_COLLECTION_TYPES];
@@ -26,6 +26,7 @@ export type AppSection =
   | 'books'
   | 'movies'
   | 'comics'
+  | 'cards'
   | 'music'
   | 'games'
   | 'wishlist'
@@ -214,6 +215,27 @@ export const COLLECTION_META: Record<
     defaultFormat: 'Single Issue',
     formats: ['Single Issue', 'Trade Paperback', 'Hardcover Omnibus', 'Graded Slab (CGC)', 'Graphic Novel', 'Variant Cover'],
     accentHex: '#F97316',
+  },
+  cards: {
+    label: 'Cards',
+    singular: 'Card',
+    creatorLabel: 'Player / Subject',
+    publisherLabel: 'Manufacturer',
+    defaultFormat: 'Base Card',
+    formats: [
+      'Base Card',
+      'Rookie Card',
+      'Insert',
+      'Parallel',
+      'Autograph',
+      'Relic / Memorabilia',
+      'Graded Slab (PSA)',
+      'Graded Slab (BGS)',
+      'Graded Slab (SGC)',
+      'Vintage',
+      'Lot / Set',
+    ],
+    accentHex: '#F472B6',
   },
   music: {
     label: 'Music',
@@ -424,3 +446,59 @@ export const FIELD_LIMITS = {
   tagsMax: 10,
   customFieldsMax: 20,
 } as const;
+
+export interface CardChecklistEntry {
+  id: string;
+  checklistId: string;
+  cardNumber: string;
+  title: string;
+  player: string;
+  team: string;
+  notes: string;
+  tcdbUrl: string;
+  frontImageUrl: string;
+  backImageUrl: string;
+  estimatedValue: number;
+  owned: boolean;
+  itemId: string;
+  sortOrder: number;
+}
+
+export interface CardChecklist {
+  id: string;
+  familyId: string;
+  ownerId: string;
+  title: string;
+  seriesUrl: string;
+  publisher: string;
+  sport: string;
+  releaseYear: number;
+  totalCards: number;
+  ownedCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+  entries: CardChecklistEntry[];
+}
+
+export function isValidTcdbUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'tcdb.com' || host === 'www.tcdb.com';
+  } catch {
+    return false;
+  }
+}
+
+export function getSafeTcdbHref(raw?: string): string | undefined {
+  if (!isValidTcdbUrl(raw)) return undefined;
+  try {
+    const parsed = new URL(raw!.trim());
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}

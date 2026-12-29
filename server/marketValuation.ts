@@ -1,6 +1,6 @@
 import { getEffectiveProviderKey } from './secrets.ts';
 
-export type ValuationCollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
+export type ValuationCollectionType = 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
 
 export interface MarketValuationQuote {
   provider: 'PriceCharting' | 'Discogs' | 'eBay';
@@ -42,6 +42,7 @@ export interface MarketValuationResponse {
 
 const EBAY_CATEGORY_IDS: Record<ValuationCollectionType, string> = {
   comics: '259104', // Comic Books & Memorabilia
+  cards: '212',     // Sports Trading Cards (non-sport also indexed broadly)
   books: '267',     // Books & Magazines
   movies: '11232',  // DVDs & Blu-ray Discs
   music: '11233',   // Music

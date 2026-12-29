@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   BookOpen,
+  CreditCard,
   Disc3,
   Film,
   Gamepad2,
@@ -101,6 +102,7 @@ const COLLECTION_NAV: { id: AppSection; label: string; icon: typeof BookOpen }[]
   { id: 'books', label: 'Books', icon: BookOpen },
   { id: 'movies', label: 'Movies', icon: Film },
   { id: 'comics', label: 'Comics', icon: Layers },
+  { id: 'cards', label: 'Cards', icon: CreditCard },
   { id: 'music', label: 'Music', icon: Disc3 },
   { id: 'games', label: 'Video Games', icon: Gamepad2 },
 ];
@@ -719,6 +721,7 @@ export default function App() {
       books: 0,
       movies: 0,
       comics: 0,
+      cards: 0,
       music: 0,
       games: 0,
       wishlist: visibleItems.filter((i) => i.status === 'wishlist').length,
@@ -734,6 +737,7 @@ export default function App() {
     (activeSection === 'books' ||
       activeSection === 'movies' ||
       activeSection === 'comics' ||
+      activeSection === 'cards' ||
       activeSection === 'music' ||
       activeSection === 'games') &&
     enabledCollectionSet.has(activeSection)
@@ -1075,11 +1079,15 @@ export default function App() {
               viewLayout={viewLayout}
               canEdit={canEdit}
               isSeeding={isSeeding}
+              familyId={activeFamilyId}
+              ownerId={activeUid}
+              isSqlMode={isSqlMode}
               onViewLayoutChange={(layout) => {
                 setViewLayout(layout);
                 handleUpdatePreferences({ defaultView: layout });
               }}
               onSelectItem={setSelectedItem}
+              onSaveItem={handleSaveItem}
               onOpenAdd={() => {
                 setEditingItem({
                   collectionType: currentCollectionType,

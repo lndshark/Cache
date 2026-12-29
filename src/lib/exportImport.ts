@@ -619,6 +619,7 @@ function normalizeCollectionType(raw: unknown): CollectionType {
   const val = String(raw || '').toLowerCase().trim();
   if (val.includes('movie') || val.includes('film') || val.includes('bluray') || val.includes('dvd')) return 'movies';
   if (val.includes('comic') || val.includes('graphic') || val.includes('manga')) return 'comics';
+  if (val.includes('card') || val.includes('tcdb') || val.includes('tcg')) return 'cards';
   if (val.includes('music') || val.includes('vinyl') || val.includes('album') || val.includes('cd')) return 'music';
   if (val.includes('game') || val.includes('ps5') || val.includes('switch') || val.includes('xbox')) return 'games';
   return 'books';

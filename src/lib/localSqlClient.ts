@@ -1,4 +1,5 @@
 import {
+  CardChecklist,
   CollectionItem,
   CustomFieldDef,
   FamilyRole,
@@ -264,7 +265,7 @@ export async function bulkDeleteLocalSqlItems(ids: string[]): Promise<{ deletedC
 }
 
 export async function deleteLocalSqlCollection(
-  scope: 'all' | 'books' | 'movies' | 'comics' | 'music' | 'games',
+  scope: 'all' | 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games',
   includeCustomFields = false
 ): Promise<{ deletedCount: number }> {
   const sp = includeCustomFields ? '?includeCustomFields=true' : '';
@@ -440,4 +441,114 @@ export async function stopBackgroundSync(): Promise<ServerSyncSnapshot> {
 export async function dismissBackgroundSyncNotice(): Promise<ServerSyncSnapshot> {
   return apiJson<ServerSyncSnapshot>('/api/metadata/sync/dismiss', { method: 'POST' });
 }
+
+// ---- TCDB Scraping & Card Checklists ----
+export interface ScrapedTcdbCardPayload {
+  title: string;
+  player: string;
+  series: string;
+  cardNumber: string;
+  publisher: string;
+  sport: string;
+  releaseYear: number;
+  format: string;
+  team: string;
+  notes: string;
+  frontImageUrl: string;
+  backImageUrl: string;
+  estimatedValue: number;
+  tcdbUrl: string;
+}
+
+export interface ScrapedTcdbChecklistPayload {
+  title: string;
+  seriesUrl: string;
+  publisher: string;
+  sport: string;
+  releaseYear: number;
+  totalCards: number;
+  truncated: boolean;
+  cards: Array<{
+    cardNumber: string;
+    title: string;
+    player: string;
+    team: string;
+    notes: string;
+    tcdbUrl: string;
+    frontImageUrl: string;
+    backImageUrl: string;
+    estimatedValue: number;
+  }>;
+}
+
+export async function scrapeTcdbCardClient(url: string): Promise<ScrapedTcdbCardPayload> {
+  const res = await apiJson<{ card: ScrapedTcdbCardPayload }>('/api/tcdb/card', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+  return res.card;
+}
+
+export async function scrapeTcdbChecklistClient(url: string): Promise<ScrapedTcdbChecklistPayload> {
+  const res = await apiJson<{ checklist: ScrapedTcdbChecklistPayload }>('/api/tcdb/checklist', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+  return res.checklist;
+}
+
+export async function fetchLocalChecklists(): Promise<CardChecklist[]> {
+  const res = await apiJson<{ checklists: CardChecklist[] }>('/api/local/checklists');
+  return res.checklists || [];
+}
+
+export async function createLocalChecklist(payload: {
+  title: string;
+  seriesUrl?: string;
+  publisher?: string;
+  sport?: string;
+  releaseYear?: number;
+  entries?: Array<{
+    cardNumber?: string;
+    title?: string;
+    player?: string;
+    team?: string;
+    notes?: string;
+    tcdbUrl?: string;
+    frontImageUrl?: string;
+    backImageUrl?: string;
+    estimatedValue?: number;
+    owned?: boolean;
+    itemId?: string;
+  }>;
+  manualLines?: string;
+}): Promise<CardChecklist> {
+  const res = await apiJson<{ checklist: CardChecklist }>('/api/local/checklists', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.checklist;
+}
+
+export async function updateLocalChecklistEntry(
+  checklistId: string,
+  entryId: string,
+  patch: {
+    owned: boolean;
+    itemId?: string;
+    frontImageUrl?: string;
+    backImageUrl?: string;
+    estimatedValue?: number;
+  }
+): Promise<{ ok: boolean; owned: boolean; itemId: string }> {
+  return apiJson(`/api/local/checklists/${encodeURIComponent(checklistId)}/entries/${encodeURIComponent(entryId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteLocalChecklist(checklistId: string): Promise<void> {
+  await apiJson(`/api/local/checklists/${encodeURIComponent(checklistId)}`, { method: 'DELETE' });
+}
+
 

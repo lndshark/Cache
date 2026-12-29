@@ -253,7 +253,7 @@ export function AppreciationChart({ items, currency }: AppreciationChartProps) {
             className="px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
           >
             <option value="all" className="bg-[#151920]">All Collections</option>
-            {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+            {(['books', 'movies', 'comics', 'cards', 'music', 'games'] as CollectionType[]).map((t) => (
               <option key={t} value={t} className="bg-[#151920]">
                 {COLLECTION_META[t].label}
               </option>

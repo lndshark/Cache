@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Disc3, Film, Gamepad2, Layers } from 'lucide-react';
+import { BookOpen, CreditCard, Disc3, Film, Gamepad2, Layers } from 'lucide-react';
 import { CollectionType, COLLECTION_META, isValidCoverUrl } from '../types';
 
 interface CoverArtworkProps {
@@ -15,6 +15,7 @@ const FALLBACK_GRADIENTS: Record<CollectionType, string> = {
   books: 'from-[#2A2116] via-[#17191F] to-[#111318]',
   movies: 'from-[#182230] via-[#151821] to-[#101217]',
   comics: 'from-[#2B1D17] via-[#19161D] to-[#111318]',
+  cards: 'from-[#2D1824] via-[#19161E] to-[#111318]',
   music: 'from-[#201C2E] via-[#16171E] to-[#101217]',
   games: 'from-[#162722] via-[#14191D] to-[#101217]',
 };
@@ -27,6 +28,8 @@ function CollectionGlyph({ type, className }: { type: CollectionType; className?
       return <Film className={className} />;
     case 'comics':
       return <Layers className={className} />;
+    case 'cards':
+      return <CreditCard className={className} />;
     case 'music':
       return <Disc3 className={className} />;
     case 'games':
@@ -52,7 +55,7 @@ export function CoverArtwork({
   const aspectClass =
     aspect === 'square'
       ? 'aspect-square'
-      : collectionType === 'comics'
+      : collectionType === 'comics' || collectionType === 'cards'
         ? 'aspect-[2/3]'
         : 'aspect-[3/4]';
 

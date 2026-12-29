@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   CloudUpload,
+  CreditCard,
   Disc3,
   Download,
   Film,
@@ -81,6 +82,7 @@ const MODULE_ICONS: Record<CollectionType, typeof BookOpen> = {
   books: BookOpen,
   movies: Film,
   comics: Layers,
+  cards: CreditCard,
   music: Disc3,
   games: Gamepad2,
 };
@@ -89,8 +91,9 @@ const MODULE_DESCRIPTIONS: Record<CollectionType, string> = {
   books: 'Hardcovers, paperbacks, first editions, and ISBN lookups',
   movies: '4K UHD, Blu-ray, Steelbooks, Criterion editions, and TMDB lookups',
   comics: 'Single issues, runs, crossovers, grades, and Comic Vine lookups',
+  cards: 'Sports & trading cards, front/back scans, checklists, and TCDB lookups',
   music: 'Vinyl LPs, CDs, box sets, Discogs, and MusicBrainz lookups',
-  games: 'Cartridges, discs, retro CIB, collector editions, and RAWG lookups',
+  games: 'Cartridges, discs, retro CIB, collector editions, and IGDB/RAWG lookups',
 };
 
 export function SettingsView({
@@ -144,6 +147,7 @@ export function SettingsView({
   const { startAutoSync } = useMetadataSync();
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
+    cards: existingItems.filter((i) => i.collectionType === 'cards').length,
     books: existingItems.filter((i) => i.collectionType === 'books').length,
     movies: existingItems.filter((i) => i.collectionType === 'movies').length,
     music: existingItems.filter((i) => i.collectionType === 'music').length,
@@ -678,10 +682,11 @@ export function SettingsView({
           {(
             [
               { type: 'comics', label: 'Comics' },
+              { type: 'cards', label: 'Cards' },
               { type: 'music', label: 'Albums' },
               { type: 'books', label: 'Books' },
               { type: 'games', label: 'Games' },
-            { type: 'movies', label: 'Movies' },
+              { type: 'movies', label: 'Movies' },
             ] as const
           )
             .filter(({ type }) => enabledCollections.includes(type) || typeCounts[type] > 0)

@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 
-export type IdentifyCollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
+export type IdentifyCollectionType = 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
 
 export interface AiItemIdentification {
   collectionType: IdentifyCollectionType;
@@ -23,6 +23,7 @@ const ALLOWED_TYPES = new Set<IdentifyCollectionType>([
   'books',
   'movies',
   'comics',
+  'cards',
   'music',
   'games',
 ]);
@@ -157,7 +158,7 @@ export async function identifyItemFromImage(
           properties: {
             collectionType: {
               type: 'string',
-              enum: ['books', 'movies', 'comics', 'music', 'games'],
+              enum: ['books', 'movies', 'comics', 'cards', 'music', 'games'],
               description: 'Best matching collection category.',
             },
             confidence: {

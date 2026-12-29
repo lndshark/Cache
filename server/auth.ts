@@ -73,7 +73,7 @@ export function generateSessionToken(): { rawToken: string; tokenHash: string; e
   return { rawToken, tokenHash, expiresAt };
 }
 
-const ALL_COLLECTION_TYPES = ['books', 'movies', 'comics', 'music', 'games'] as const;
+const ALL_COLLECTION_TYPES = ['books', 'movies', 'comics', 'cards', 'music', 'games'] as const;
 
 export function mapUserRow(row: Record<string, unknown>): LocalUserRecord {
   let providers: string[] = ['openlibrary', 'googlebooks', 'itunes', 'musicbrainz'];

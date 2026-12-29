@@ -21,15 +21,22 @@ import {
   isAllowedProviderEnvVar,
   setStoredProviderKey,
 } from './secrets.ts';
+import {
+  parseManualChecklistLines,
+  parseTcdbUrl,
+  scrapeTcdbCard,
+  scrapeTcdbChecklist,
+  TcdbError,
+} from './tcdb.ts';
 
-const VALID_TYPES = new Set(['books', 'movies', 'comics', 'music', 'games']);
+const VALID_TYPES = new Set(['books', 'movies', 'comics', 'cards', 'music', 'games']);
 const VALID_CONDITIONS = new Set(['mint', 'near_mint', 'very_good', 'good', 'fair', 'poor']);
 const VALID_STATUSES = new Set(['owned', 'wishlist', 'ordered', 'sold']);
 const VALID_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY']);
 const VALID_SCHEDULES = new Set(['realtime', 'daily', 'weekly', 'manual']);
 const VALID_VIEWS = new Set(['grid', 'list', 'gallery']);
 const VALID_ROLES = new Set<LocalRole>(['owner', 'editor', 'viewer']);
-const VALID_FIELD_SCOPES = new Set(['all', 'books', 'movies', 'comics', 'music', 'games']);
+const VALID_FIELD_SCOPES = new Set(['all', 'books', 'movies', 'comics', 'cards', 'music', 'games']);
 const VALID_FIELD_TYPES = new Set(['text', 'number', 'date', 'select', 'boolean']);
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -77,7 +84,21 @@ function cleanCustomFields(raw: unknown): Record<string, string | number | boole
     if (!key) continue;
     if (typeof v === 'boolean') out[key] = v;
     else if (typeof v === 'number' && Number.isFinite(v)) out[key] = v;
-    else out[key] = cleanStr(String(v ?? ''), 240);
+    else if (key === 'backCoverUrl') {
+      const cleaned = cleanCoverUrl(v);
+      if (cleaned) out[key] = cleaned;
+    } else if (key === 'tcdbUrl') {
+      const rawUrl = cleanStr(v, 580);
+      if (rawUrl) {
+        try {
+          out[key] = parseTcdbUrl(rawUrl).url.toString();
+        } catch {
+          // ignore non-TCDB URL
+        }
+      }
+    } else {
+      out[key] = cleanStr(String(v ?? ''), 240);
+    }
   }
   return out;
 }
@@ -1526,6 +1547,318 @@ export function createLocalSqlRouter(): Router {
       res.json({ ok: true, envVar, ...meta });
     } catch {
       res.status(500).json({ error: 'Unable to remove provider key.' });
+    }
+  });
+
+  // ---- TCDB Trading Card Scraper (Authenticated, strict tcdb.com allowlist) ----
+  router.post('/tcdb/card', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    try {
+      const card = await scrapeTcdbCard(url);
+      res.json({ card });
+    } catch (err) {
+      if (err instanceof TcdbError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to retrieve card details from tcdb.com.' });
+    }
+  });
+
+  router.post('/tcdb/checklist', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    try {
+      const checklist = await scrapeTcdbChecklist(url);
+      res.json({ checklist });
+    } catch (err) {
+      if (err instanceof TcdbError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to retrieve checklist from tcdb.com.' });
+    }
+  });
+
+  // ---- Card Checklists CRUD (Family-scoped SQL persistence) ----
+  router.get('/local/checklists', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const db = await storageManager.getAdapter();
+      const familyId = req.localUser!.familyId;
+      const listRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM card_checklists WHERE family_id = ? ORDER BY updated_at DESC, created_at DESC',
+        [familyId]
+      );
+      const entryRows = await db.all<Record<string, unknown>>(
+        'SELECT * FROM card_checklist_entries WHERE family_id = ? ORDER BY sort_order ASC, id ASC',
+        [familyId]
+      );
+
+      const entriesByList = new Map<string, Array<Record<string, unknown>>>();
+      for (const e of entryRows) {
+        const cid = String(e.checklist_id);
+        const bucket = entriesByList.get(cid) || [];
+        bucket.push({
+          id: String(e.id),
+          checklistId: cid,
+          cardNumber: String(e.card_number || ''),
+          title: String(e.title || ''),
+          player: String(e.player || ''),
+          team: String(e.team || ''),
+          notes: String(e.notes || ''),
+          tcdbUrl: String(e.tcdb_url || ''),
+          frontImageUrl: String(e.front_image_url || ''),
+          backImageUrl: String(e.back_image_url || ''),
+          estimatedValue: Number(e.estimated_value || 0),
+          owned: Boolean(Number(e.owned || 0)),
+          itemId: String(e.item_id || ''),
+          sortOrder: Number(e.sort_order || 0),
+        });
+        entriesByList.set(cid, bucket);
+      }
+
+      const checklists = listRows.map((row) => {
+        const id = String(row.id);
+        const entries = entriesByList.get(id) || [];
+        const ownedCount = entries.filter((e) => e.owned).length;
+        return {
+          id,
+          familyId: String(row.family_id),
+          ownerId: String(row.owner_id),
+          title: String(row.title),
+          seriesUrl: String(row.series_url || ''),
+          publisher: String(row.publisher || ''),
+          sport: String(row.sport || ''),
+          releaseYear: Number(row.release_year || 0),
+          totalCards: Number(row.total_cards || entries.length),
+          ownedCount,
+          createdAt: String(row.created_at || ''),
+          updatedAt: String(row.updated_at || ''),
+          entries,
+        };
+      });
+
+      res.json({ checklists });
+    } catch {
+      res.status(500).json({ error: 'Unable to load card checklists.' });
+    }
+  });
+
+  router.post('/local/checklists', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const body = req.body || {};
+    const title = cleanStr(body.title, 240);
+    if (!title) {
+      res.status(400).json({ error: 'Checklist title is required.' });
+      return;
+    }
+
+    let seriesUrl = '';
+    if (typeof body.seriesUrl === 'string' && body.seriesUrl.trim()) {
+      try {
+        seriesUrl = parseTcdbUrl(body.seriesUrl).url.toString();
+      } catch {
+        res.status(400).json({ error: 'Series URL must be a valid tcdb.com address.' });
+        return;
+      }
+    }
+
+    const publisher = cleanStr(body.publisher, 160);
+    const sport = cleanStr(body.sport, 100);
+    const releaseYear = Math.round(cleanNum(body.releaseYear, 0, 2100, 0));
+
+    let rawEntries: Array<Record<string, unknown>> = [];
+    if (Array.isArray(body.entries) && body.entries.length > 0) {
+      rawEntries = body.entries.slice(0, 1000) as Array<Record<string, unknown>>;
+    } else if (typeof body.manualLines === 'string' && body.manualLines.trim()) {
+      rawEntries = parseManualChecklistLines(body.manualLines) as unknown as Array<Record<string, unknown>>;
+    }
+
+    if (rawEntries.length === 0) {
+      res.status(400).json({ error: 'Add at least one card to the checklist.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const checklistId = makeServerId('chk');
+    const familyId = req.localUser!.familyId;
+    const ownerId = req.localUser!.uid;
+
+    try {
+      const db = await storageManager.getAdapter();
+      await db.run(
+        `INSERT INTO card_checklists (
+          id, family_id, owner_id, title, series_url, publisher, sport, release_year, total_cards, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [checklistId, familyId, ownerId, title, seriesUrl, publisher, sport, releaseYear, rawEntries.length, now, now]
+      );
+
+      const savedEntries = [];
+      for (let i = 0; i < rawEntries.length; i++) {
+        const e = rawEntries[i] || {};
+        const entryId = makeServerId('che');
+        const cardNumber = cleanStr(e.cardNumber, 64);
+        const player = cleanStr(e.player, 200);
+        const entryTitle = cleanStr(e.title, 240) || (cardNumber ? `${player || 'Card'} #${cardNumber}` : player || `Card ${i + 1}`);
+        const team = cleanStr(e.team, 160);
+        const notes = cleanStr(e.notes, 500);
+        let tcdbUrl = '';
+        if (typeof e.tcdbUrl === 'string' && e.tcdbUrl.trim()) {
+          try {
+            tcdbUrl = parseTcdbUrl(e.tcdbUrl).url.toString();
+          } catch {
+            tcdbUrl = '';
+          }
+        }
+        const frontImageUrl = cleanCoverUrl(e.frontImageUrl);
+        const backImageUrl = cleanCoverUrl(e.backImageUrl);
+        const estimatedValue = cleanNum(e.estimatedValue, 0, 10_000_000, 0);
+        const owned = e.owned === true ? 1 : 0;
+        const itemId = cleanId(e.itemId);
+
+        await db.run(
+          `INSERT INTO card_checklist_entries (
+            id, checklist_id, family_id, card_number, title, player, team, notes,
+            tcdb_url, front_image_url, back_image_url, estimated_value, owned, item_id, sort_order
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            entryId,
+            checklistId,
+            familyId,
+            cardNumber,
+            entryTitle,
+            player,
+            team,
+            notes,
+            tcdbUrl,
+            frontImageUrl,
+            backImageUrl,
+            estimatedValue,
+            owned,
+            itemId,
+            i,
+          ]
+        );
+        savedEntries.push({
+          id: entryId,
+          checklistId,
+          cardNumber,
+          title: entryTitle,
+          player,
+          team,
+          notes,
+          tcdbUrl,
+          frontImageUrl,
+          backImageUrl,
+          estimatedValue,
+          owned: owned === 1,
+          itemId,
+          sortOrder: i,
+        });
+      }
+
+      res.status(201).json({
+        checklist: {
+          id: checklistId,
+          familyId,
+          ownerId,
+          title,
+          seriesUrl,
+          publisher,
+          sport,
+          releaseYear,
+          totalCards: savedEntries.length,
+          ownedCount: savedEntries.filter((e) => e.owned).length,
+          createdAt: now,
+          updatedAt: now,
+          entries: savedEntries,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save card checklist.' });
+    }
+  });
+
+  router.patch(
+    '/local/checklists/:id/entries/:entryId',
+    requireLocalAuth,
+    requireEditor,
+    async (req: AuthedRequest, res: Response) => {
+      const checklistId = cleanId(req.params.id);
+      const entryId = cleanId(req.params.entryId);
+      if (!checklistId || !entryId) {
+        res.status(400).json({ error: 'Invalid checklist or entry ID.' });
+        return;
+      }
+      const owned = Boolean(req.body?.owned);
+      const itemId = typeof req.body?.itemId === 'string' ? cleanId(req.body.itemId) : '';
+      const frontImageUrl =
+        typeof req.body?.frontImageUrl === 'string' ? cleanCoverUrl(req.body.frontImageUrl) : undefined;
+      const backImageUrl =
+        typeof req.body?.backImageUrl === 'string' ? cleanCoverUrl(req.body.backImageUrl) : undefined;
+      const estimatedValue =
+        typeof req.body?.estimatedValue === 'number' && Number.isFinite(req.body.estimatedValue)
+          ? cleanNum(req.body.estimatedValue, 0, 10_000_000, 0)
+          : undefined;
+      const now = new Date().toISOString();
+
+      try {
+        const db = await storageManager.getAdapter();
+        const existing = await db.get<Record<string, unknown>>(
+          'SELECT id FROM card_checklist_entries WHERE id = ? AND checklist_id = ? AND family_id = ?',
+          [entryId, checklistId, req.localUser!.familyId]
+        );
+        if (!existing) {
+          res.status(404).json({ error: 'Checklist entry not found.' });
+          return;
+        }
+
+        const sets: string[] = ['owned = ?', 'item_id = ?'];
+        const params: unknown[] = [owned ? 1 : 0, itemId];
+        if (frontImageUrl !== undefined) {
+          sets.push('front_image_url = ?');
+          params.push(frontImageUrl);
+        }
+        if (backImageUrl !== undefined) {
+          sets.push('back_image_url = ?');
+          params.push(backImageUrl);
+        }
+        if (estimatedValue !== undefined) {
+          sets.push('estimated_value = ?');
+          params.push(estimatedValue);
+        }
+        params.push(entryId, checklistId, req.localUser!.familyId);
+
+        await db.run(
+          `UPDATE card_checklist_entries SET ${sets.join(', ')} WHERE id = ? AND checklist_id = ? AND family_id = ?`,
+          params
+        );
+        await db.run('UPDATE card_checklists SET updated_at = ? WHERE id = ? AND family_id = ?', [
+          now,
+          checklistId,
+          req.localUser!.familyId,
+        ]);
+
+        res.json({ ok: true, owned, itemId });
+      } catch {
+        res.status(500).json({ error: 'Unable to update checklist entry.' });
+      }
+    }
+  );
+
+  router.delete('/local/checklists/:id', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const checklistId = cleanId(req.params.id);
+    if (!checklistId) {
+      res.status(400).json({ error: 'Invalid checklist ID.' });
+      return;
+    }
+    try {
+      const db = await storageManager.getAdapter();
+      await db.run('DELETE FROM card_checklists WHERE id = ? AND family_id = ?', [
+        checklistId,
+        req.localUser!.familyId,
+      ]);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete checklist.' });
     }
   });
 

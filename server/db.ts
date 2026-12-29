@@ -99,7 +99,7 @@ class SqliteAdapter implements SqlAdapter {
         encryption_enabled INTEGER NOT NULL DEFAULT 1,
         default_view TEXT NOT NULL DEFAULT 'grid',
         preferred_providers_json TEXT NOT NULL DEFAULT '[]',
-        enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]',
+        enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","cards","music","games"]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
@@ -204,14 +204,77 @@ class SqliteAdapter implements SqlAdapter {
         setting_value TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS card_checklists (
+        id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        series_url TEXT NOT NULL DEFAULT '',
+        publisher TEXT NOT NULL DEFAULT '',
+        sport TEXT NOT NULL DEFAULT '',
+        release_year INTEGER NOT NULL DEFAULT 0,
+        total_cards INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checklists_family ON card_checklists(family_id);
+
+      CREATE TABLE IF NOT EXISTS card_checklist_entries (
+        id TEXT PRIMARY KEY,
+        checklist_id TEXT NOT NULL,
+        family_id TEXT NOT NULL,
+        card_number TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        player TEXT NOT NULL DEFAULT '',
+        team TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        tcdb_url TEXT NOT NULL DEFAULT '',
+        front_image_url TEXT NOT NULL DEFAULT '',
+        back_image_url TEXT NOT NULL DEFAULT '',
+        estimated_value REAL NOT NULL DEFAULT 0,
+        owned INTEGER NOT NULL DEFAULT 0,
+        item_id TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (checklist_id) REFERENCES card_checklists(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checklist_entries_list ON card_checklist_entries(checklist_id, sort_order);
     `);
 
     // Idempotent column migration for existing SQLite databases
     const userCols = this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name?: string }>;
     if (!userCols.some((c) => c.name === 'enabled_collections_json')) {
       this.db.exec(
-        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]'`
+        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","cards","music","games"]'`
       );
+    }
+
+    // One-time migration: add "cards" module to existing user profiles so the new module appears immediately
+    const migRow = this.db
+      .prepare('SELECT setting_value FROM app_settings WHERE setting_key = ?')
+      .get('migration:cards_enabled_v1') as { setting_value?: string } | undefined;
+    if (!migRow) {
+      const users = this.db.prepare('SELECT uid, enabled_collections_json FROM users').all() as Array<{
+        uid: string;
+        enabled_collections_json: string;
+      }>;
+      const updateStmt = this.db.prepare('UPDATE users SET enabled_collections_json = ? WHERE uid = ?');
+      for (const u of users) {
+        try {
+          const parsed = JSON.parse(String(u.enabled_collections_json || '[]'));
+          if (Array.isArray(parsed) && !parsed.includes('cards')) {
+            updateStmt.run(JSON.stringify([...parsed, 'cards']), u.uid);
+          }
+        } catch {
+          updateStmt.run(JSON.stringify(['books', 'movies', 'comics', 'cards', 'music', 'games']), u.uid);
+        }
+      }
+      this.db
+        .prepare('INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)')
+        .run('migration:cards_enabled_v1', '1', new Date().toISOString());
     }
   }
 
@@ -395,6 +458,40 @@ class MariaDbAdapter implements SqlAdapter {
         setting_value TEXT NOT NULL,
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS card_checklists (
+        id VARCHAR(128) PRIMARY KEY,
+        family_id VARCHAR(128) NOT NULL,
+        owner_id VARCHAR(128) NOT NULL,
+        title VARCHAR(240) NOT NULL,
+        series_url VARCHAR(580) NOT NULL DEFAULT '',
+        publisher VARCHAR(160) NOT NULL DEFAULT '',
+        sport VARCHAR(100) NOT NULL DEFAULT '',
+        release_year INT NOT NULL DEFAULT 0,
+        total_cards INT NOT NULL DEFAULT 0,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_checklists_family (family_id),
+        CONSTRAINT fk_checklists_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS card_checklist_entries (
+        id VARCHAR(128) PRIMARY KEY,
+        checklist_id VARCHAR(128) NOT NULL,
+        family_id VARCHAR(128) NOT NULL,
+        card_number VARCHAR(64) NOT NULL DEFAULT '',
+        title VARCHAR(240) NOT NULL,
+        player VARCHAR(200) NOT NULL DEFAULT '',
+        team VARCHAR(160) NOT NULL DEFAULT '',
+        notes VARCHAR(500) NOT NULL DEFAULT '',
+        tcdb_url VARCHAR(580) NOT NULL DEFAULT '',
+        front_image_url VARCHAR(580) NOT NULL DEFAULT '',
+        back_image_url VARCHAR(580) NOT NULL DEFAULT '',
+        estimated_value DECIMAL(14,2) NOT NULL DEFAULT 0,
+        owned TINYINT(1) NOT NULL DEFAULT 0,
+        item_id VARCHAR(128) NOT NULL DEFAULT '',
+        sort_order INT NOT NULL DEFAULT 0,
+        INDEX idx_checklist_entries_list (checklist_id, sort_order),
+        CONSTRAINT fk_checklist_entries_list FOREIGN KEY (checklist_id) REFERENCES card_checklists(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ];
 
     for (const stmt of statements) {
@@ -408,7 +505,42 @@ class MariaDbAdapter implements SqlAdapter {
     );
     if (!colRows || colRows.length === 0) {
       await this.pool.query(
-        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]'`
+        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL`
+      );
+      await this.pool.query(
+        `UPDATE users SET enabled_collections_json = ?`,
+        [JSON.stringify(['books', 'movies', 'comics', 'cards', 'music', 'games'])]
+      );
+    }
+
+    // One-time migration to enable cards for existing MariaDB users
+    const [migRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = ?`,
+      ['migration:cards_enabled_v1']
+    );
+    if (!migRows || migRows.length === 0) {
+      const [users] = await this.pool.execute<RowDataPacket[]>(
+        'SELECT uid, enabled_collections_json FROM users'
+      );
+      for (const u of users) {
+        try {
+          const parsed = JSON.parse(String(u.enabled_collections_json || '[]'));
+          if (Array.isArray(parsed) && !parsed.includes('cards')) {
+            await this.pool.execute(
+              'UPDATE users SET enabled_collections_json = ? WHERE uid = ?',
+              [JSON.stringify([...parsed, 'cards']), String(u.uid)]
+            );
+          }
+        } catch {
+          await this.pool.execute(
+            'UPDATE users SET enabled_collections_json = ? WHERE uid = ?',
+            [JSON.stringify(['books', 'movies', 'comics', 'cards', 'music', 'games']), String(u.uid)]
+          );
+        }
+      }
+      await this.pool.execute(
+        'INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)',
+        ['migration:cards_enabled_v1', '1', new Date().toISOString()]
       );
     }
   }

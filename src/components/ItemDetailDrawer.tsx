@@ -9,6 +9,7 @@ import {
   Lock,
   Pencil,
   RefreshCw,
+  RotateCw,
   Trash2,
   TrendingUp,
   UserCheck,
@@ -24,8 +25,11 @@ import {
   STATUS_LABELS,
   ValuationHistoryEntry,
   formatMoney,
+  getSafeTcdbHref,
+  isValidCoverUrl,
 } from '../types';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
+import { scrapeTcdbCardClient } from '../lib/localSqlClient';
 import {
   clearItemSyncFlag,
   getComicVineUrl,
@@ -103,6 +107,12 @@ export function ItemDetailDrawer({
   const [marketError, setMarketError] = useState('');
   const [marketMsg, setMarketMsg] = useState('');
 
+  // Trading card flip & TCDB valuation state
+  const [cardFlipped, setCardFlipped] = useState(false);
+  const [tcdbBusy, setTcdbBusy] = useState(false);
+  const [tcdbMsg, setTcdbMsg] = useState('');
+  const [tcdbErr, setTcdbErr] = useState('');
+
   useEffect(() => {
     setShowLoanForm(false);
     setBorrowerName('');
@@ -118,6 +128,10 @@ export function ItemDetailDrawer({
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
+    setCardFlipped(false);
+    setTcdbBusy(false);
+    setTcdbMsg('');
+    setTcdbErr('');
     setMarketMsg('');
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
       decryptString(item.encryptedPrivateNotes, encryptionPassphrase)
@@ -371,14 +385,82 @@ export function ItemDetailDrawer({
         </div>
 
         <div className="grid grid-cols-12 gap-5 items-start">
-          <div className="col-span-5 rounded-xl overflow-hidden border border-[#252B36]">
-            <CoverArtwork
-              title={item.title}
-              creator={item.creator}
-              collectionType={item.collectionType}
-              coverUrl={item.coverUrl}
-              aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
-            />
+          <div className="col-span-5 space-y-2">
+            {(() => {
+              const backUrl =
+                item.collectionType === 'cards' && typeof item.customFields?.backCoverUrl === 'string'
+                  ? item.customFields.backCoverUrl.trim()
+                  : '';
+              const hasBothSides =
+                item.collectionType === 'cards' &&
+                Boolean(item.coverUrl && isValidCoverUrl(item.coverUrl)) &&
+                Boolean(backUrl && isValidCoverUrl(backUrl));
+
+              if (hasBothSides) {
+                return (
+                  <>
+                    <div
+                      className="[perspective:1200px] cursor-pointer"
+                      onClick={() => setCardFlipped((f) => !f)}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={cardFlipped ? 'Show front of card' : 'Show back of card'}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setCardFlipped((f) => !f);
+                        }
+                      }}
+                    >
+                      <div
+                        className={`relative aspect-[2/3] w-full transition-transform duration-500 [transform-style:preserve-3d] ${
+                          cardFlipped ? '[transform:rotateY(180deg)]' : ''
+                        }`}
+                      >
+                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#252B36] [backface-visibility:hidden]">
+                          <CoverArtwork
+                            title={item.title}
+                            creator={item.creator}
+                            collectionType="cards"
+                            coverUrl={item.coverUrl}
+                            aspect="portrait"
+                          />
+                        </div>
+                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#D99B26]/50 [backface-visibility:hidden] [transform:rotateY(180deg)]">
+                          <CoverArtwork
+                            title={`${item.title} (Back)`}
+                            creator={item.creator}
+                            collectionType="cards"
+                            coverUrl={backUrl}
+                            aspect="portrait"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCardFlipped((f) => !f)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5 text-[#D99B26]" />
+                      {cardFlipped ? 'Flip to Front' : 'Flip to Back'}
+                    </button>
+                  </>
+                );
+              }
+
+              return (
+                <div className="rounded-xl overflow-hidden border border-[#252B36]">
+                  <CoverArtwork
+                    title={item.title}
+                    creator={item.creator}
+                    collectionType={item.collectionType}
+                    coverUrl={item.coverUrl || backUrl}
+                    aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
+                  />
+                </div>
+              );
+            })()}
           </div>
           <div className="col-span-7 space-y-4">
             <div className="space-y-1">
@@ -453,30 +535,97 @@ export function ItemDetailDrawer({
           />
 
           {canEdit && onSyncSave && (
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              {marketMsg ? (
-                <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  {marketMsg}
-                </p>
-              ) : (
-                <span className="text-[11px] text-[#667085]">
-                  Live quotes via PriceCharting, Discogs &amp; eBay
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={marketLoading}
-                onClick={() => void handleFetchMarketValue()}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D99B26] hover:text-[#E6AC3C] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {marketLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <div className="space-y-2 pt-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {marketMsg ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    {marketMsg}
+                  </p>
+                ) : tcdbMsg ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    {tcdbMsg}
+                  </p>
+                ) : tcdbErr ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs text-rose-400">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    {tcdbErr}
+                  </p>
                 ) : (
-                  <TrendingUp className="w-3.5 h-3.5" />
+                  <span className="text-[11px] text-[#667085]">
+                    {item.collectionType === 'cards'
+                      ? 'Live quotes via TCDB & eBay'
+                      : 'Live quotes via PriceCharting, Discogs & eBay'}
+                  </span>
                 )}
-                Check Market Value
-              </button>
+                <div className="flex items-center gap-3">
+                  {item.collectionType === 'cards' &&
+                    typeof item.customFields?.tcdbUrl === 'string' &&
+                    getSafeTcdbHref(item.customFields.tcdbUrl) && (
+                      <button
+                        type="button"
+                        disabled={tcdbBusy}
+                        onClick={async () => {
+                          const savedUrl = String(item.customFields?.tcdbUrl || '');
+                          setTcdbBusy(true);
+                          setTcdbMsg('');
+                          setTcdbErr('');
+                          try {
+                            const scraped = await scrapeTcdbCardClient(savedUrl);
+                            const nextCustom = { ...(item.customFields || {}) };
+                            if (!nextCustom.backCoverUrl && scraped.backImageUrl) {
+                              nextCustom.backCoverUrl = scraped.backImageUrl;
+                            }
+                            if (!nextCustom.series && scraped.series) nextCustom.series = scraped.series;
+                            if (!nextCustom.cardNumber && scraped.cardNumber) nextCustom.cardNumber = scraped.cardNumber;
+                            const nextVal = scraped.estimatedValue > 0 ? scraped.estimatedValue : item.currentValue;
+                            await onSyncSave(
+                              {
+                                ...item,
+                                coverUrl: item.coverUrl || scraped.frontImageUrl || '',
+                                currentValue: nextVal,
+                                customFields: nextCustom,
+                                updatedAt: new Date().toISOString(),
+                              },
+                              scraped.estimatedValue > 0 ? 'TCDB Valuation' : undefined
+                            );
+                            setTcdbMsg(
+                              scraped.estimatedValue > 0
+                                ? `Updated TCDB value to ${formatMoney(scraped.estimatedValue, currency)}.`
+                                : 'Checked TCDB (no listed price found).'
+                            );
+                          } catch (err) {
+                            setTcdbErr(err instanceof Error ? err.message : 'TCDB refresh failed.');
+                          } finally {
+                            setTcdbBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E6AC3C] hover:text-[#F5C556] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {tcdbBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        Refresh TCDB Value
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    disabled={marketLoading}
+                    onClick={() => void handleFetchMarketValue()}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D99B26] hover:text-[#E6AC3C] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {marketLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <TrendingUp className="w-3.5 h-3.5" />
+                    )}
+                    Check Market Value
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -701,6 +850,38 @@ export function ItemDetailDrawer({
                   )}
                 </dd>
               </div>
+            )}
+            {item.collectionType === 'cards' && (
+              <>
+                {typeof item.customFields?.series === 'string' && item.customFields.series.trim() && (
+                  <div>
+                    <dt className="text-xs text-[#98A2B3]">Set / Series</dt>
+                    <dd className="text-[#F1F3F5]">{item.customFields.series}</dd>
+                  </div>
+                )}
+                {item.customFields?.cardNumber !== undefined && String(item.customFields.cardNumber).trim() !== '' && (
+                  <div>
+                    <dt className="text-xs text-[#98A2B3]">Card #</dt>
+                    <dd className="font-mono tabular-nums text-[#F1F3F5]">#{String(item.customFields.cardNumber)}</dd>
+                  </div>
+                )}
+                {typeof item.customFields?.tcdbUrl === 'string' && getSafeTcdbHref(item.customFields.tcdbUrl) && (
+                  <div className="col-span-2">
+                    <dt className="text-xs text-[#98A2B3]">TCDB Source</dt>
+                    <dd>
+                      <a
+                        href={getSafeTcdbHref(item.customFields.tcdbUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-[#D99B26] hover:text-[#E6AC3C] break-all"
+                      >
+                        View on TCDB
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    </dd>
+                  </div>
+                )}
+              </>
             )}
             {relevantDefs.map((def) => {
               const val = item.customFields?.[def.fieldKey];

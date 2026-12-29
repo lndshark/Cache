@@ -453,7 +453,7 @@ export function CsvImportModal({
                         onChange={(e) => setCollectionType(e.target.value as CollectionType)}
                         className="px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
                       >
-                        {(['comics', 'books', 'movies', 'music', 'games'] as CollectionType[]).map((t) => (
+                        {(['comics', 'cards', 'books', 'movies', 'music', 'games'] as CollectionType[]).map((t) => (
                           <option key={t} value={t}>
                             {COLLECTION_META[t].label}
                           </option>

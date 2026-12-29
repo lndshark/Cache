@@ -11,6 +11,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  ListChecks,
   Plus,
   ScanBarcode,
   Search,
@@ -36,6 +37,8 @@ import { CoverArtwork } from './CoverArtwork';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
+import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
+import { CardChecklistsView } from './CardChecklistsView';
 
 interface CollectionBrowserProps {
   items: CollectionItem[];
@@ -46,8 +49,12 @@ interface CollectionBrowserProps {
   viewLayout: ViewLayout;
   canEdit: boolean;
   isSeeding: boolean;
+  familyId?: string;
+  ownerId?: string;
+  isSqlMode?: boolean;
   onViewLayoutChange: (layout: ViewLayout) => void;
   onSelectItem: (item: CollectionItem) => void;
+  onSaveItem?: (item: CollectionItem, isNew: boolean) => Promise<void>;
   onOpenAdd: () => void;
   onOpenScanner: () => void;
   onLoadSamples: () => void;
@@ -66,8 +73,12 @@ export function CollectionBrowser({
   viewLayout,
   canEdit,
   isSeeding,
+  familyId = 'local_vault',
+  ownerId = 'local_owner',
+  isSqlMode = false,
   onViewLayoutChange,
   onSelectItem,
+  onSaveItem,
   onOpenAdd,
   onOpenScanner,
   onLoadSamples,
@@ -81,6 +92,7 @@ export function CollectionBrowser({
   const [locationFilter, setLocationFilter] = useState('all');
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
+  const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -92,6 +104,9 @@ export function CollectionBrowser({
 
   const showComicGrouping = activeCollection === 'comics' && !wishlistOnly;
   const isComicsGrouped = showComicGrouping && comicGroupMode !== 'none';
+  const showCardGrouping = activeCollection === 'cards' && !wishlistOnly;
+  const isCardChecklists = showCardGrouping && cardGroupMode === 'checklists';
+  const isCardsGrouped = showCardGrouping && cardGroupMode !== 'none' && cardGroupMode !== 'checklists';
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -103,6 +118,9 @@ export function CollectionBrowser({
     setSelectedIds(new Set());
     if (activeCollection !== 'comics' || wishlistOnly) {
       setComicGroupMode('none');
+    }
+    if (activeCollection !== 'cards' || wishlistOnly) {
+      setCardGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
 
@@ -549,6 +567,43 @@ export function CollectionBrowser({
               })}
             </div>
           )}
+          {showCardGrouping && (
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+              role="tablist"
+              aria-label="Group cards view"
+            >
+              {(
+                [
+                  { id: 'none', label: 'Cards', icon: LayoutGrid },
+                  { id: 'set', label: 'By Set', icon: Layers },
+                  { id: 'category', label: 'Categories', icon: FolderKanban },
+                  { id: 'publisher', label: 'Manufacturers', icon: Building2 },
+                  { id: 'checklists', label: 'Checklists', icon: ListChecks },
+                ] as const
+              ).map((tab) => {
+                const active = cardGroupMode === tab.id;
+                const TabIcon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setCardGroupMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D99B26]/15 text-[#E6AC3C] border border-[#D99B26]/45'
+                        : 'text-[#98A2B3] hover:text-[#F1F3F5] border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -771,8 +826,20 @@ export function CollectionBrowser({
         </div>
       )}
 
-      {/* Empty State */}
-      {scopedItems.length === 0 ? (
+      {/* Checklists View (available even before cards exist in the vault) */}
+      {isCardChecklists && onSaveItem ? (
+        <CardChecklistsView
+          items={items}
+          familyId={familyId}
+          ownerId={ownerId}
+          currency={currency}
+          canEdit={canEdit}
+          isSqlMode={isSqlMode}
+          onSaveCardItem={onSaveItem}
+          onSelectItem={onSelectItem}
+        />
+      ) : /* Empty State */
+      scopedItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#2C3340] bg-[#151920]/60 py-16 px-6 text-center space-y-5">
           <div className="space-y-1.5 max-w-md mx-auto">
             <h3 className="font-display text-lg font-semibold text-[#F1F3F5]">
@@ -834,6 +901,13 @@ export function CollectionBrowser({
           onSelectItem={onSelectItem}
           onToggleSelectItem={toggleItemSelected}
           onToggleSelectMany={toggleSelectMany}
+        />
+      ) : isCardsGrouped ? (
+        <CardsGroupedView
+          items={filteredItems}
+          mode={cardGroupMode as Exclude<CardGroupMode, 'none' | 'checklists'>}
+          currency={currency}
+          onSelectItem={onSelectItem}
         />
       ) : viewLayout === 'grid' ? (
         /* Grid View */

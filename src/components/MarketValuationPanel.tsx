@@ -38,7 +38,7 @@ export interface MarketValuationResult {
 }
 
 export interface MarketValuationParams {
-  type: 'books' | 'movies' | 'comics' | 'music' | 'games';
+  type: 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
   query: string;
   barcode?: string;
   condition?: string;

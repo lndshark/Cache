@@ -42,6 +42,7 @@ export function ReportsView({
   const populatedTypes = useMemo(() => {
     const types: Array<{ type: CollectionType; label: string; count: number }> = [
       { type: 'comics', label: 'Comics', count: 0 },
+      { type: 'cards', label: 'Cards', count: 0 },
       { type: 'music', label: 'Albums', count: 0 },
       { type: 'books', label: 'Books', count: 0 },
       { type: 'games', label: 'Games', count: 0 },

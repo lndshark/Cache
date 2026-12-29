@@ -45,7 +45,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-type CollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
+type CollectionType = 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
 
 interface MetadataCandidate {
   title: string;
@@ -66,7 +66,7 @@ interface MetadataCandidate {
   notes?: string;
 }
 
-const ALLOWED_TYPES = new Set<CollectionType>(['books', 'movies', 'comics', 'music', 'games']);
+const ALLOWED_TYPES = new Set<CollectionType>(['books', 'movies', 'comics', 'cards', 'music', 'games']);
 
 const CONDITION_MULTIPLIER: Record<string, number> = {
   mint: 1.35,
@@ -81,6 +81,7 @@ const BASELINE_VALUES: Record<CollectionType, number> = {
   books: 22,
   movies: 24,
   comics: 18,
+  cards: 12,
   music: 32,
   games: 55,
 };
@@ -946,6 +947,7 @@ async function startServer() {
     books: { max: 3, windowMs: 2000 },
     movies: { max: 4, windowMs: 2000 },
     comics: { max: 4, windowMs: 2000 }, // Upstream Comic Vine calls are strictly serialized by defaultComicVineLimiter
+    cards: { max: 2, windowMs: 2000 },
     music: { max: 1, windowMs: 1000 },
     games: { max: 3, windowMs: 2000 },
   };
@@ -998,6 +1000,7 @@ async function startServer() {
           comicVineId: comicVineIdHint || undefined,
         });
       else if (type === 'games') results = await lookupGames(q, barcode, platformHint || undefined);
+      else if (type === 'cards') results = [];
 
       res.json({
         type,
