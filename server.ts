@@ -31,6 +31,7 @@ import {
   resolveCoverUploadFile,
   saveCoverUpload,
 } from './server/uploads.ts';
+import { searchIgdbGames } from './server/igdb.ts';
 import {
   buildSyncQuery,
   SyncMergeMode,
@@ -55,9 +56,13 @@ interface MetadataCandidate {
   barcode?: string;
   format?: string;
   genre?: string;
+  platform?: string;
+  platforms?: string[];
   coverUrl?: string;
   estimatedValue?: number;
   metadataSource: string;
+  externalId?: string;
+  externalIdSource?: string;
   notes?: string;
 }
 
@@ -462,10 +467,31 @@ async function lookupComics(
   return deduplicateResults(results).slice(0, 8);
 }
 
-async function lookupGames(query: string, barcode: string): Promise<MetadataCandidate[]> {
+async function lookupGames(
+  query: string,
+  barcode: string,
+  platformHint?: string
+): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const term = query || barcode;
   if (!term) return results;
+
+  // IGDB API (via Twitch OAuth2 client credentials) if configured (.env or Settings)
+  const [twitchClientId, twitchClientSecret] = await Promise.all([
+    getEffectiveProviderKey('TWITCH_CLIENT_ID'),
+    getEffectiveProviderKey('TWITCH_CLIENT_SECRET'),
+  ]);
+  if (twitchClientId && twitchClientSecret && query) {
+    try {
+      const igdbResults = await searchIgdbGames(query, twitchClientId, twitchClientSecret, {
+        barcode,
+        platform: platformHint,
+      });
+      results.push(...igdbResults);
+    } catch {
+      // Fall through to secondary game catalogs
+    }
+  }
 
   // RAWG API if server key configured (.env or Settings)
   const rawgKey = await getEffectiveProviderKey('RAWG_API_KEY');
@@ -475,14 +501,28 @@ async function lookupGames(query: string, barcode: string): Promise<MetadataCand
         `https://api.rawg.io/api/games?key=${encodeURIComponent(rawgKey)}&search=${encodeURIComponent(query)}&page_size=6`
       );
       for (const g of data?.results || []) {
+        const rawgPlatforms: string[] = Array.isArray(g.parent_platforms)
+          ? g.parent_platforms
+              .map((p: any) => sanitizeText(p?.platform?.name, 80))
+              .filter(Boolean)
+          : [];
+        const matchedPlatform =
+          platformHint && rawgPlatforms.length > 0
+            ? rawgPlatforms.find((p) =>
+                p.toLowerCase().includes(platformHint.toLowerCase()) ||
+                platformHint.toLowerCase().includes(p.toLowerCase())
+              ) || rawgPlatforms[0]
+            : rawgPlatforms[0];
         results.push({
           title: sanitizeText(g.name, 200),
-          creator: sanitizeText((g.parent_platforms || []).slice(0, 2).map((p: any) => p.platform?.name).join(' / '), 140),
+          creator: '',
           publisher: '',
           releaseYear: parseYear(g.released),
           barcode,
           format: 'Physical Edition',
           genre: sanitizeText((g.genres || []).slice(0, 2).map((x: any) => x.name).join(', '), 90),
+          platform: matchedPlatform || undefined,
+          platforms: rawgPlatforms.length > 0 ? rawgPlatforms : undefined,
           coverUrl: sanitizeImageUrl(g.background_image),
           estimatedValue: 59,
           metadataSource: 'RAWG',
@@ -596,6 +636,8 @@ async function startServer() {
       tmdb,
       discogs,
       comicvine,
+      twitchClientId,
+      twitchClientSecret,
       rawg,
       pricecharting,
       ebayClientId,
@@ -605,6 +647,8 @@ async function startServer() {
       getProviderKeyMeta('TMDB_API_KEY'),
       getProviderKeyMeta('DISCOGS_TOKEN'),
       getProviderKeyMeta('COMICVINE_API_KEY'),
+      getProviderKeyMeta('TWITCH_CLIENT_ID'),
+      getProviderKeyMeta('TWITCH_CLIENT_SECRET'),
       getProviderKeyMeta('RAWG_API_KEY'),
       getProviderKeyMeta('PRICECHARTING_API_TOKEN'),
       getProviderKeyMeta('EBAY_CLIENT_ID'),
@@ -692,6 +736,28 @@ async function startServer() {
           description: 'Issue numbers, volumes, story arcs, and publisher records.',
         },
         {
+          id: 'igdb_client_id',
+          name: 'IGDB (Twitch Client ID)',
+          collections: ['games'],
+          requiresKey: true,
+          configured: twitchClientId.configured,
+          keySource: twitchClientId.source,
+          maskedHint: twitchClientId.maskedHint,
+          envVar: 'TWITCH_CLIENT_ID',
+          description: 'Twitch Developer Client ID for IGDB video game metadata, studios, platforms, and box art (requires Client Secret below).',
+        },
+        {
+          id: 'igdb_client_secret',
+          name: 'IGDB (Twitch Client Secret)',
+          collections: ['games'],
+          requiresKey: true,
+          configured: twitchClientSecret.configured,
+          keySource: twitchClientSecret.source,
+          maskedHint: twitchClientSecret.maskedHint,
+          envVar: 'TWITCH_CLIENT_SECRET',
+          description: 'Twitch Developer Client Secret paired with your Client ID for IGDB OAuth2 authentication.',
+        },
+        {
           id: 'rawg',
           name: 'RAWG Video Games',
           collections: ['games'],
@@ -775,7 +841,7 @@ async function startServer() {
           }),
         };
       }
-      return { candidates: await lookupGames(spec.query, spec.barcode) };
+      return { candidates: await lookupGames(spec.query, spec.barcode, spec.platform) };
     },
     async () => {
       const meta = await getProviderKeyMeta('COMICVINE_API_KEY');
@@ -892,6 +958,7 @@ async function startServer() {
     const seriesHint = sanitizeText(req.query.series, 140);
     const issueHint = sanitizeText(req.query.issue, 30);
     const publisherHint = sanitizeText(req.query.publisher, 120);
+    const platformHint = sanitizeText(req.query.platform, 80);
     const comicVineIdHint = sanitizeText(req.query.comicVineId, 240);
     const yearHint = parseYear(req.query.year);
 
@@ -930,7 +997,7 @@ async function startServer() {
           publisher: publisherHint || undefined,
           comicVineId: comicVineIdHint || undefined,
         });
-      else if (type === 'games') results = await lookupGames(q, barcode);
+      else if (type === 'games') results = await lookupGames(q, barcode, platformHint || undefined);
 
       res.json({
         type,

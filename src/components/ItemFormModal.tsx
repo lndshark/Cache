@@ -11,10 +11,12 @@ import {
   CurrencyCode,
   CustomFieldDef,
   FIELD_LIMITS,
+  GAME_PLATFORMS,
   ItemStatus,
   MetadataCandidate,
   STATUS_LABELS,
   makeSafeId,
+  matchGamePlatform,
 } from '../types';
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
@@ -70,6 +72,7 @@ export function ItemFormModal({
   const [subtitle, setSubtitle] = useState('');
   const [creator, setCreator] = useState('');
   const [publisher, setPublisher] = useState('');
+  const [platform, setPlatform] = useState('');
   const [releaseYear, setReleaseYear] = useState<string>('');
   const [barcode, setBarcode] = useState('');
   const [format, setFormat] = useState('');
@@ -126,6 +129,8 @@ export function ItemFormModal({
     setNotes(initialItem?.notes || '');
     setMetadataSource(initialItem?.metadataSource || '');
     setCustomFields({ ...(initialItem?.customFields || {}) });
+    const initialPlatform = initialItem?.customFields?.platform;
+    setPlatform(typeof initialPlatform === 'string' ? initialPlatform : '');
     const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
     setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
     setShowPhotoLookup(false);
@@ -181,6 +186,12 @@ export function ItemFormModal({
     if (first.subtitle) setSubtitle(first.subtitle);
     if (first.creator) setCreator(first.creator);
     if (first.publisher) setPublisher(first.publisher);
+    if (collectionType === 'games' && (first.platform || first.platforms?.length)) {
+      const normalized = matchGamePlatform(first.platform || first.platforms?.[0]);
+      if (normalized && (!platform.trim() || !first.platforms?.some((p) => matchGamePlatform(p) === platform))) {
+        setPlatform(normalized);
+      }
+    }
     if (first.releaseYear) setReleaseYear(String(first.releaseYear));
     if (first.barcode) setBarcode(first.barcode);
     if (first.genre) setGenre(first.genre);
@@ -283,6 +294,8 @@ export function ItemFormModal({
         if (parsedCvId) {
           params.set('comicVineId', parsedCvId);
         }
+      } else if (collectionType === 'games' && platform.trim()) {
+        params.set('platform', platform.trim());
       }
       const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
       const data = await res.json();
@@ -312,6 +325,10 @@ export function ItemFormModal({
     if (candidate.subtitle) setSubtitle(candidate.subtitle);
     if (candidate.creator) setCreator(candidate.creator);
     if (candidate.publisher) setPublisher(candidate.publisher);
+    if (detectedType === 'games' && (candidate.platform || candidate.platforms?.length)) {
+      const normalized = matchGamePlatform(candidate.platform || candidate.platforms?.[0]);
+      if (normalized) setPlatform(normalized);
+    }
     if (candidate.releaseYear) setReleaseYear(String(candidate.releaseYear));
     if (candidate.barcode) setBarcode(candidate.barcode);
     if (candidate.format) setFormat(candidate.format);
@@ -387,6 +404,14 @@ export function ItemFormModal({
         nextCustomFields[COMIC_VINE_ID_KEY] = parsedCv;
       } else {
         delete nextCustomFields[COMIC_VINE_ID_KEY];
+      }
+    }
+    if (collectionType === 'games') {
+      const trimmedPlatform = platform.trim();
+      if (trimmedPlatform) {
+        nextCustomFields.platform = trimmedPlatform;
+      } else {
+        delete nextCustomFields.platform;
       }
     }
     setSaving(true);
@@ -624,7 +649,7 @@ export function ItemFormModal({
                 type="text"
                 value={creator}
                 onChange={(e) => setCreator(e.target.value)}
-                placeholder={meta.creatorLabel}
+                placeholder={collectionType === 'games' ? 'e.g. FromSoftware, Nintendo EPD' : meta.creatorLabel}
                 className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
               />
             </div>
@@ -639,6 +664,27 @@ export function ItemFormModal({
                 className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
               />
             </div>
+
+            {collectionType === 'games' && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Platform</label>
+                <select
+                  value={platform}
+                  onChange={(e) => setPlatform(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                >
+                  <option value="">Select platform…</option>
+                  {platform && !GAME_PLATFORMS.some((p) => p === platform) && (
+                    <option value={platform}>{platform}</option>
+                  )}
+                  {GAME_PLATFORMS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Barcode / ISBN / UPC</label>

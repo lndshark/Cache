@@ -3,6 +3,7 @@ import {
   CollectionType,
   FIELD_LIMITS,
   MetadataCandidate,
+  matchGamePlatform,
 } from '../types';
 
 export type SyncScope = 'missing_any' | 'missing_cover' | 'all';
@@ -183,6 +184,7 @@ export interface SyncQuerySpec {
   issue?: string;
   year?: number;
   publisher?: string;
+  platform?: string;
   comicVineId?: string;
 }
 
@@ -270,6 +272,12 @@ export function buildSyncQuery(item: CollectionItem): SyncQuerySpec {
   if (item.collectionType === 'movies') {
     const query = [rawTitle, item.releaseYear || ''].filter(Boolean).join(' ').slice(0, 120);
     return { query, barcode };
+  }
+
+  if (item.collectionType === 'games') {
+    const rawPlatform = item.customFields?.platform;
+    const platform = typeof rawPlatform === 'string' && rawPlatform.trim() ? rawPlatform.trim() : undefined;
+    return { query: rawTitle.slice(0, 120), barcode, platform };
   }
 
   return { query: rawTitle.slice(0, 120), barcode };
@@ -479,6 +487,20 @@ export function mergeCandidateIntoItem(
     }
   }
 
+  if (item.collectionType === 'games' && (candidate.platform || candidate.platforms?.length)) {
+    const incomingPlatform = matchGamePlatform(candidate.platform || candidate.platforms?.[0]).slice(0, 80);
+    const currentPlatform =
+      typeof item.customFields?.platform === 'string' ? item.customFields.platform.trim() : '';
+    if (incomingPlatform && (mode === 'overwrite' ? incomingPlatform !== currentPlatform : !currentPlatform)) {
+      const cf: Record<string, string | number | boolean> = { ...(next.customFields || {}) };
+      if ('platform' in cf || Object.keys(cf).length < FIELD_LIMITS.customFieldsMax) {
+        cf.platform = incomingPlatform;
+        next.customFields = cf;
+        changed.push('platform');
+      }
+    }
+  }
+
   if (changed.length > 0) {
     next.metadataSource = (candidate.metadataSource || item.metadataSource || 'Metadata Sync').slice(
       0,
@@ -582,7 +604,7 @@ export async function lookupMetadataWithBackoff(
   signal?: AbortSignal,
   onWait?: (seconds: number, reason: string) => void
 ): Promise<SyncLookupResult> {
-  const { query, barcode, series, issue, year, publisher, comicVineId } = buildSyncQuery(item);
+  const { query, barcode, series, issue, year, publisher, platform, comicVineId } = buildSyncQuery(item);
   if (!query && !barcode && !series && !comicVineId) {
     return { status: 'ok', candidates: [] };
   }
@@ -594,6 +616,7 @@ export async function lookupMetadataWithBackoff(
   if (issue) params.set('issue', issue);
   if (year) params.set('year', String(year));
   if (publisher) params.set('publisher', publisher);
+  if (platform) params.set('platform', platform);
   if (comicVineId) params.set('comicVineId', comicVineId);
 
   const maxAttempts = 3;

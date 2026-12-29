@@ -153,6 +153,8 @@ export interface MetadataCandidate {
   barcode?: string;
   format?: string;
   genre?: string;
+  platform?: string;
+  platforms?: string[];
   coverUrl?: string;
   estimatedValue?: number;
   metadataSource: string;
@@ -225,13 +227,115 @@ export const COLLECTION_META: Record<
   games: {
     label: 'Video Games',
     singular: 'Game',
-    creatorLabel: 'Platform / Studio',
+    creatorLabel: 'Studio',
     publisherLabel: 'Publisher',
     defaultFormat: 'Physical Cartridge',
     formats: ['Physical Cartridge', 'Disc (PS5)', 'Disc (Xbox)', 'Collector Edition', 'Retro CIB', 'Digital Key'],
     accentHex: '#34D399',
   },
 };
+
+export const GAME_PLATFORMS = [
+  'Nintendo Switch 2',
+  'Nintendo Switch',
+  'PlayStation 5',
+  'PlayStation 4',
+  'PlayStation 3',
+  'PlayStation 2',
+  'PlayStation (PS1)',
+  'PlayStation Vita',
+  'PlayStation Portable (PSP)',
+  'Xbox Series X/S',
+  'Xbox One',
+  'Xbox 360',
+  'Xbox',
+  'PC (Windows)',
+  'Steam Deck',
+  'macOS',
+  'Linux',
+  'Nintendo 3DS',
+  'Nintendo DS',
+  'Game Boy Advance',
+  'Game Boy Color',
+  'Game Boy',
+  'Wii U',
+  'Wii',
+  'Nintendo GameCube',
+  'Nintendo 64',
+  'Super Nintendo (SNES)',
+  'Nintendo Entertainment System (NES)',
+  'Sega Dreamcast',
+  'Sega Saturn',
+  'Sega Genesis / Mega Drive',
+  'Sega Game Gear',
+  'Sega Master System',
+  'Atari 2600',
+  'Atari 7800',
+  'Neo Geo',
+  'TurboGrafx-16 / PC Engine',
+  'VR / Meta Quest',
+  'iOS',
+  'Android',
+  'Other',
+] as const;
+
+const PLATFORM_ALIASES: Array<[RegExp, (typeof GAME_PLATFORMS)[number]]> = [
+  [/switch\s*2/i, 'Nintendo Switch 2'],
+  [/\bnintendo\s*switch\b|\bswitch\b/i, 'Nintendo Switch'],
+  [/\bps\s*5\b|playstation\s*5/i, 'PlayStation 5'],
+  [/\bps\s*4\b|playstation\s*4/i, 'PlayStation 4'],
+  [/\bps\s*3\b|playstation\s*3/i, 'PlayStation 3'],
+  [/\bps\s*2\b|playstation\s*2/i, 'PlayStation 2'],
+  [/\bps\s*1\b|\bpsx\b|playstation\s*\(ps1\)|^playstation$/i, 'PlayStation (PS1)'],
+  [/ps\s*vita|playstation\s*vita/i, 'PlayStation Vita'],
+  [/\bpsp\b|playstation\s*portable/i, 'PlayStation Portable (PSP)'],
+  [/xbox\s*series/i, 'Xbox Series X/S'],
+  [/xbox\s*one/i, 'Xbox One'],
+  [/xbox\s*360/i, 'Xbox 360'],
+  [/^xbox$/i, 'Xbox'],
+  [/steam\s*deck/i, 'Steam Deck'],
+  [/\bpc\b|microsoft\s*windows|\bwindows\b/i, 'PC (Windows)'],
+  [/\bmac\b|macos|os\s*x/i, 'macOS'],
+  [/\blinux\b/i, 'Linux'],
+  [/\b3ds\b|nintendo\s*3ds/i, 'Nintendo 3DS'],
+  [/\bnds\b|nintendo\s*ds\b/i, 'Nintendo DS'],
+  [/game\s*boy\s*advance|\bgba\b/i, 'Game Boy Advance'],
+  [/game\s*boy\s*color|\bgbc\b/i, 'Game Boy Color'],
+  [/^game\s*boy$/i, 'Game Boy'],
+  [/wii\s*u/i, 'Wii U'],
+  [/\bwii\b/i, 'Wii'],
+  [/gamecube/i, 'Nintendo GameCube'],
+  [/nintendo\s*64|\bn64\b/i, 'Nintendo 64'],
+  [/super\s*nintendo|\bsnes\b|super\s*famicom/i, 'Super Nintendo (SNES)'],
+  [/nintendo\s*entertainment\s*system|\bnes\b|famicom/i, 'Nintendo Entertainment System (NES)'],
+  [/dreamcast/i, 'Sega Dreamcast'],
+  [/sega\s*saturn|\bsaturn\b/i, 'Sega Saturn'],
+  [/genesis|mega\s*drive/i, 'Sega Genesis / Mega Drive'],
+  [/game\s*gear/i, 'Sega Game Gear'],
+  [/master\s*system/i, 'Sega Master System'],
+  [/atari\s*2600/i, 'Atari 2600'],
+  [/atari\s*7800/i, 'Atari 7800'],
+  [/neo\s*geo/i, 'Neo Geo'],
+  [/turbografx|pc\s*engine/i, 'TurboGrafx-16 / PC Engine'],
+  [/meta\s*quest|oculus|\bvr\b|psvr/i, 'VR / Meta Quest'],
+  [/\bios\b|iphone|ipad/i, 'iOS'],
+  [/\bandroid\b/i, 'Android'],
+];
+
+/**
+ * Normalizes an external provider platform name (e.g. from IGDB or RAWG) to a canonical
+ * entry in GAME_PLATFORMS when recognized, or preserves the cleaned raw label otherwise.
+ */
+export function matchGamePlatform(raw?: string): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  const exact = GAME_PLATFORMS.find((p) => p.toLowerCase() === cleaned.toLowerCase());
+  if (exact) return exact;
+  for (const [pattern, canonical] of PLATFORM_ALIASES) {
+    if (pattern.test(cleaned)) return canonical;
+  }
+  return cleaned;
+}
 
 export const CONDITION_LABELS: Record<ConditionGrade, string> = {
   mint: 'Mint',
