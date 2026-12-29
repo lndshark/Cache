@@ -965,8 +965,8 @@ export function mergeChecklistEntries(
  * On ViewCard.cfm pages it also captures the loaded front & back card images directly
  * from the browser as compact JPEG data URLs so Cache stores them locally (no hotlinking).
  */
-export const CACHE_TCDB_BOOKMARKLET =
-  `javascript:(function(){` +
+const CACHE_TCDB_BOOKMARKLET_JS =
+  `(function(){try{` +
   `var h=location.hostname.toLowerCase();` +
   `if(h!=='tcdb.com'&&h!=='www.tcdb.com'){alert('Open a tcdb.com card or checklist page first.');return;}` +
   `function txt(el){return el?(el.textContent||'').replace(/\\s+/g,' ').trim():'';}` +
@@ -974,10 +974,26 @@ export const CACHE_TCDB_BOOKMARKLET =
   `function sameOrigin(u){if(!u)return '';try{var a=new URL(u,location.origin);var ah=a.hostname.toLowerCase();if(ah!=='tcdb.com'&&ah!=='www.tcdb.com')return '';a.protocol=location.protocol;a.host=location.host;return a.toString();}catch(e){return '';}}` +
   `function price(s){var m=(s||'').match(/\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/);return m?parseFloat(m[1].replace(/,/g,''))||0:0;}` +
   `function dlJson(str,name){try{var bl=new Blob([str],{type:'application/json'});var u=URL.createObjectURL(bl);var a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u);},1500);return true;}catch(e){return false;}}` +
-  `function execCopy(str){try{var ta=document.createElement('textarea');ta.value=str;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:0;top:0;width:2em;height:2em;padding:0;border:0;outline:0;background:transparent;color:transparent;z-index:-1;';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,str.length);var ok=document.execCommand('copy');ta.remove();return !!ok;}catch(e){return false;}}` +
+  `function execCopy(str){try{var ta=document.createElement('textarea');ta.value=str;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:0;top:0;width:2em;height:2em;border:0;outline:0;background:transparent;color:transparent;z-index:-1';document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,str.length);var ok=document.execCommand('copy');ta.remove();return !!ok;}catch(e){return false;}}` +
   `function writeClip(str,onOk,onErr){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(str).then(onOk,function(){if(execCopy(str))onOk();else onErr();});}else if(execCopy(str)){onOk();}else{onErr();}}` +
-  `function removePanel(){var old=document.getElementById('cache-tcdb-panel');if(old)old.remove();}` +
-  `function showPanel(msg,jsonStr,btnLabel,fileName){removePanel();var d=document.createElement('div');d.id='cache-tcdb-panel';d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;max-width:360px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 14px;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.6);';var p=document.createElement('div');p.textContent=msg;p.style.cssText='margin-bottom:8px;font-weight:600;';d.appendChild(p);var row=document.createElement('div');row.style.cssText='display:flex;gap:6px;flex-wrap:wrap;align-items:center;';if(jsonStr){var b=document.createElement('button');b.type='button';b.textContent=btnLabel||'Copy to Cache';b.style.cssText='flex:1;padding:7px 10px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px/1 system-ui,sans-serif;cursor:pointer;';b.onclick=function(){writeClip(jsonStr,function(){p.textContent='Copied! Switch to Cache and click Paste Bookmarklet.';b.textContent='Copied';},function(){p.textContent='Copy blocked - press Ctrl+C / Cmd+C below or click Save .json:';var tx=d.querySelector('textarea')||document.createElement('textarea');tx.value=jsonStr;tx.readOnly=true;tx.style.cssText='width:100%;height:70px;margin-top:8px;background:#0D0F12;color:#F1F3F5;border:1px solid #2C3340;border-radius:6px;font:11px monospace;';if(!tx.parentNode)d.appendChild(tx);tx.focus();tx.select();tx.setSelectionRange(0,jsonStr.length);});};row.appendChild(b);var sbtn=document.createElement('button');sbtn.type='button';sbtn.textContent='Save .json';sbtn.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#F1F3F5;font:600 12px/1 system-ui,sans-serif;cursor:pointer;';sbtn.onclick=function(){dlJson(jsonStr,fileName||'cache-tcdb.json');p.textContent='Saved '+(fileName||'cache-tcdb.json')+'! Select it via Import Saved HTML in Cache.';};row.appendChild(sbtn);}var x=document.createElement('button');x.type='button';x.textContent='Close';x.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#98A2B3;font:600 12px/1 system-ui,sans-serif;cursor:pointer;';x.onclick=removePanel;row.appendChild(x);d.appendChild(row);document.body.appendChild(d);}` +
+  `function showPanel(msg,jsonStr,btnLabel,fileName){` +
+  `var old=document.getElementById('cache-tcdb-panel');if(old)old.remove();` +
+  `var d=document.createElement('div');d.id='cache-tcdb-panel';` +
+  `d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;max-width:360px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 14px;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.6)';` +
+  `var p=document.createElement('div');p.textContent=msg;p.style.cssText='margin-bottom:8px;font-weight:600';d.appendChild(p);` +
+  `var row=document.createElement('div');row.style.cssText='display:flex;gap:6px;flex-wrap:wrap;align-items:center';` +
+  `if(jsonStr){` +
+  `var b=document.createElement('button');b.type='button';b.textContent=btnLabel||'Copy to Cache';` +
+  `b.style.cssText='flex:1;padding:7px 10px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px system-ui,sans-serif;cursor:pointer';` +
+  `b.onclick=function(){writeClip(jsonStr,function(){p.textContent='Copied! Switch to Cache and click Paste Bookmarklet.';b.textContent='Copied';},function(){p.textContent='Copy blocked - press Ctrl+C / Cmd+C below or click Save .json:';var tx=d.querySelector('textarea')||document.createElement('textarea');tx.value=jsonStr;tx.readOnly=true;tx.style.cssText='width:100%;height:70px;margin-top:8px;background:#0D0F12;color:#F1F3F5;border:1px solid #2C3340;border-radius:6px;font:11px monospace';if(!tx.parentNode)d.appendChild(tx);tx.focus();tx.select();tx.setSelectionRange(0,jsonStr.length);});};` +
+  `row.appendChild(b);` +
+  `var sbtn=document.createElement('button');sbtn.type='button';sbtn.textContent='Save .json';` +
+  `sbtn.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#F1F3F5;font:600 12px system-ui,sans-serif;cursor:pointer';` +
+  `sbtn.onclick=function(){dlJson(jsonStr,fileName||'cache-tcdb.json');p.textContent='Saved '+(fileName||'cache-tcdb.json')+'! Select it via Import HTML / JSON in Cache.';};` +
+  `row.appendChild(sbtn);}` +
+  `var x=document.createElement('button');x.type='button';x.textContent='Close';` +
+  `x.style.cssText='padding:7px 10px;border-radius:8px;border:1px solid #2C3340;background:#1C212A;color:#98A2B3;font:600 12px system-ui,sans-serif;cursor:pointer';` +
+  `x.onclick=function(){d.remove();};row.appendChild(x);d.appendChild(row);document.body.appendChild(d);}` +
   `function copyNow(obj,msg,fileName){var s=JSON.stringify(obj);writeClip(s,function(){showPanel(msg,s,'Copy Again',fileName);},function(){showPanel('Click Copy below or Save .json to import into Cache:',s,'Copy to Cache',fileName);});}` +
   `function grab(imgEl){try{if(!imgEl||!imgEl.complete||!imgEl.naturalWidth)return '';var maxW=480;var w=imgEl.naturalWidth,ht=imgEl.naturalHeight;var sc=w>maxW?maxW/w:1;var cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(w*sc));cv.height=Math.max(1,Math.round(ht*sc));var ctx=cv.getContext('2d');if(!ctx)return '';ctx.fillStyle='#0D0F12';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(imgEl,0,0,cv.width,cv.height);var du=cv.toDataURL('image/jpeg',0.8);if(du.length>=400000)du=cv.toDataURL('image/jpeg',0.6);return du.length<900000?du:'';}catch(e){return '';}}` +
   `function loadCap(url){var so=sameOrigin(url);return new Promise(function(res){if(!so){res('');return;}var done=false;var im=new Image();var t=setTimeout(function(){if(!done){done=true;res('');}},3500);im.onload=function(){if(!done){done=true;clearTimeout(t);res(grab(im));}};im.onerror=function(){if(!done){done=true;clearTimeout(t);res('');}};im.src=so;});}` +
@@ -1032,4 +1048,6 @@ export const CACHE_TCDB_BOOKMARKLET =
   `if(!cards.length){showPanel('Cache: No cards found on this page. Open a Checklist.cfm or ViewCard.cfm page.','','','');return;}` +
   `var ct=(txt(document.querySelector('h1'))||document.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist\\s*$/i,'').trim();` +
   `copyNow({source:'cache-tcdb-bookmarklet',kind:'checklist',checklist:{title:ct,seriesUrl:location.href,cards:cards}},'Cache: Copied '+cards.length+' cards from "'+ct+'"!','cache-tcdb-checklist.json');` +
-  `})();`;
+  `}catch(err){alert('Cache bookmarklet error: '+(err&&err.message?err.message:err));}})();`;
+
+export const CACHE_TCDB_BOOKMARKLET = `javascript:${encodeURIComponent(CACHE_TCDB_BOOKMARKLET_JS)}`;
