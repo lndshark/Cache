@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   CheckSquare,
+  ClipboardPaste,
+  Copy,
+  Database,
   ExternalLink,
+  FileCode2,
+  FileSpreadsheet,
+  Globe,
   ListChecks,
   Loader2,
   Plus,
@@ -11,6 +18,7 @@ import {
   Search,
   Square,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -19,6 +27,7 @@ import {
   CollectionItem,
   CurrencyCode,
   formatMoney,
+  getSafeCardSourceHref,
   getSafeTcdbHref,
   isValidTcdbUrl,
   makeSafeId,
@@ -27,10 +36,22 @@ import {
   createLocalChecklist,
   deleteLocalChecklist,
   fetchLocalChecklists,
+  fetchTcgChecklistClient,
   scrapeTcdbCardClient,
   scrapeTcdbChecklistClient,
+  searchTcgSetsClient,
+  TcgProvider,
+  TcgSetSummary,
   updateLocalChecklistEntry,
 } from '../lib/localSqlClient';
+import {
+  CACHE_TCDB_BOOKMARKLET,
+  ImportedChecklistEntry,
+  mergeChecklistEntries,
+  parseBookmarkletJson,
+  parseTabularChecklistText,
+  parseTcdbChecklistHtmlClient,
+} from '../lib/cardImport';
 import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface CardChecklistsViewProps {
@@ -44,7 +65,15 @@ interface CardChecklistsViewProps {
   onSelectItem: (item: CollectionItem) => void;
 }
 
+type ImportMode = 'html' | 'bookmarklet' | 'table' | 'tcg' | 'tcdb_url';
+
 const LOCAL_STORAGE_KEY = 'cache_card_checklists_v1';
+
+const TCG_PROVIDER_META: Array<{ id: TcgProvider; label: string; placeholder: string }> = [
+  { id: 'scryfall', label: 'Magic (Scryfall)', placeholder: 'Search Magic sets (e.g. Alpha, Foundations, MH3)…' },
+  { id: 'pokemon', label: 'Pokémon TCG', placeholder: 'Search Pokémon sets (e.g. Base, 151, Surging Sparks)…' },
+  { id: 'yugioh', label: 'Yu-Gi-Oh!', placeholder: 'Search Yu-Gi-Oh! sets (e.g. Legend of Blue Eyes, LOB)…' },
+];
 
 function loadBrowserChecklists(): CardChecklist[] {
   try {
@@ -65,60 +94,6 @@ function saveBrowserChecklists(lists: CardChecklist[]): void {
   }
 }
 
-function parseManualLinesClient(raw: string): CardChecklistEntry[] {
-  const lines = raw
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 1000);
-
-  return lines.map((line, i) => {
-    const parts = line.split(/\s*(?:\t|\s+[-–—]\s+|\s*\|\s*|\s*,\s*)\s*/).filter(Boolean);
-    let cardNumber = '';
-    let player = '';
-    let team = '';
-    let notes = '';
-    if (parts.length >= 2) {
-      const leadMatch = parts[0].match(/^#?([A-Za-z0-9\-./]{1,12})\s+(.+)$/);
-      if (leadMatch) {
-        cardNumber = leadMatch[1];
-        player = leadMatch[2];
-        team = parts[1];
-        if (parts[2]) notes = parts.slice(2).join(', ');
-      } else {
-        cardNumber = parts[0].replace(/^#/, '');
-        player = parts[1];
-        if (parts[2]) team = parts[2];
-        if (parts[3]) notes = parts.slice(3).join(', ');
-      }
-    } else {
-      const m = line.match(/^#?([A-Za-z0-9\-./]{1,12})\s+(.+)$/);
-      if (m) {
-        cardNumber = m[1];
-        player = m[2];
-      } else {
-        player = line;
-      }
-    }
-    return {
-      id: makeSafeId('che'),
-      checklistId: '',
-      cardNumber,
-      title: cardNumber ? `${player} #${cardNumber}` : player,
-      player,
-      team,
-      notes,
-      tcdbUrl: '',
-      frontImageUrl: '',
-      backImageUrl: '',
-      estimatedValue: 0,
-      owned: false,
-      itemId: '',
-      sortOrder: i,
-    };
-  });
-}
-
 export function CardChecklistsView({
   items,
   familyId,
@@ -136,6 +111,7 @@ export function CardChecklistsView({
 
   // Create checklist modal state
   const [createOpen, setCreateOpen] = useState(false);
+  const [importMode, setImportMode] = useState<ImportMode>('html');
   const [tcdbUrl, setTcdbUrl] = useState('');
   const [scraping, setScraping] = useState(false);
   const [savingList, setSavingList] = useState(false);
@@ -144,23 +120,30 @@ export function CardChecklistsView({
   const [draftSport, setDraftSport] = useState('');
   const [draftYear, setDraftYear] = useState('');
   const [draftSeriesUrl, setDraftSeriesUrl] = useState('');
-  const [draftEntries, setDraftEntries] = useState<
-    Array<{
-      cardNumber: string;
-      title: string;
-      player: string;
-      team: string;
-      notes: string;
-      tcdbUrl: string;
-      frontImageUrl: string;
-      backImageUrl: string;
-      estimatedValue: number;
-    }>
-  >([]);
-  const [showManual, setShowManual] = useState(false);
-  const [manualText, setManualText] = useState('');
+  const [draftEntries, setDraftEntries] = useState<ImportedChecklistEntry[]>([]);
   const [createMsg, setCreateMsg] = useState('');
   const [createErr, setCreateErr] = useState('');
+
+  // Saved HTML import state
+  const htmlFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [htmlPaste, setHtmlPaste] = useState('');
+  const [showHtmlPaste, setShowHtmlPaste] = useState(false);
+
+  // Bookmarklet import state
+  const [bookmarkletCopied, setBookmarkletCopied] = useState(false);
+  const [showBookmarkletCode, setShowBookmarkletCode] = useState(false);
+  const [bookmarkletJson, setBookmarkletJson] = useState('');
+
+  // CSV / Browser table paste state
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [tableText, setTableText] = useState('');
+
+  // Free public TCG API state (Scryfall, Pokémon TCG, YGOPRODeck)
+  const [tcgProvider, setTcgProvider] = useState<TcgProvider>('scryfall');
+  const [tcgQuery, setTcgQuery] = useState('');
+  const [tcgSets, setTcgSets] = useState<TcgSetSummary[]>([]);
+  const [tcgSearching, setTcgSearching] = useState(false);
+  const [tcgLoadingSet, setTcgLoadingSet] = useState<string | null>(null);
 
   // Checklist detail filters & busy rows
   const [entrySearch, setEntrySearch] = useState('');
@@ -209,7 +192,13 @@ export function CardChecklistsView({
     });
   }, [activeChecklist, entrySearch, entryFilter]);
 
+  const parsedTablePreview = useMemo(
+    () => (tableText.trim() ? parseTabularChecklistText(tableText) : []),
+    [tableText]
+  );
+
   const resetCreateModal = () => {
+    setImportMode('html');
     setTcdbUrl('');
     setDraftTitle('');
     setDraftPublisher('');
@@ -217,12 +206,206 @@ export function CardChecklistsView({
     setDraftYear('');
     setDraftSeriesUrl('');
     setDraftEntries([]);
-    setShowManual(false);
-    setManualText('');
+    setHtmlPaste('');
+    setShowHtmlPaste(false);
+    setBookmarkletJson('');
+    setBookmarkletCopied(false);
+    setShowBookmarkletCode(false);
+    setTableText('');
+    setTcgQuery('');
+    setTcgSets([]);
+    setTcgLoadingSet(null);
     setCreateMsg('');
     setCreateErr('');
   };
 
+  const applyImportedChecklist = (
+    imported: {
+      title: string;
+      seriesUrl: string;
+      publisher: string;
+      sport: string;
+      releaseYear: number;
+      cards: ImportedChecklistEntry[];
+      truncated?: boolean;
+    },
+    sourceLabel: string,
+    append = false
+  ) => {
+    if (!append || !draftTitle.trim()) {
+      if (imported.title) setDraftTitle(imported.title);
+    }
+    if (!append || !draftPublisher.trim()) {
+      if (imported.publisher) setDraftPublisher(imported.publisher);
+    }
+    if (!append || !draftSport.trim()) {
+      if (imported.sport) setDraftSport(imported.sport);
+    }
+    if (!append || !draftYear.trim()) {
+      if (imported.releaseYear) setDraftYear(String(imported.releaseYear));
+    }
+    if (!append || !draftSeriesUrl.trim()) {
+      if (imported.seriesUrl) setDraftSeriesUrl(imported.seriesUrl);
+    }
+
+    if (append && draftEntries.length > 0) {
+      const merged = mergeChecklistEntries(draftEntries, imported.cards);
+      const added = merged.length - draftEntries.length;
+      setDraftEntries(merged);
+      setCreateMsg(
+        `Merged ${added} new card${added === 1 ? '' : 's'} from ${sourceLabel} (${merged.length} total).`
+      );
+    } else {
+      setDraftEntries(imported.cards);
+      setCreateMsg(
+        `Loaded ${imported.cards.length} card${imported.cards.length === 1 ? '' : 's'} from ${sourceLabel}${
+          imported.truncated ? ' (capped at 1,000 cards)' : ''
+        }. Review below and save.`
+      );
+    }
+  };
+
+  // ---- 1. Saved TCDB HTML Import ----
+  const processSavedHtml = (html: string, append: boolean) => {
+    setCreateErr('');
+    setCreateMsg('');
+    try {
+      const parsed = parseTcdbChecklistHtmlClient(html, tcdbUrl.trim() || undefined);
+      applyImportedChecklist(parsed, 'saved TCDB HTML', append);
+    } catch (err) {
+      setCreateErr(err instanceof Error ? err.message : 'Unable to parse saved HTML.');
+    }
+  };
+
+  const handleHtmlFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, append = false) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setCreateErr('Saved HTML file must be under 5 MB. Use "Webpage, HTML Only" when saving from your browser.');
+      return;
+    }
+    try {
+      const text = await file.text();
+      processSavedHtml(text, append);
+    } catch {
+      setCreateErr('Could not read the selected HTML file.');
+    }
+  };
+
+  // ---- 2. Bookmarklet Import ----
+  const handleCopyBookmarklet = async () => {
+    setCreateErr('');
+    try {
+      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET);
+      setBookmarkletCopied(true);
+      setTimeout(() => setBookmarkletCopied(false), 3000);
+    } catch {
+      setShowBookmarkletCode(true);
+      setCreateErr('Clipboard access was blocked—copy the bookmarklet code from the box below.');
+    }
+  };
+
+  const handleImportBookmarkletText = (raw: string, append = false) => {
+    setCreateErr('');
+    setCreateMsg('');
+    try {
+      const result = parseBookmarkletJson(raw);
+      if (result.kind !== 'checklist') {
+        setCreateErr(
+          'That clipboard data is a single card, not a checklist. Paste it inside the Add/Edit Card form instead, or run the bookmarklet on a TCDB Checklist.cfm page.'
+        );
+        return;
+      }
+      applyImportedChecklist(result.checklist, 'TCDB bookmarklet', append);
+      setBookmarkletJson('');
+    } catch (err) {
+      setCreateErr(err instanceof Error ? err.message : 'Invalid bookmarklet JSON.');
+    }
+  };
+
+  const handlePasteBookmarkletFromClipboard = async (append = false) => {
+    setCreateErr('');
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (!clip.trim()) {
+        setCreateErr('Clipboard is empty. Click the Cache bookmarklet on a TCDB checklist page first.');
+        return;
+      }
+      handleImportBookmarkletText(clip, append);
+    } catch {
+      setCreateErr('Browser blocked direct clipboard read—press Ctrl+V / Cmd+V into the box below instead.');
+    }
+  };
+
+  // ---- 3. CSV / Browser Table Paste ----
+  const handleCsvFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setCreateErr('CSV/text file must be under 3 MB.');
+      return;
+    }
+    try {
+      const text = await file.text();
+      setTableText(text);
+      if (!draftTitle.trim()) {
+        setDraftTitle(file.name.replace(/\.(csv|tsv|txt)$/i, '').replace(/[_-]+/g, ' ').trim());
+      }
+      const parsed = parseTabularChecklistText(text);
+      if (parsed.length > 0) {
+        setCreateMsg(`Parsed ${parsed.length} cards from ${file.name}.`);
+        setCreateErr('');
+      } else {
+        setCreateErr('No card rows could be detected in that file.');
+      }
+    } catch {
+      setCreateErr('Could not read the selected file.');
+    }
+  };
+
+  // ---- 4. Free Public TCG APIs (Scryfall, Pokémon TCG, YGOPRODeck) ----
+  const handleSearchTcgSets = async (providerOverride?: TcgProvider) => {
+    const prov = providerOverride || tcgProvider;
+    setTcgSearching(true);
+    setCreateErr('');
+    try {
+      const sets = await searchTcgSetsClient(prov, tcgQuery);
+      setTcgSets(sets);
+      if (sets.length === 0) {
+        setCreateErr('No matching sets found. Try a shorter set name or code.');
+      }
+    } catch (err) {
+      setCreateErr(err instanceof Error ? err.message : 'Unable to search sets right now.');
+    } finally {
+      setTcgSearching(false);
+    }
+  };
+
+  const handleLoadTcgSet = async (set: TcgSetSummary) => {
+    setTcgLoadingSet(set.code || set.name);
+    setCreateErr('');
+    setCreateMsg('');
+    try {
+      const imported = await fetchTcgChecklistClient(set.provider, set.code, set.name);
+      applyImportedChecklist(
+        imported,
+        set.provider === 'scryfall'
+          ? 'Scryfall'
+          : set.provider === 'pokemon'
+            ? 'Pokémon TCG API'
+            : 'YGOPRODeck',
+        false
+      );
+    } catch (err) {
+      setCreateErr(err instanceof Error ? err.message : 'Unable to load that set checklist.');
+    } finally {
+      setTcgLoadingSet(null);
+    }
+  };
+
+  // ---- 5. Direct TCDB URL Fetch (works when not blocked) ----
   const handleFetchSeries = async () => {
     const raw = tcdbUrl.trim();
     if (!isValidTcdbUrl(raw)) {
@@ -234,20 +417,10 @@ export function CardChecklistsView({
     setCreateMsg('');
     try {
       const scraped = await scrapeTcdbChecklistClient(raw);
-      setDraftTitle(scraped.title);
-      setDraftPublisher(scraped.publisher);
-      setDraftSport(scraped.sport);
-      setDraftYear(scraped.releaseYear ? String(scraped.releaseYear) : '');
-      setDraftSeriesUrl(scraped.seriesUrl);
-      setDraftEntries(scraped.cards);
-      setCreateMsg(
-        `Found ${scraped.cards.length} card${scraped.cards.length === 1 ? '' : 's'}${
-          scraped.truncated ? ' (capped at first 1,000 cards / 5 pages)' : ''
-        }. Review below and save.`
-      );
+      applyImportedChecklist(scraped, 'tcdb.com', false);
     } catch (err) {
-      setCreateErr(err instanceof Error ? err.message : 'Unable to fetch checklist from TCDB.');
-      setShowManual(true);
+      const msg = err instanceof Error ? err.message : 'Unable to fetch checklist from TCDB.';
+      setCreateErr(`${msg} Tip: Switch to "Saved HTML" or "Bookmarklet" above—they use your own browser and are never blocked.`);
     } finally {
       setScraping(false);
     }
@@ -260,9 +433,12 @@ export function CardChecklistsView({
       setCreateErr('Enter a title for this checklist.');
       return;
     }
-    const useManual = draftEntries.length === 0 && manualText.trim().length > 0;
-    if (draftEntries.length === 0 && !useManual) {
-      setCreateErr('Fetch a checklist from TCDB or paste card lines manually.');
+
+    const finalEntries =
+      draftEntries.length > 0 ? draftEntries : parsedTablePreview;
+
+    if (finalEntries.length === 0) {
+      setCreateErr('Import cards via Saved HTML, Bookmarklet, Paste/CSV, TCG API, or TCDB URL first.');
       return;
     }
 
@@ -270,44 +446,44 @@ export function CardChecklistsView({
     setCreateErr('');
     try {
       let created: CardChecklist;
+      const safeSeriesUrl =
+        draftSeriesUrl || (isValidTcdbUrl(tcdbUrl.trim()) ? tcdbUrl.trim() : '');
+
       if (isSqlMode) {
         created = await createLocalChecklist({
           title,
-          seriesUrl: draftSeriesUrl || (isValidTcdbUrl(tcdbUrl.trim()) ? tcdbUrl.trim() : ''),
+          seriesUrl: safeSeriesUrl,
           publisher: draftPublisher.trim(),
           sport: draftSport.trim(),
           releaseYear: Number(draftYear) || 0,
-          entries: draftEntries.length > 0 ? draftEntries : undefined,
-          manualLines: useManual ? manualText : undefined,
+          entries: finalEntries,
         });
         setChecklists((prev) => [created, ...prev]);
       } else {
         const listId = makeSafeId('chk');
-        const entries = (draftEntries.length > 0
-          ? draftEntries.map((d, i) => ({
-              id: makeSafeId('che'),
-              checklistId: listId,
-              cardNumber: d.cardNumber,
-              title: d.title,
-              player: d.player,
-              team: d.team,
-              notes: d.notes,
-              tcdbUrl: d.tcdbUrl,
-              frontImageUrl: d.frontImageUrl,
-              backImageUrl: d.backImageUrl,
-              estimatedValue: d.estimatedValue,
-              owned: false,
-              itemId: '',
-              sortOrder: i,
-            }))
-          : parseManualLinesClient(manualText).map((m) => ({ ...m, checklistId: listId })));
+        const entries: CardChecklistEntry[] = finalEntries.map((d, i) => ({
+          id: makeSafeId('che'),
+          checklistId: listId,
+          cardNumber: d.cardNumber,
+          title: d.title,
+          player: d.player,
+          team: d.team,
+          notes: d.notes,
+          tcdbUrl: d.tcdbUrl,
+          frontImageUrl: d.frontImageUrl,
+          backImageUrl: d.backImageUrl,
+          estimatedValue: d.estimatedValue,
+          owned: false,
+          itemId: '',
+          sortOrder: i,
+        }));
 
         created = {
           id: listId,
           familyId,
           ownerId,
           title,
-          seriesUrl: draftSeriesUrl || (isValidTcdbUrl(tcdbUrl.trim()) ? tcdbUrl.trim() : ''),
+          seriesUrl: safeSeriesUrl,
           publisher: draftPublisher.trim(),
           sport: draftSport.trim(),
           releaseYear: Number(draftYear) || 0,
@@ -426,7 +602,9 @@ export function CardChecklistsView({
               ? 'Autograph'
               : /\bRC\b|rookie/i.test(entry.notes)
                 ? 'Rookie Card'
-                : 'Base Card',
+                : /holo|foil|mythic|secret|ultra/i.test(entry.notes)
+                  ? 'Foil / Parallel'
+                  : 'Base Card',
             genre: list.sport || '',
             condition: 'near_mint',
             status: 'owned',
@@ -438,7 +616,7 @@ export function CardChecklistsView({
             notes: entry.notes || '',
             tags: list.sport ? [list.sport.toLowerCase()] : [],
             customFields,
-            metadataSource: entry.tcdbUrl ? 'TCDB' : 'Checklist',
+            metadataSource: entry.tcdbUrl ? 'TCDB' : list.sport || 'Checklist',
             updatedAt: new Date().toISOString(),
           };
           await onSaveCardItem(newItem, true);
@@ -468,7 +646,6 @@ export function CardChecklistsView({
         estimatedValue: scraped.estimatedValue > 0 ? scraped.estimatedValue : entry.estimatedValue,
       });
 
-      // Also enrich linked collection item if it exists
       const linked = findExistingCardItem(list, entry);
       if (linked && canEdit) {
         const nextCustom = { ...(linked.customFields || {}) };
@@ -492,7 +669,9 @@ export function CardChecklistsView({
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch card details from TCDB.');
+      setErrorMsg(
+        `${err instanceof Error ? err.message : 'Unable to fetch card details from TCDB.'} Open the card on TCDB and use the Cache bookmarklet or saved HTML inside Edit Card to import images and price.`
+      );
     } finally {
       setBusyEntryId(null);
     }
@@ -525,6 +704,9 @@ export function CardChecklistsView({
     );
   }
 
+  const effectiveEntries = draftEntries.length > 0 ? draftEntries : parsedTablePreview;
+  const activeTcgMeta = TCG_PROVIDER_META.find((p) => p.id === tcgProvider) || TCG_PROVIDER_META[0];
+
   return (
     <div className="space-y-5">
       {errorMsg && (
@@ -542,7 +724,7 @@ export function CardChecklistsView({
             <div>
               <h3 className="font-display text-base font-semibold text-[#F1F3F5]">Card Checklists</h3>
               <p className="text-xs text-[#98A2B3] mt-0.5">
-                Import a series checklist from tcdb.com and check off cards to add them directly to your vault.
+                Import sets from saved TCDB pages, the browser bookmarklet, CSV/table pastes, or Magic, Pokémon &amp; Yu-Gi-Oh! APIs.
               </p>
             </div>
             {canEdit && (
@@ -565,7 +747,7 @@ export function CardChecklistsView({
               <ListChecks className="w-8 h-8 text-[#667085] mx-auto" />
               <p className="text-sm font-medium text-[#F1F3F5]">No card checklists yet</p>
               <p className="text-xs text-[#98A2B3] max-w-md mx-auto">
-                Paste a tcdb.com series or checklist URL to track every card you own and need in a set.
+                Import a set from a saved TCDB page, the one-click bookmarklet, a pasted table/CSV, or live Scryfall, Pokémon &amp; Yu-Gi-Oh! catalogs.
               </p>
               {canEdit && (
                 <button
@@ -577,7 +759,7 @@ export function CardChecklistsView({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Create Checklist from TCDB
+                  Create Card Checklist
                 </button>
               )}
             </div>
@@ -587,7 +769,12 @@ export function CardChecklistsView({
                 const total = Math.max(list.totalCards, list.entries.length);
                 const owned = list.entries.filter((e) => e.owned).length;
                 const pct = total > 0 ? Math.round((owned / total) * 100) : 0;
-                const href = getSafeTcdbHref(list.seriesUrl);
+                const href = getSafeCardSourceHref(list.seriesUrl);
+                const sourceLabel = href?.includes('tcdb.com')
+                  ? 'TCDB Set'
+                  : href?.includes('scryfall.com')
+                    ? 'Scryfall Set'
+                    : 'Set Source';
                 return (
                   <div
                     key={list.id}
@@ -632,11 +819,11 @@ export function CardChecklistsView({
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-[11px] text-[#98A2B3] hover:text-[#E6AC3C]"
                           >
-                            TCDB Set
+                            {sourceLabel}
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         ) : (
-                          <span className="text-[11px] text-[#667085]">Manual checklist</span>
+                          <span className="text-[11px] text-[#667085]">{list.sport || 'Checklist'}</span>
                         )}
                         {canEdit && (
                           <button
@@ -680,16 +867,16 @@ export function CardChecklistsView({
                 ]
                   .filter(Boolean)
                   .join(' · ') || 'Card Series Checklist'}
-                {getSafeTcdbHref(activeChecklist.seriesUrl) && (
+                {getSafeCardSourceHref(activeChecklist.seriesUrl) && (
                   <>
                     {' · '}
                     <a
-                      href={getSafeTcdbHref(activeChecklist.seriesUrl)}
+                      href={getSafeCardSourceHref(activeChecklist.seriesUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C]"
                     >
-                      Open on TCDB
+                      {activeChecklist.seriesUrl.includes('tcdb.com') ? 'Open on TCDB' : 'View Source Set'}
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </>
@@ -769,8 +956,8 @@ export function CardChecklistsView({
                   <th className="py-2.5 px-3 w-10">Own</th>
                   <th className="py-2.5 px-3 w-24">#</th>
                   <th className="py-2.5 px-3">Player / Card</th>
-                  <th className="py-2.5 px-3 hidden sm:table-cell">Team</th>
-                  <th className="py-2.5 px-3 hidden md:table-cell">Notes</th>
+                  <th className="py-2.5 px-3 hidden sm:table-cell">Team / Type</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell">Notes / Rarity</th>
                   <th className="py-2.5 px-3 text-right w-24">Value</th>
                   <th className="py-2.5 px-3 text-right w-28">Actions</th>
                 </tr>
@@ -890,13 +1077,13 @@ export function CardChecklistsView({
         >
           <form
             onSubmit={(e) => void handleSaveChecklist(e)}
-            className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-[#151920] border border-[#252B36] rounded-xl p-6 space-y-5"
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto bg-[#151920] border border-[#252B36] rounded-xl p-6 space-y-5"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="font-display text-lg font-semibold text-[#F1F3F5]">New Card Checklist</h3>
                 <p className="text-xs text-[#98A2B3] mt-0.5">
-                  Paste a tcdb.com series URL to pull its checklist automatically.
+                  Choose any import method below—Saved HTML, Bookmarklet, Paste/CSV, and TCG APIs never hit TCDB blocks.
                 </p>
               </div>
               <button
@@ -909,34 +1096,366 @@ export function CardChecklistsView({
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-[#98A2B3]">
-                TCDB Series / Checklist URL
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="url"
-                  value={tcdbUrl}
-                  onChange={(e) => setTcdbUrl(e.target.value)}
-                  placeholder="https://www.tcdb.com/Checklist.cfm/sid/..."
-                  className="flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
-                />
+            {/* Source Selector Tabs */}
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
+              {(
+                [
+                  { id: 'html', label: 'Saved HTML', Icon: FileCode2 },
+                  { id: 'bookmarklet', label: 'Bookmarklet', Icon: Bookmark },
+                  { id: 'table', label: 'Paste / CSV', Icon: FileSpreadsheet },
+                  { id: 'tcg', label: 'TCG APIs', Icon: Database },
+                  { id: 'tcdb_url', label: 'TCDB URL', Icon: Globe },
+                ] as const
+              ).map(({ id, label, Icon }) => (
                 <button
+                  key={id}
                   type="button"
-                  disabled={scraping || !tcdbUrl.trim()}
-                  onClick={() => void handleFetchSeries()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => {
+                    setImportMode(id);
+                    setCreateErr('');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    importMode === id
+                      ? 'bg-[#D99B26] text-[#0D0F12]'
+                      : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                  }`}
                 >
-                  {scraping ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
-                  ) : (
-                    <Search className="w-3.5 h-3.5 text-[#D99B26]" />
-                  )}
-                  Fetch
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
                 </button>
-              </div>
+              ))}
             </div>
 
+            {/* TAB 1: Saved TCDB HTML */}
+            {importMode === 'html' && (
+              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-[#F1F3F5]">Import a Saved TCDB Checklist Page</p>
+                  <p className="text-[11px] text-[#98A2B3] leading-relaxed">
+                    Open the checklist on <span className="font-mono text-[#D0D5DD]">tcdb.com</span> in your browser, press{' '}
+                    <span className="font-mono text-[#F1F3F5]">Ctrl+S</span> /{' '}
+                    <span className="font-mono text-[#F1F3F5]">Cmd+S</span> (save as <em>Webpage, HTML Only</em>), and upload the file below. All card numbers, players, teams, images, and individual TCDB links are extracted locally.
+                  </p>
+                </div>
+
+                <input
+                  ref={htmlFileInputRef}
+                  type="file"
+                  accept=".html,.htm,text/html"
+                  onChange={(e) => void handleHtmlFileUpload(e, draftEntries.length > 0)}
+                  className="hidden"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => htmlFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#D99B26]/60 text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#D99B26]" />
+                    {draftEntries.length > 0 ? 'Add Another Page (.html)' : 'Upload Saved .html File'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHtmlPaste((v) => !v)}
+                    className="text-xs text-[#98A2B3] hover:text-[#E6AC3C] cursor-pointer"
+                  >
+                    {showHtmlPaste ? 'Hide page source box' : 'Or paste HTML source (Ctrl+U)'}
+                  </button>
+                  {draftEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftEntries([]);
+                        setCreateMsg('');
+                      }}
+                      className="ml-auto text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      Clear loaded cards
+                    </button>
+                  )}
+                </div>
+
+                {showHtmlPaste && (
+                  <div className="space-y-2 pt-1">
+                    <textarea
+                      rows={4}
+                      value={htmlPaste}
+                      onChange={(e) => setHtmlPaste(e.target.value)}
+                      placeholder="Paste full HTML source from a tcdb.com Checklist.cfm page…"
+                      className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!htmlPaste.trim()}
+                        onClick={() => {
+                          processSavedHtml(htmlPaste, draftEntries.length > 0);
+                          setHtmlPaste('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-40 cursor-pointer"
+                      >
+                        {draftEntries.length > 0 ? 'Parse & Append Page' : 'Parse Pasted HTML'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 2: One-Click Browser Bookmarklet */}
+            {importMode === 'bookmarklet' && (
+              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-[#F1F3F5]">One-Click TCDB Browser Bookmarklet</p>
+                  <ol className="text-[11px] text-[#98A2B3] space-y-1 list-decimal list-inside leading-relaxed">
+                    <li>
+                      Click <strong className="text-[#F1F3F5]">Copy Bookmarklet Code</strong> below.
+                    </li>
+                    <li>
+                      Right-click your browser&apos;s bookmarks bar → <em>Add page / New bookmark</em>, name it{' '}
+                      <span className="font-mono text-[#F1F3F5]">Copy to Cache</span>, and paste into the URL field.
+                    </li>
+                    <li>
+                      Open any <span className="font-mono text-[#D0D5DD]">tcdb.com</span> checklist (or single card), click the bookmark, then paste below.
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyBookmarklet()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#D99B26]/60 text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                  >
+                    {bookmarkletCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Bookmarklet Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
+                        Copy Bookmarklet Code
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteBookmarkletFromClipboard(draftEntries.length > 0)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    {draftEntries.length > 0 ? 'Paste & Append Page' : 'Paste from Clipboard'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBookmarkletCode((v) => !v)}
+                    className="text-[11px] text-[#98A2B3] hover:text-[#E6AC3C] cursor-pointer"
+                  >
+                    {showBookmarkletCode ? 'Hide code' : 'View code'}
+                  </button>
+                </div>
+
+                {showBookmarkletCode && (
+                  <textarea
+                    readOnly
+                    rows={3}
+                    value={CACHE_TCDB_BOOKMARKLET}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-[10px] font-mono text-[#98A2B3] focus:outline-none"
+                  />
+                )}
+
+                <div className="space-y-1.5">
+                  <textarea
+                    rows={3}
+                    value={bookmarkletJson}
+                    onChange={(e) => setBookmarkletJson(e.target.value)}
+                    placeholder='Or press Ctrl+V / Cmd+V here to paste JSON copied by the bookmarklet…'
+                    className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  />
+                  {bookmarkletJson.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => handleImportBookmarkletText(bookmarkletJson, draftEntries.length > 0)}
+                      className="px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                    >
+                      {draftEntries.length > 0 ? 'Parse & Append Cards' : 'Import Bookmarklet Data'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: Paste Browser Table or Upload CSV */}
+            {importMode === 'table' && (
+              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-[#F1F3F5]">Paste Browser Table or Upload CSV / TSV</p>
+                    <p className="text-[11px] text-[#98A2B3]">
+                      Highlight rows on TCDB, Beckett, Cardboard Connection, or Excel/Sheets and paste directly, or upload a .csv file.
+                    </p>
+                  </div>
+                  <input
+                    ref={csvFileInputRef}
+                    type="file"
+                    accept=".csv,.tsv,.txt,text/csv,text/plain"
+                    onChange={(e) => void handleCsvFileUpload(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => csvFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#D99B26]" />
+                    Upload CSV
+                  </button>
+                </div>
+
+                <textarea
+                  rows={6}
+                  value={tableText}
+                  onChange={(e) => {
+                    setTableText(e.target.value);
+                    if (draftEntries.length > 0) setDraftEntries([]);
+                  }}
+                  placeholder={
+                    'Card #, Player, Team, Notes\n1, Ken Griffey Jr., Seattle Mariners, RC\n25, Randy Johnson, Montreal Expos, RC\n— or paste tab-separated rows directly from any website or spreadsheet'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+            )}
+
+            {/* TAB 4: Free Public TCG APIs (Scryfall, Pokémon TCG, YGOPRODeck) */}
+            {importMode === 'tcg' && (
+              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
+                    {TCG_PROVIDER_META.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setTcgProvider(p.id);
+                          setTcgSets([]);
+                          setCreateErr('');
+                        }}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          tcgProvider === p.id
+                            ? 'bg-[#D99B26] text-[#0D0F12]'
+                            : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-[#667085]">Free public API · Art &amp; prices included</span>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={tcgQuery}
+                    onChange={(e) => setTcgQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchTcgSets();
+                      }
+                    }}
+                    placeholder={activeTcgMeta.placeholder}
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  />
+                  <button
+                    type="button"
+                    disabled={tcgSearching}
+                    onClick={() => void handleSearchTcgSets()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {tcgSearching ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5 text-[#D99B26]" />
+                    )}
+                    Find Sets
+                  </button>
+                </div>
+
+                {tcgSets.length > 0 && (
+                  <div className="max-h-48 overflow-y-auto divide-y divide-[#252B36] rounded-lg border border-[#252B36] bg-[#151920]">
+                    {tcgSets.map((s) => {
+                      const key = s.code || s.name;
+                      const busy = tcgLoadingSet === key;
+                      return (
+                        <div
+                          key={`${s.provider}-${key}`}
+                          className="px-3 py-2 flex items-center justify-between gap-3 text-xs hover:bg-[#1C212A]/60"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#F1F3F5] truncate">{s.name}</p>
+                            <p className="text-[11px] text-[#98A2B3] font-mono">
+                              {[s.code.toUpperCase(), s.releaseYear || '', s.cardCount ? `${s.cardCount} cards` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(tcgLoadingSet)}
+                            onClick={() => void handleLoadTcgSet(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-40 shrink-0 cursor-pointer"
+                          >
+                            {busy ? <Loader2 className="w-3 h-3 animate-spin text-[#D99B26]" /> : null}
+                            {busy ? 'Loading…' : 'Load Set'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 5: Direct TCDB URL */}
+            {importMode === 'tcdb_url' && (
+              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-2.5">
+                <label className="block text-xs font-medium text-[#98A2B3]">
+                  TCDB Series / Checklist URL
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={tcdbUrl}
+                    onChange={(e) => setTcdbUrl(e.target.value)}
+                    placeholder="https://www.tcdb.com/Checklist.cfm/sid/..."
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                  />
+                  <button
+                    type="button"
+                    disabled={scraping || !tcdbUrl.trim()}
+                    onClick={() => void handleFetchSeries()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {scraping ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5 text-[#D99B26]" />
+                    )}
+                    Fetch
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#667085]">
+                  Direct fetches may be blocked by TCDB&apos;s bot protection on cloud servers. If blocked, use Saved HTML or Bookmarklet instead.
+                </p>
+              </div>
+            )}
+
+            {/* Metadata Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-[#98A2B3] mb-1">Checklist Title *</label>
@@ -955,7 +1474,7 @@ export function CardChecklistsView({
                   type="text"
                   value={draftPublisher}
                   onChange={(e) => setDraftPublisher(e.target.value)}
-                  placeholder="Topps, Panini, Upper Deck…"
+                  placeholder="Topps, Panini, Upper Deck, Wizards…"
                   className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
                 />
               </div>
@@ -985,32 +1504,26 @@ export function CardChecklistsView({
               </div>
             </div>
 
-            {draftEntries.length > 0 && (
-              <div className="rounded-lg bg-[#0D0F12] border border-[#252B36] p-3 text-xs text-[#98A2B3]">
-                Ready to save <span className="font-mono text-[#F1F3F5]">{draftEntries.length}</span> cards.
-                Preview: {draftEntries.slice(0, 3).map((c) => c.title).join(', ')}
-                {draftEntries.length > 3 ? '…' : ''}
+            {effectiveEntries.length > 0 && (
+              <div className="rounded-lg bg-[#0D0F12] border border-[#252B36] p-3 text-xs text-[#98A2B3] space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>
+                    Ready to save <span className="font-mono text-[#F1F3F5] font-semibold">{effectiveEntries.length}</span>{' '}
+                    card{effectiveEntries.length === 1 ? '' : 's'}
+                  </span>
+                  {effectiveEntries.some((c) => c.tcdbUrl) && (
+                    <span className="text-[11px] text-emerald-400">TCDB card links included</span>
+                  )}
+                  {effectiveEntries.some((c) => c.frontImageUrl) && !effectiveEntries.some((c) => c.tcdbUrl) && (
+                    <span className="text-[11px] text-emerald-400">Card art &amp; prices included</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#667085] truncate">
+                  Preview: {effectiveEntries.slice(0, 4).map((c) => c.title).join(', ')}
+                  {effectiveEntries.length > 4 ? '…' : ''}
+                </p>
               </div>
             )}
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => setShowManual((v) => !v)}
-                className="text-xs text-[#D99B26] hover:text-[#E6AC3C] cursor-pointer"
-              >
-                {showManual ? 'Hide manual card list input' : 'Or paste card list manually'}
-              </button>
-              {showManual && (
-                <textarea
-                  rows={5}
-                  value={manualText}
-                  onChange={(e) => setManualText(e.target.value)}
-                  placeholder={'1 - Ken Griffey Jr. - Seattle Mariners - RC\n2 - Nolan Ryan - Texas Rangers\n3 - Randy Johnson - Montreal Expos - RC'}
-                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
-                />
-              )}
-            </div>
 
             {createMsg && (
               <p className="text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
@@ -1033,11 +1546,11 @@ export function CardChecklistsView({
               </button>
               <button
                 type="submit"
-                disabled={savingList}
+                disabled={savingList || effectiveEntries.length === 0}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-50 cursor-pointer"
               >
                 {savingList && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Save Checklist
+                Save Checklist ({effectiveEntries.length})
               </button>
             </div>
           </form>

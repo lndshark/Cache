@@ -28,6 +28,13 @@ import {
   scrapeTcdbChecklist,
   TcdbError,
 } from './tcdb.ts';
+import {
+  fetchTcgSetChecklist,
+  searchTcgCards,
+  searchTcgSets,
+  TcgApiError,
+  TcgProvider,
+} from './tcgApis.ts';
 
 const VALID_TYPES = new Set(['books', 'movies', 'comics', 'cards', 'music', 'games']);
 const VALID_CONDITIONS = new Set(['mint', 'near_mint', 'very_good', 'good', 'fair', 'poor']);
@@ -1579,6 +1586,75 @@ export function createLocalSqlRouter(): Router {
     }
   });
 
+  // ---- Free Public TCG APIs (Scryfall, Pokémon TCG API, YGOPRODeck) ----
+  const ALLOWED_TCG_PROVIDERS = new Set<TcgProvider>(['scryfall', 'pokemon', 'yugioh']);
+
+  router.get('/tcg/sets', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const rawProvider = String(req.query.provider || '').toLowerCase() as TcgProvider;
+    const query = cleanStr(req.query.q, 120);
+    if (!ALLOWED_TCG_PROVIDERS.has(rawProvider)) {
+      res.status(400).json({ error: 'Unsupported TCG provider. Choose scryfall, pokemon, or yugioh.' });
+      return;
+    }
+    try {
+      const sets = await searchTcgSets(rawProvider, query);
+      res.json({ sets });
+    } catch (err) {
+      if (err instanceof TcgApiError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to load sets from the TCG API.' });
+    }
+  });
+
+  router.post('/tcg/checklist', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const rawProvider = String(req.body?.provider || '').toLowerCase() as TcgProvider;
+    const setCode = cleanStr(req.body?.setCode, 64);
+    const setName = cleanStr(req.body?.setName, 200);
+    if (!ALLOWED_TCG_PROVIDERS.has(rawProvider)) {
+      res.status(400).json({ error: 'Unsupported TCG provider.' });
+      return;
+    }
+    if (!setCode && !setName) {
+      res.status(400).json({ error: 'Select a set to import.' });
+      return;
+    }
+    try {
+      const checklist = await fetchTcgSetChecklist(rawProvider, setCode, setName);
+      res.json({ checklist });
+    } catch (err) {
+      if (err instanceof TcgApiError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to fetch set checklist from the TCG API.' });
+    }
+  });
+
+  router.get('/tcg/search', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const rawProvider = String(req.query.provider || 'all').toLowerCase();
+    const provider: TcgProvider | 'all' =
+      rawProvider === 'all' || ALLOWED_TCG_PROVIDERS.has(rawProvider as TcgProvider)
+        ? (rawProvider as TcgProvider | 'all')
+        : 'all';
+    const q = cleanStr(req.query.q, 120);
+    if (!q) {
+      res.status(400).json({ error: 'Enter a card name to search.' });
+      return;
+    }
+    try {
+      const cards = await searchTcgCards(provider, q);
+      res.json({ cards });
+    } catch (err) {
+      if (err instanceof TcgApiError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to search TCG cards right now.' });
+    }
+  });
+
   // ---- Card Checklists CRUD (Family-scoped SQL persistence) ----
   router.get('/local/checklists', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
     try {
@@ -1651,12 +1727,34 @@ export function createLocalSqlRouter(): Router {
       return;
     }
 
+    const ALLOWED_SERIES_HOSTS = new Set([
+      'tcdb.com',
+      'www.tcdb.com',
+      'scryfall.com',
+      'www.scryfall.com',
+      'pokemontcg.io',
+      'www.pokemontcg.io',
+      'ygoprodeck.com',
+      'db.ygoprodeck.com',
+    ]);
     let seriesUrl = '';
     if (typeof body.seriesUrl === 'string' && body.seriesUrl.trim()) {
       try {
-        seriesUrl = parseTcdbUrl(body.seriesUrl).url.toString();
+        const parsed = new URL(body.seriesUrl.trim());
+        if (
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !parsed.username &&
+          !parsed.password &&
+          ALLOWED_SERIES_HOSTS.has(parsed.hostname.toLowerCase())
+        ) {
+          parsed.protocol = 'https:';
+          seriesUrl = parsed.toString().slice(0, 580);
+        } else {
+          res.status(400).json({ error: 'Series URL must be a valid tcdb.com or supported TCG catalog address.' });
+          return;
+        }
       } catch {
-        res.status(400).json({ error: 'Series URL must be a valid tcdb.com address.' });
+        res.status(400).json({ error: 'Series URL must be a valid tcdb.com or supported TCG catalog address.' });
         return;
       }
     }

@@ -157,6 +157,9 @@ export interface MetadataCandidate {
   platform?: string;
   platforms?: string[];
   coverUrl?: string;
+  backCoverUrl?: string;
+  series?: string;
+  cardNumber?: string;
   estimatedValue?: number;
   metadataSource: string;
   externalId?: string;
@@ -502,3 +505,28 @@ export function getSafeTcdbHref(raw?: string): string | undefined {
     return undefined;
   }
 }
+
+const SAFE_CARD_SOURCE_HOSTS = new Set([
+  'tcdb.com',
+  'www.tcdb.com',
+  'scryfall.com',
+  'www.scryfall.com',
+  'pokemontcg.io',
+  'www.pokemontcg.io',
+  'ygoprodeck.com',
+  'db.ygoprodeck.com',
+]);
+
+export function getSafeCardSourceHref(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    if (!SAFE_CARD_SOURCE_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+

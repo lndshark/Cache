@@ -551,4 +551,64 @@ export async function deleteLocalChecklist(checklistId: string): Promise<void> {
   await apiJson(`/api/local/checklists/${encodeURIComponent(checklistId)}`, { method: 'DELETE' });
 }
 
+export type TcgProvider = 'scryfall' | 'pokemon' | 'yugioh';
+
+export interface TcgSetSummary {
+  provider: TcgProvider;
+  code: string;
+  name: string;
+  releaseYear: number;
+  cardCount: number;
+  publisher: string;
+  sport: string;
+  seriesUrl: string;
+}
+
+export interface TcgCardCandidate {
+  provider: TcgProvider;
+  title: string;
+  player: string;
+  series: string;
+  cardNumber: string;
+  publisher: string;
+  sport: string;
+  releaseYear: number;
+  format: string;
+  notes: string;
+  frontImageUrl: string;
+  backImageUrl: string;
+  estimatedValue: number;
+  externalUrl: string;
+  metadataSource: string;
+}
+
+export async function searchTcgSetsClient(provider: TcgProvider, query = ''): Promise<TcgSetSummary[]> {
+  const qs = new URLSearchParams({ provider });
+  if (query.trim()) qs.set('q', query.trim());
+  const res = await apiJson<{ sets: TcgSetSummary[] }>(`/api/tcg/sets?${qs.toString()}`);
+  return res.sets || [];
+}
+
+export async function fetchTcgChecklistClient(
+  provider: TcgProvider,
+  setCode: string,
+  setName = ''
+): Promise<ScrapedTcdbChecklistPayload> {
+  const res = await apiJson<{ checklist: ScrapedTcdbChecklistPayload }>('/api/tcg/checklist', {
+    method: 'POST',
+    body: JSON.stringify({ provider, setCode, setName }),
+  });
+  return res.checklist;
+}
+
+export async function searchTcgCardsClient(
+  provider: TcgProvider | 'all',
+  query: string
+): Promise<TcgCardCandidate[]> {
+  const qs = new URLSearchParams({ provider, q: query.trim() });
+  const res = await apiJson<{ cards: TcgCardCandidate[] }>(`/api/tcg/search?${qs.toString()}`);
+  return res.cards || [];
+}
+
+
 

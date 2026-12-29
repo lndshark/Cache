@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Calculator, Heart, Loader2, Lock, Search, Sparkles, Upload, X } from 'lucide-react';
+import {
+  Bookmark,
+  Calculator,
+  ClipboardPaste,
+  FileCode2,
+  Heart,
+  Loader2,
+  Lock,
+  Search,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   ALL_COLLECTION_TYPES,
   COLLECTION_META,
@@ -28,6 +40,11 @@ import {
 } from '../lib/metadataSync';
 import { prepareCoverDataUrl } from '../lib/imageUpload';
 import { scrapeTcdbCardClient, uploadCoverImage } from '../lib/localSqlClient';
+import {
+  ImportedCardData,
+  parseBookmarkletJson,
+  parseTcdbCardHtmlClient,
+} from '../lib/cardImport';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import {
@@ -68,6 +85,7 @@ export function ItemFormModal({
   const isNew = !initialItem?.id;
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const backCoverFileInputRef = useRef<HTMLInputElement | null>(null);
+  const tcdbHtmlInputRef = useRef<HTMLInputElement | null>(null);
 
   const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
   const [title, setTitle] = useState('');
@@ -101,6 +119,8 @@ export function ItemFormModal({
   const [backCoverUrl, setBackCoverUrl] = useState('');
   const [tcdbUrlInput, setTcdbUrlInput] = useState('');
   const [fetchingTcdb, setFetchingTcdb] = useState(false);
+  const [showCardBookmarkletPaste, setShowCardBookmarkletPaste] = useState(false);
+  const [cardBookmarkletText, setCardBookmarkletText] = useState('');
   const [cardSeries, setCardSeries] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
@@ -152,6 +172,8 @@ export function ItemFormModal({
     const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
     setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
     setShowPhotoLookup(false);
+    setShowCardBookmarkletPaste(false);
+    setCardBookmarkletText('');
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
@@ -215,6 +237,11 @@ export function ItemFormModal({
     if (first.genre) setGenre(first.genre);
     if (first.format) setFormat(first.format);
     if (first.coverUrl) setCoverUrl(first.coverUrl);
+    if (collectionType === 'cards') {
+      if (first.backCoverUrl) setBackCoverUrl(first.backCoverUrl);
+      if (first.series) setCardSeries(first.series);
+      if (first.cardNumber) setCardNumber(first.cardNumber);
+    }
     if (first.metadataSource) setMetadataSource(first.metadataSource);
     if (first.estimatedValue && Number(currentValue) === 0) {
       setCurrentValue(String(first.estimatedValue));
@@ -277,6 +304,33 @@ export function ItemFormModal({
     }
   };
 
+  const applyImportedCard = (card: ImportedCardData, sourceLabel: string) => {
+    if (card.title) setTitle(card.title);
+    if (card.player) setCreator(card.player);
+    if (card.publisher) setPublisher(card.publisher);
+    if (card.releaseYear) setReleaseYear(String(card.releaseYear));
+    if (card.sport) setGenre(card.sport);
+    if (card.format) setFormat(card.format);
+    if (card.series) setCardSeries(card.series);
+    if (card.cardNumber) setCardNumber(card.cardNumber);
+    if (card.frontImageUrl) setCoverUrl(card.frontImageUrl);
+    if (card.backImageUrl) setBackCoverUrl(card.backImageUrl);
+    if (card.tcdbUrl) setTcdbUrlInput(card.tcdbUrl);
+    if (card.estimatedValue > 0 && Number(currentValue) === 0) {
+      setCurrentValue(String(card.estimatedValue));
+    }
+    if (!notes.trim() && card.notes) setNotes(card.notes);
+    setMetadataSource('TCDB');
+    const sides = [card.frontImageUrl ? 'front' : '', card.backImageUrl ? 'back' : '']
+      .filter(Boolean)
+      .join(' & ');
+    setFeedback(
+      `Loaded ${card.title} from ${sourceLabel}${sides ? ` (${sides} image)` : ''}${
+        card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''
+      }.`
+    );
+  };
+
   const handleFetchTcdbCard = async () => {
     const raw = tcdbUrlInput.trim();
     if (!raw) {
@@ -291,35 +345,59 @@ export function ItemFormModal({
     setFeedback('');
     try {
       const card = await scrapeTcdbCardClient(raw);
-      if (card.title) setTitle(card.title);
-      if (card.player) setCreator(card.player);
-      if (card.publisher) setPublisher(card.publisher);
-      if (card.releaseYear) setReleaseYear(String(card.releaseYear));
-      if (card.sport) setGenre(card.sport);
-      if (card.format) setFormat(card.format);
-      if (card.series) setCardSeries(card.series);
-      if (card.cardNumber) setCardNumber(card.cardNumber);
-      if (card.frontImageUrl) setCoverUrl(card.frontImageUrl);
-      if (card.backImageUrl) setBackCoverUrl(card.backImageUrl);
-      if (card.tcdbUrl) setTcdbUrlInput(card.tcdbUrl);
-      if (card.estimatedValue > 0 && Number(currentValue) === 0) {
-        setCurrentValue(String(card.estimatedValue));
-      }
-      if (!notes.trim() && card.notes) setNotes(card.notes);
-      setMetadataSource('TCDB');
-      const sides = [card.frontImageUrl ? 'front' : '', card.backImageUrl ? 'back' : '']
-        .filter(Boolean)
-        .join(' & ');
-      setFeedback(
-        `Loaded ${card.title} from TCDB${sides ? ` (${sides} image)` : ''}${
-          card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''
-        }.`
-      );
+      applyImportedCard(card, 'TCDB');
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Unable to fetch card from TCDB.');
+      setFeedback(
+        `${err instanceof Error ? err.message : 'Unable to fetch card from TCDB.'} Try "Import Saved HTML" or "Paste Bookmarklet" below instead.`
+      );
     } finally {
       setFetchingTcdb(false);
     }
+  };
+
+  const handleTcdbHtmlFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setFeedback('Saved HTML file must be under 5 MB. Use "Webpage, HTML Only" when saving.');
+      return;
+    }
+    try {
+      const html = await file.text();
+      const card = parseTcdbCardHtmlClient(html, tcdbUrlInput.trim() || undefined);
+      applyImportedCard(card, 'saved TCDB HTML');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not parse card details from that HTML file.');
+    }
+  };
+
+  const handleImportCardBookmarklet = (rawJson: string) => {
+    try {
+      const parsed = parseBookmarkletJson(rawJson);
+      if (parsed.kind !== 'card') {
+        setFeedback('That clipboard JSON is a checklist—import it under Cards → Checklists → New Checklist → Bookmarklet.');
+        return;
+      }
+      applyImportedCard(parsed.card, 'TCDB bookmarklet');
+      setCardBookmarkletText('');
+      setShowCardBookmarkletPaste(false);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Invalid bookmarklet JSON.');
+    }
+  };
+
+  const handlePasteCardBookmarklet = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip.trim()) {
+        handleImportCardBookmarklet(clip);
+        return;
+      }
+    } catch {
+      // fall through to manual paste box
+    }
+    setShowCardBookmarkletPaste(true);
   };
 
   const handleFetchComicVineId = async () => {
@@ -995,8 +1073,8 @@ export function ItemFormModal({
                     className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+                <div className="sm:col-span-2 space-y-2">
+                  <label className="block text-xs font-medium text-[#98A2B3]">
                     TCDB Card URL (saved for future valuations)
                   </label>
                   <div className="flex flex-wrap gap-2">
@@ -1021,6 +1099,56 @@ export function ItemFormModal({
                       Fetch from TCDB
                     </button>
                   </div>
+
+                  <input
+                    ref={tcdbHtmlInputRef}
+                    type="file"
+                    accept=".html,.htm,text/html"
+                    onChange={(e) => void handleTcdbHtmlFile(e)}
+                    className="hidden"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => tcdbHtmlInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Import Saved TCDB HTML
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteCardBookmarklet()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Paste Bookmarklet
+                    </button>
+                    <span className="text-[11px] text-[#667085]">
+                      Auto-fill above also searches Magic, Pokémon &amp; Yu-Gi-Oh! APIs.
+                    </span>
+                  </div>
+
+                  {showCardBookmarkletPaste && (
+                    <div className="flex gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={cardBookmarkletText}
+                        onChange={(e) => setCardBookmarkletText(e.target.value)}
+                        placeholder="Paste JSON copied by the Cache TCDB bookmarklet…"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!cardBookmarkletText.trim()}
+                        onClick={() => handleImportCardBookmarklet(cardBookmarkletText)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-40 cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        Apply
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             )}

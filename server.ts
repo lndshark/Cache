@@ -32,6 +32,8 @@ import {
   saveCoverUpload,
 } from './server/uploads.ts';
 import { searchIgdbGames } from './server/igdb.ts';
+import { searchTcgCards } from './server/tcgApis.ts';
+import { parseTcdbCardHtml, parseTcdbChecklistHtml, parseTcdbUrl } from './server/tcdb.ts';
 import {
   buildSyncQuery,
   SyncMergeMode,
@@ -59,6 +61,9 @@ interface MetadataCandidate {
   platform?: string;
   platforms?: string[];
   coverUrl?: string;
+  backCoverUrl?: string;
+  series?: string;
+  cardNumber?: string;
   estimatedValue?: number;
   metadataSource: string;
   externalId?: string;
@@ -623,6 +628,66 @@ async function startServer() {
     res.sendFile(file.filePath);
   });
 
+  // Authenticated TCDB saved-HTML parser (mounted before global 1mb JSON limit)
+  app.post(
+    '/api/tcdb/parse-html',
+    requireLocalAuth,
+    express.json({ limit: '5mb' }),
+    (req: AuthedRequest, res: Response) => {
+      const kind = req.body?.kind === 'card' ? 'card' : 'checklist';
+      const html = typeof req.body?.html === 'string' ? req.body.html : '';
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+
+      if (!html || html.length < 40) {
+        res.status(400).json({ error: 'Provide saved HTML from a tcdb.com page.' });
+        return;
+      }
+      if (html.length > 4_500_000) {
+        res.status(413).json({ error: 'HTML file exceeds the 4.5 MB maximum size.' });
+        return;
+      }
+
+      let canonicalUrl = '';
+      if (rawUrl) {
+        try {
+          canonicalUrl = parseTcdbUrl(rawUrl).url.toString();
+        } catch {
+          res.status(400).json({ error: 'Optional URL must be a valid tcdb.com address.' });
+          return;
+        }
+      }
+
+      try {
+        if (kind === 'card') {
+          const card = parseTcdbCardHtml(html, canonicalUrl);
+          res.json({ card });
+          return;
+        }
+        const parsed = parseTcdbChecklistHtml(html, canonicalUrl);
+        if (parsed.cards.length === 0) {
+          res.status(422).json({
+            error: 'No TCDB checklist rows were found in that HTML. Make sure you saved a Checklist.cfm page.',
+          });
+          return;
+        }
+        res.json({
+          checklist: {
+            title: parsed.title,
+            seriesUrl: canonicalUrl,
+            publisher: parsed.publisher,
+            sport: parsed.sport,
+            releaseYear: parsed.releaseYear,
+            totalCards: parsed.cards.length,
+            cards: parsed.cards,
+            truncated: false,
+          },
+        });
+      } catch {
+        res.status(422).json({ error: 'Unable to parse card data from the supplied HTML.' });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -702,6 +767,17 @@ async function startServer() {
           maskedHint: null,
           envVar: null,
           description: 'Open discography database with UPC/EAN barcode resolution.',
+        },
+        {
+          id: 'tcg_public',
+          name: 'Scryfall · Pokémon TCG · YGOPRODeck',
+          collections: ['cards'],
+          requiresKey: false,
+          configured: true,
+          keySource: 'none',
+          maskedHint: null,
+          envVar: null,
+          description: 'Free public APIs for Magic: The Gathering, Pokémon TCG, and Yu-Gi-Oh! card lookups, set checklists, artwork, and market prices.',
         },
         {
           id: 'tmdb',
@@ -1000,7 +1076,25 @@ async function startServer() {
           comicVineId: comicVineIdHint || undefined,
         });
       else if (type === 'games') results = await lookupGames(q, barcode, platformHint || undefined);
-      else if (type === 'cards') results = [];
+      else if (type === 'cards') {
+        const tcgHits = await searchTcgCards('all', q);
+        results = tcgHits.map((c) => ({
+          title: c.title,
+          subtitle: c.series,
+          creator: c.player,
+          publisher: c.publisher,
+          releaseYear: c.releaseYear || undefined,
+          format: c.format,
+          genre: c.sport,
+          coverUrl: c.frontImageUrl || undefined,
+          backCoverUrl: c.backImageUrl || undefined,
+          series: c.series || undefined,
+          cardNumber: c.cardNumber || undefined,
+          estimatedValue: c.estimatedValue || undefined,
+          metadataSource: c.metadataSource,
+          notes: c.notes || undefined,
+        }));
+      }
 
       res.json({
         type,
