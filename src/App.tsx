@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ALL_COLLECTION_TYPES,
   AppSection,
   BackupSchedule,
   COLLECTION_META,
@@ -33,6 +34,7 @@ import {
   ValuationHistoryEntry,
   ViewLayout,
   makeSafeId,
+  normalizeEnabledCollections,
 } from './types';
 import {
   bulkDeleteLocalSqlItems,
@@ -241,6 +243,7 @@ export default function App() {
         encryptionEnabled: payload.user.encryptionEnabled,
         defaultView: (payload.user.defaultView as ViewLayout) || 'grid',
         preferredMetadataProviders: payload.user.preferredMetadataProviders,
+        enabledCollections: normalizeEnabledCollections(payload.user.enabledCollections),
       });
       setViewLayout((payload.user.defaultView as ViewLayout) || 'grid');
       setFamilyName(payload.familyName);
@@ -535,13 +538,21 @@ export default function App() {
     defaultView?: ViewLayout;
     backupSchedule?: BackupSchedule;
     encryptionEnabled?: boolean;
+    enabledCollections?: CollectionType[];
   }) => {
-    if (updates.defaultView) setViewLayout(updates.defaultView);
-    setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
+    const normalizedUpdates = updates.enabledCollections
+      ? { ...updates, enabledCollections: normalizeEnabledCollections(updates.enabledCollections) }
+      : updates;
+    if (normalizedUpdates.defaultView) setViewLayout(normalizedUpdates.defaultView);
+    setProfile((prev) => (prev ? { ...prev, ...normalizedUpdates } : prev));
     if (isSqlMode) {
-      await updateLocalProfile(updates);
+      await updateLocalProfile(normalizedUpdates);
       setSqlUsers((prev) =>
-        prev.map((u) => (u.uid === activeUid && updates.displayName ? { ...u, displayName: updates.displayName } : u))
+        prev.map((u) =>
+          u.uid === activeUid && normalizedUpdates.displayName
+            ? { ...u, displayName: normalizedUpdates.displayName }
+            : u
+        )
       );
     }
   };
@@ -673,31 +684,61 @@ export default function App() {
     }
   };
 
+  const enabledCollections = useMemo(
+    () => normalizeEnabledCollections(profile?.enabledCollections),
+    [profile?.enabledCollections]
+  );
+
+  const enabledCollectionSet = useMemo(() => new Set<CollectionType>(enabledCollections), [enabledCollections]);
+
+  const visibleItems = useMemo(
+    () => items.filter((i) => enabledCollectionSet.has(i.collectionType)),
+    [items, enabledCollectionSet]
+  );
+
+  const visibleCollectionNav = useMemo(
+    () =>
+      COLLECTION_NAV.filter(
+        (nav) => nav.id === 'all' || enabledCollectionSet.has(nav.id as CollectionType)
+      ),
+    [enabledCollectionSet]
+  );
+
+  useEffect(() => {
+    if (
+      ALL_COLLECTION_TYPES.includes(activeSection as CollectionType) &&
+      !enabledCollectionSet.has(activeSection as CollectionType)
+    ) {
+      setActiveSection('all');
+    }
+  }, [activeSection, enabledCollectionSet]);
+
   const collectionCounts = useMemo(() => {
     const counts: Record<string, number> = {
-      all: items.length,
+      all: visibleItems.length,
       books: 0,
       movies: 0,
       comics: 0,
       music: 0,
       games: 0,
-      wishlist: items.filter((i) => i.status === 'wishlist').length,
+      wishlist: visibleItems.filter((i) => i.status === 'wishlist').length,
       loans: loans.filter((l) => l.status === 'active').length,
     };
-    items.forEach((i) => {
+    visibleItems.forEach((i) => {
       counts[i.collectionType] = (counts[i.collectionType] || 0) + 1;
     });
     return counts;
-  }, [items, loans]);
+  }, [visibleItems, loans]);
 
   const currentCollectionType: CollectionType =
-    activeSection === 'books' ||
-    activeSection === 'movies' ||
-    activeSection === 'comics' ||
-    activeSection === 'music' ||
-    activeSection === 'games'
+    (activeSection === 'books' ||
+      activeSection === 'movies' ||
+      activeSection === 'comics' ||
+      activeSection === 'music' ||
+      activeSection === 'games') &&
+    enabledCollectionSet.has(activeSection)
       ? activeSection
-      : 'books';
+      : enabledCollections[0] || 'books';
 
   const sectionHeading = (() => {
     if (activeSection === 'all') return 'All Collections';
@@ -755,7 +796,7 @@ export default function App() {
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
         <div className="space-y-1">
           <p className="px-3 pb-1 text-[11px] font-medium text-[#667085]">Collections</p>
-          {COLLECTION_NAV.map(({ id, label, icon: Icon }) => {
+          {visibleCollectionNav.map(({ id, label, icon: Icon }) => {
             const active = activeSection === id;
             return (
               <button
@@ -845,7 +886,7 @@ export default function App() {
 
   return (
     <MetadataSyncProvider
-      items={items}
+      items={visibleItems}
       canEdit={canEdit}
       sessionActive={true}
       isSqlMode={isSqlMode}
@@ -931,7 +972,8 @@ export default function App() {
             />
           ) : activeSection === 'reports' ? (
             <ReportsView
-              items={items}
+              items={visibleItems}
+              enabledCollections={enabledCollections}
               currency={activeCurrency}
               onExportCsv={() => exportItemsToCsv(items)}
               onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
@@ -1004,6 +1046,7 @@ export default function App() {
               backupSchedule={profile?.backupSchedule || 'realtime'}
               lastBackupAt={lastBackupAt}
               encryptionEnabled={profile?.encryptionEnabled ?? true}
+              enabledCollections={enabledCollections}
               hasCustomPassphrase={Boolean(sessionPassphrase)}
               customFieldDefs={customFieldDefs}
               existingItems={items}
@@ -1024,8 +1067,9 @@ export default function App() {
             />
           ) : (
             <CollectionBrowser
-              items={items}
+              items={visibleItems}
               activeCollection={activeSection === 'wishlist' ? 'all' : activeSection}
+              enabledCollections={enabledCollections}
               wishlistOnly={activeSection === 'wishlist'}
               currency={activeCurrency}
               viewLayout={viewLayout}
@@ -1055,6 +1099,7 @@ export default function App() {
       <BarcodeScannerModal
         open={scannerOpen}
         defaultType={currentCollectionType}
+        enabledCollections={enabledCollections}
         onClose={() => setScannerOpen(false)}
         onSelectCandidate={(candidate: MetadataCandidate, colType: CollectionType) => {
           setScannerOpen(false);
@@ -1095,6 +1140,7 @@ export default function App() {
         open={formOpen}
         initialItem={editingItem}
         defaultType={currentCollectionType}
+        enabledCollections={enabledCollections}
         familyId={activeFamilyId}
         ownerId={activeUid}
         currency={activeCurrency}

@@ -31,6 +31,7 @@ export interface LocalAccount {
   encryptionEnabled: boolean;
   defaultView: string;
   preferredMetadataProviders: string[];
+  enabledCollections?: string[];
   createdAt: string;
   updatedAt: string;
 }

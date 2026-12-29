@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, CameraOff, Loader2, Search, Sparkles, X } from 'lucide-react';
-import { COLLECTION_META, CollectionType, MetadataCandidate } from '../types';
+import { ALL_COLLECTION_TYPES, COLLECTION_META, CollectionType, MetadataCandidate } from '../types';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 
 interface BarcodeScannerModalProps {
   open: boolean;
   defaultType: CollectionType;
+  enabledCollections?: CollectionType[];
   onClose: () => void;
   onSelectCandidate: (candidate: MetadataCandidate, collectionType: CollectionType) => void;
   onUseManualBarcode: (barcode: string, collectionType: CollectionType) => void;
@@ -16,6 +17,7 @@ interface BarcodeScannerModalProps {
 export function BarcodeScannerModal({
   open,
   defaultType,
+  enabledCollections = ALL_COLLECTION_TYPES,
   onClose,
   onSelectCandidate,
   onUseManualBarcode,
@@ -32,8 +34,12 @@ export function BarcodeScannerModal({
   const scannerRef = useRef<Html5Qrcode | null>(null);
 
   useEffect(() => {
-    setCollectionType(defaultType);
-  }, [defaultType]);
+    setCollectionType(
+      enabledCollections.includes(defaultType)
+        ? defaultType
+        : enabledCollections[0] || 'books'
+    );
+  }, [defaultType, enabledCollections]);
 
   const stopCamera = async () => {
     const inst = scannerRef.current;
@@ -186,6 +192,7 @@ export function BarcodeScannerModal({
         {mode === 'photo' ? (
           <PhotoIdentifyPanel
             defaultHint={collectionType}
+            enabledCollections={enabledCollections}
             onSelectCandidate={(candidate, detectedType) => {
               onSelectCandidate(candidate, detectedType);
             }}
@@ -194,7 +201,7 @@ export function BarcodeScannerModal({
           <>
         {/* Collection Type Segmented Selector */}
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
-          {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+          {enabledCollections.map((t) => (
             <button
               key={t}
               onClick={() => setCollectionType(t)}

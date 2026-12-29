@@ -1,4 +1,19 @@
 export type CollectionType = 'books' | 'movies' | 'comics' | 'music' | 'games';
+export const ALL_COLLECTION_TYPES: CollectionType[] = ['books', 'movies', 'comics', 'music', 'games'];
+
+export function normalizeEnabledCollections(raw?: unknown): CollectionType[] {
+  if (!Array.isArray(raw)) return [...ALL_COLLECTION_TYPES];
+  const allowed = new Set<string>(ALL_COLLECTION_TYPES);
+  const picked = new Set<CollectionType>();
+  for (const entry of raw) {
+    if (typeof entry === 'string' && allowed.has(entry)) {
+      picked.add(entry as CollectionType);
+    }
+  }
+  if (picked.size === 0) return [...ALL_COLLECTION_TYPES];
+  return ALL_COLLECTION_TYPES.filter((t) => picked.has(t));
+}
+
 export type ConditionGrade = 'mint' | 'near_mint' | 'very_good' | 'good' | 'fair' | 'poor';
 export type ItemStatus = 'owned' | 'wishlist' | 'ordered' | 'sold';
 export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'CAD' | 'AUD' | 'JPY';
@@ -124,6 +139,7 @@ export interface UserProfile {
   encryptionEnabled: boolean;
   defaultView: ViewLayout;
   preferredMetadataProviders?: string[];
+  enabledCollections?: CollectionType[];
   createdAt?: string;
   updatedAt?: string;
 }

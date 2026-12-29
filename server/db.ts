@@ -99,6 +99,7 @@ class SqliteAdapter implements SqlAdapter {
         encryption_enabled INTEGER NOT NULL DEFAULT 1,
         default_view TEXT NOT NULL DEFAULT 'grid',
         preferred_providers_json TEXT NOT NULL DEFAULT '[]',
+        enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
@@ -204,6 +205,14 @@ class SqliteAdapter implements SqlAdapter {
         updated_at TEXT NOT NULL
       );
     `);
+
+    // Idempotent column migration for existing SQLite databases
+    const userCols = this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name?: string }>;
+    if (!userCols.some((c) => c.name === 'enabled_collections_json')) {
+      this.db.exec(
+        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]'`
+      );
+    }
   }
 
   async all<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
@@ -287,6 +296,7 @@ class MariaDbAdapter implements SqlAdapter {
         encryption_enabled TINYINT(1) NOT NULL DEFAULT 1,
         default_view VARCHAR(24) NOT NULL DEFAULT 'grid',
         preferred_providers_json TEXT NOT NULL,
+        enabled_collections_json TEXT NOT NULL,
         created_at VARCHAR(40) NOT NULL,
         updated_at VARCHAR(40) NOT NULL,
         INDEX idx_users_family (family_id),
@@ -389,6 +399,17 @@ class MariaDbAdapter implements SqlAdapter {
 
     for (const stmt of statements) {
       await this.pool.query(stmt);
+    }
+
+    // Idempotent column migration for existing MariaDB/MySQL databases
+    const [colRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'enabled_collections_json'`
+    );
+    if (!colRows || colRows.length === 0) {
+      await this.pool.query(
+        `ALTER TABLE users ADD COLUMN enabled_collections_json TEXT NOT NULL DEFAULT '["books","movies","comics","music","games"]'`
+      );
     }
   }
 

@@ -1,15 +1,22 @@
 import { ReactNode, useEffect, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   CloudUpload,
+  Disc3,
   Download,
+  Film,
+  Gamepad2,
   KeyRound,
+  Layers,
   Lock,
   Plus,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
+  ALL_COLLECTION_TYPES,
   BackupSchedule,
   COLLECTION_META,
   CollectionItem,
@@ -35,6 +42,7 @@ interface SettingsViewProps {
   backupSchedule: BackupSchedule;
   lastBackupAt: string | null;
   encryptionEnabled: boolean;
+  enabledCollections: CollectionType[];
   hasCustomPassphrase: boolean;
   customFieldDefs: CustomFieldDef[];
   existingItems: CollectionItem[];
@@ -47,6 +55,7 @@ interface SettingsViewProps {
     defaultView?: ViewLayout;
     backupSchedule?: BackupSchedule;
     encryptionEnabled?: boolean;
+    enabledCollections?: CollectionType[];
   }) => Promise<void>;
   onRunBackupNow: () => Promise<void>;
   onSetPassphrase: (passphrase: string) => void;
@@ -68,6 +77,22 @@ interface SettingsViewProps {
   canManageProviderKeys?: boolean;
 }
 
+const MODULE_ICONS: Record<CollectionType, typeof BookOpen> = {
+  books: BookOpen,
+  movies: Film,
+  comics: Layers,
+  music: Disc3,
+  games: Gamepad2,
+};
+
+const MODULE_DESCRIPTIONS: Record<CollectionType, string> = {
+  books: 'Hardcovers, paperbacks, first editions, and ISBN lookups',
+  movies: '4K UHD, Blu-ray, Steelbooks, Criterion editions, and TMDB lookups',
+  comics: 'Single issues, runs, crossovers, grades, and Comic Vine lookups',
+  music: 'Vinyl LPs, CDs, box sets, Discogs, and MusicBrainz lookups',
+  games: 'Cartridges, discs, retro CIB, collector editions, and RAWG lookups',
+};
+
 export function SettingsView({
   displayName,
   currency,
@@ -75,6 +100,7 @@ export function SettingsView({
   backupSchedule,
   lastBackupAt,
   encryptionEnabled,
+  enabledCollections,
   hasCustomPassphrase,
   customFieldDefs,
   existingItems,
@@ -103,6 +129,7 @@ export function SettingsView({
   const [keyBusy, setKeyBusy] = useState<Record<string, boolean>>({});
   const [keyError, setKeyError] = useState('');
   const [backupBusy, setBackupBusy] = useState(false);
+  const [moduleBusy, setModuleBusy] = useState<CollectionType | 'all' | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
 
   // Custom field builder
@@ -126,6 +153,45 @@ export function SettingsView({
   useEffect(() => {
     setNameDraft(displayName);
   }, [displayName]);
+
+  useEffect(() => {
+    if (cfScope !== 'all' && !enabledCollections.includes(cfScope)) {
+      setCfScope('all');
+    }
+  }, [enabledCollections, cfScope]);
+
+  const handleToggleModule = async (type: CollectionType) => {
+    const isEnabled = enabledCollections.includes(type);
+    if (isEnabled && enabledCollections.length <= 1) {
+      flash('At least one collection module must remain enabled.');
+      return;
+    }
+    const next = isEnabled
+      ? enabledCollections.filter((t) => t !== type)
+      : ALL_COLLECTION_TYPES.filter((t) => t === type || enabledCollections.includes(t));
+    setModuleBusy(type);
+    try {
+      await onUpdatePreferences({ enabledCollections: next });
+      flash(
+        isEnabled
+          ? `${COLLECTION_META[type].label} module turned off. Stored items remain safe in your vault.`
+          : `${COLLECTION_META[type].label} module enabled.`
+      );
+    } finally {
+      setModuleBusy(null);
+    }
+  };
+
+  const handleEnableAllModules = async () => {
+    if (enabledCollections.length === ALL_COLLECTION_TYPES.length) return;
+    setModuleBusy('all');
+    try {
+      await onUpdatePreferences({ enabledCollections: [...ALL_COLLECTION_TYPES] });
+      flash('All collection modules enabled.');
+    } finally {
+      setModuleBusy(null);
+    }
+  };
 
   const refreshProviders = () => {
     fetch('/api/providers/status')
@@ -319,6 +385,114 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Collection Modules */}
+      <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="inline-flex items-center gap-2 font-display text-base font-semibold text-[#F1F3F5]">
+              <SlidersHorizontal className="w-4 h-4 text-[#D99B26]" />
+              Collection Modules
+            </h2>
+            <p className="text-xs text-[#98A2B3] leading-relaxed">
+              Choose which media modules appear in navigation, filters, item forms, and reports. Turning a module off hides it without deleting any stored items.
+            </p>
+          </div>
+          {enabledCollections.length < ALL_COLLECTION_TYPES.length && (
+            <button
+              type="button"
+              disabled={moduleBusy !== null}
+              onClick={() => void handleEnableAllModules()}
+              className="px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Enable All
+            </button>
+          )}
+        </div>
+
+        <div className="divide-y divide-[#1E232C] border border-[#252B36] rounded-lg bg-[#0D0F12]">
+          {ALL_COLLECTION_TYPES.map((type) => {
+            const Icon = MODULE_ICONS[type];
+            const isEnabled = enabledCollections.includes(type);
+            const isLastActive = isEnabled && enabledCollections.length === 1;
+            const count = typeCounts[type];
+            const busy = moduleBusy === type || moduleBusy === 'all';
+
+            return (
+              <div
+                key={type}
+                className="px-4 py-3.5 flex items-center justify-between gap-4"
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`mt-0.5 p-2 rounded-lg border shrink-0 transition-colors ${
+                      isEnabled
+                        ? 'bg-[#151920] border-[#2C3340] text-[#D99B26]'
+                        : 'bg-[#111419] border-[#1E232C] text-[#667085]'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p
+                        className={`text-sm font-medium ${
+                          isEnabled ? 'text-[#F1F3F5]' : 'text-[#98A2B3]'
+                        }`}
+                      >
+                        {COLLECTION_META[type].label}
+                      </p>
+                      <span className="font-mono tabular-nums text-[11px] text-[#667085]">
+                        {count.toLocaleString()} item{count === 1 ? '' : 's'}
+                        {!isEnabled && count > 0 ? ' · hidden' : ''}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#667085] mt-0.5">
+                      {MODULE_DESCRIPTIONS[type]}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isEnabled}
+                  aria-label={`Toggle ${COLLECTION_META[type].label} module`}
+                  disabled={busy || isLastActive}
+                  title={
+                    isLastActive
+                      ? 'At least one collection module must remain enabled'
+                      : isEnabled
+                        ? `Turn off ${COLLECTION_META[type].label}`
+                        : `Turn on ${COLLECTION_META[type].label}`
+                  }
+                  onClick={() => void handleToggleModule(type)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-md border transition-colors ${
+                    isEnabled
+                      ? 'bg-[#D99B26] border-[#D99B26]'
+                      : 'bg-[#1C212A] border-[#2C3340]'
+                  } ${
+                    busy || isLastActive
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'cursor-pointer hover:brightness-110'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-sm transition-transform ${
+                      isEnabled
+                        ? 'translate-x-5.5 bg-[#0D0F12]'
+                        : 'translate-x-1 bg-[#98A2B3]'
+                    }`}
+                  />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <p className="text-[11px] text-[#667085]">
+          {enabledCollections.length} of {ALL_COLLECTION_TYPES.length} modules active. At least one module must stay enabled.
+        </p>
+      </section>
+
       {/* Local Encryption */}
       <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
@@ -400,7 +574,7 @@ export function SettingsView({
               className="sm:col-span-3 px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5]"
             >
               <option value="all">All Collections</option>
-              {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+              {enabledCollections.map((t) => (
                 <option key={t} value={t}>
                   {COLLECTION_META[t].label}
                 </option>
@@ -507,9 +681,11 @@ export function SettingsView({
               { type: 'music', label: 'Albums' },
               { type: 'books', label: 'Books' },
               { type: 'games', label: 'Games' },
-              { type: 'movies', label: 'Movies' },
+            { type: 'movies', label: 'Movies' },
             ] as const
-          ).map(({ type, label }) => {
+          )
+            .filter(({ type }) => enabledCollections.includes(type) || typeCounts[type] > 0)
+            .map(({ type, label }) => {
             const count = typeCounts[type];
             return (
               <button
@@ -543,7 +719,7 @@ export function SettingsView({
       </section>
 
       {/* Metadata & Cover Sync */}
-      <MetadataSyncPanel canEdit={canEdit} />
+      <MetadataSyncPanel canEdit={canEdit} enabledCollections={enabledCollections} />
 
       {/* Collection Management & Reset */}
       {canEdit && onClearCollection && (
@@ -559,8 +735,11 @@ export function SettingsView({
           </div>
 
           <div className="divide-y divide-[#1E232C] border border-[#252B36] rounded-lg bg-[#0D0F12]">
-            {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((col) => {
+            {ALL_COLLECTION_TYPES.filter(
+              (col) => enabledCollections.includes(col) || typeCounts[col] > 0
+            ).map((col) => {
               const count = typeCounts[col];
+              const isHidden = !enabledCollections.includes(col);
               return (
                 <div
                   key={col}
@@ -569,6 +748,11 @@ export function SettingsView({
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#F1F3F5]">
                       {COLLECTION_META[col].label}
+                      {isHidden && (
+                        <span className="ml-2 text-[11px] font-normal text-[#667085]">
+                          (module off)
+                        </span>
+                      )}
                     </p>
                     <p className="text-[11px] font-mono tabular-nums text-[#667085]">
                       {count.toLocaleString()} item{count === 1 ? '' : 's'}

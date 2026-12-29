@@ -17,6 +17,7 @@ export interface LocalUserRecord {
   encryptionEnabled: boolean;
   defaultView: string;
   preferredMetadataProviders: string[];
+  enabledCollections: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -72,11 +73,24 @@ export function generateSessionToken(): { rawToken: string; tokenHash: string; e
   return { rawToken, tokenHash, expiresAt };
 }
 
+const ALL_COLLECTION_TYPES = ['books', 'movies', 'comics', 'music', 'games'] as const;
+
 export function mapUserRow(row: Record<string, unknown>): LocalUserRecord {
   let providers: string[] = ['openlibrary', 'googlebooks', 'itunes', 'musicbrainz'];
   try {
     const parsed = JSON.parse(String(row.preferred_providers_json || '[]'));
     if (Array.isArray(parsed) && parsed.length > 0) providers = parsed.map(String);
+  } catch {
+    // keep default
+  }
+  let enabledCollections: string[] = [...ALL_COLLECTION_TYPES];
+  try {
+    const parsed = JSON.parse(String(row.enabled_collections_json || '[]'));
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const picked = new Set(parsed.map(String));
+      const filtered = ALL_COLLECTION_TYPES.filter((t) => picked.has(t));
+      if (filtered.length > 0) enabledCollections = filtered;
+    }
   } catch {
     // keep default
   }
@@ -93,6 +107,7 @@ export function mapUserRow(row: Record<string, unknown>): LocalUserRecord {
     encryptionEnabled: Boolean(Number(row.encryption_enabled ?? 1)),
     defaultView: String(row.default_view || 'grid'),
     preferredMetadataProviders: providers,
+    enabledCollections,
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
   };

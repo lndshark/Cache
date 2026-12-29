@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { Download, Printer } from 'lucide-react';
 import {
+  ALL_COLLECTION_TYPES,
   COLLECTION_META,
   CollectionItem,
   CollectionType,
@@ -23,6 +24,7 @@ import { AppreciationChart } from './AppreciationChart';
 
 interface ReportsViewProps {
   items: CollectionItem[];
+  enabledCollections?: CollectionType[];
   currency: CurrencyCode;
   onExportCsv: () => void;
   onExportCollectionClzCsv?: (type: CollectionType) => void;
@@ -31,6 +33,7 @@ interface ReportsViewProps {
 
 export function ReportsView({
   items,
+  enabledCollections = ALL_COLLECTION_TYPES,
   currency,
   onExportCsv,
   onExportCollectionClzCsv,
@@ -65,8 +68,7 @@ export function ReportsView({
   }, [owned, items]);
 
   const byCollection = useMemo(() => {
-    const types: CollectionType[] = ['books', 'movies', 'comics', 'music', 'games'];
-    return types.map((t) => {
+    return enabledCollections.map((t) => {
       const subset = owned.filter((i) => i.collectionType === t);
       return {
         key: t,
@@ -77,7 +79,7 @@ export function ReportsView({
         value: Math.round(subset.reduce((s, i) => s + i.currentValue * (i.quantity || 1), 0)),
       };
     });
-  }, [owned]);
+  }, [owned, enabledCollections]);
 
   const byCondition = useMemo(() => {
     const grades: ConditionGrade[] = ['mint', 'near_mint', 'very_good', 'good', 'fair', 'poor'];

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,7 +8,7 @@ import {
   RefreshCw,
   Square,
 } from 'lucide-react';
-import { COLLECTION_META, CollectionType } from '../types';
+import { ALL_COLLECTION_TYPES, COLLECTION_META, CollectionType } from '../types';
 import {
   formatWaitDuration,
   SYNC_PACING_LABELS,
@@ -20,9 +21,13 @@ import { useMetadataSync } from './MetadataSyncContext';
 
 interface MetadataSyncPanelProps {
   canEdit: boolean;
+  enabledCollections?: CollectionType[];
 }
 
-export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
+export function MetadataSyncPanel({
+  canEdit,
+  enabledCollections = ALL_COLLECTION_TYPES,
+}: MetadataSyncPanelProps) {
   const {
     collectionFilter,
     setCollectionFilter,
@@ -51,6 +56,12 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
     togglePause,
     stopSync,
   } = useMetadataSync();
+
+  useEffect(() => {
+    if (collectionFilter !== 'all' && !enabledCollections.includes(collectionFilter)) {
+      setCollectionFilter('all');
+    }
+  }, [collectionFilter, enabledCollections, setCollectionFilter]);
 
   const queuePreview = partition.queued;
   const totalMatching = partition.eligible.length;
@@ -102,7 +113,7 @@ export function MetadataSyncPanel({ canEdit }: MetadataSyncPanelProps) {
             className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5]"
           >
             <option value="all">All Collections</option>
-            {(['comics', 'books', 'movies', 'music', 'games'] as CollectionType[]).map((t) => (
+            {enabledCollections.map((t) => (
               <option key={t} value={t}>
                 {COLLECTION_META[t].label}
               </option>

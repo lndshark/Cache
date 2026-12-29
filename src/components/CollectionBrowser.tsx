@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ALL_COLLECTION_TYPES,
   COLLECTION_META,
   CollectionItem,
   CollectionType,
@@ -39,6 +40,7 @@ import { ComicGroupMode } from '../lib/comicGrouping';
 interface CollectionBrowserProps {
   items: CollectionItem[];
   activeCollection: 'all' | CollectionType;
+  enabledCollections?: CollectionType[];
   wishlistOnly?: boolean;
   currency: CurrencyCode;
   viewLayout: ViewLayout;
@@ -58,6 +60,7 @@ type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc'
 export function CollectionBrowser({
   items,
   activeCollection,
+  enabledCollections = ALL_COLLECTION_TYPES,
   wishlistOnly = false,
   currency,
   viewLayout,
@@ -102,6 +105,12 @@ export function CollectionBrowser({
       setComicGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
+
+  useEffect(() => {
+    if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
+      setTypeFilter('all');
+    }
+  }, [typeFilter, enabledCollections]);
 
   useEffect(() => {
     // Prune any IDs that no longer exist in the current item list
@@ -565,7 +574,7 @@ export function CollectionBrowser({
               className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
             >
               <option value="all">All Types</option>
-              {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+              {enabledCollections.map((t) => (
                 <option key={t} value={t}>
                   {COLLECTION_META[t].label}
                 </option>

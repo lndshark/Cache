@@ -359,8 +359,8 @@ export function createLocalSqlRouter(): Router {
         `INSERT INTO users (
           uid, username, email, display_name, password_hash, family_id, role,
           currency, backup_schedule, last_backup_at, encryption_enabled, default_view,
-          preferred_providers_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          preferred_providers_json, enabled_collections_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           uid,
           username,
@@ -375,6 +375,7 @@ export function createLocalSqlRouter(): Router {
           1,
           'grid',
           JSON.stringify(['openlibrary', 'googlebooks', 'itunes', 'musicbrainz']),
+          JSON.stringify(['books', 'movies', 'comics', 'music', 'games']),
           now,
           now,
         ]
@@ -486,15 +487,43 @@ export function createLocalSqlRouter(): Router {
         typeof body.encryptionEnabled === 'boolean' ? body.encryptionEnabled : user.encryptionEnabled;
       const lastBackupAt =
         typeof body.lastBackupAt === 'string' ? cleanStr(body.lastBackupAt, 40) : user.lastBackupAt;
+      let enabledCollections = user.enabledCollections;
+      if (body.enabledCollections !== undefined) {
+        if (!Array.isArray(body.enabledCollections)) {
+          res.status(400).json({ error: 'enabledCollections must be an array of collection types.' });
+          return;
+        }
+        const picked = new Set(
+          body.enabledCollections
+            .filter((t: unknown): t is string => typeof t === 'string' && VALID_TYPES.has(t))
+        );
+        const ordered = ['books', 'movies', 'comics', 'music', 'games'].filter((t) => picked.has(t));
+        if (ordered.length === 0) {
+          res.status(400).json({ error: 'At least one collection module must remain enabled.' });
+          return;
+        }
+        enabledCollections = ordered;
+      }
       const now = new Date().toISOString();
 
       const db = await storageManager.getAdapter();
       await db.run(
         `UPDATE users SET
           display_name = ?, currency = ?, backup_schedule = ?,
-          default_view = ?, encryption_enabled = ?, last_backup_at = ?, updated_at = ?
+          default_view = ?, encryption_enabled = ?, last_backup_at = ?,
+          enabled_collections_json = ?, updated_at = ?
          WHERE uid = ?`,
-        [displayName, currency, backupSchedule, defaultView, encryptionEnabled ? 1 : 0, lastBackupAt, now, user.uid]
+        [
+          displayName,
+          currency,
+          backupSchedule,
+          defaultView,
+          encryptionEnabled ? 1 : 0,
+          lastBackupAt,
+          JSON.stringify(enabledCollections),
+          now,
+          user.uid,
+        ]
       );
 
       const updated = await db.get('SELECT * FROM users WHERE uid = ?', [user.uid]);
@@ -584,8 +613,8 @@ export function createLocalSqlRouter(): Router {
         `INSERT INTO users (
           uid, username, email, display_name, password_hash, family_id, role,
           currency, backup_schedule, last_backup_at, encryption_enabled, default_view,
-          preferred_providers_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          preferred_providers_json, enabled_collections_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           uid,
           username,
@@ -600,6 +629,7 @@ export function createLocalSqlRouter(): Router {
           1,
           'grid',
           JSON.stringify(['openlibrary', 'googlebooks', 'itunes', 'musicbrainz']),
+          JSON.stringify(req.localUser!.enabledCollections || ['books', 'movies', 'comics', 'music', 'games']),
           now,
           now,
         ]

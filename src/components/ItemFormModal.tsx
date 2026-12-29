@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Calculator, Heart, Loader2, Lock, Search, Sparkles, Upload, X } from 'lucide-react';
 import {
+  ALL_COLLECTION_TYPES,
   COLLECTION_META,
   CollectionItem,
   CollectionType,
@@ -36,6 +37,7 @@ interface ItemFormModalProps {
   open: boolean;
   initialItem: Partial<CollectionItem> | null;
   defaultType: CollectionType;
+  enabledCollections?: CollectionType[];
   familyId: string;
   ownerId: string;
   currency: CurrencyCode;
@@ -50,6 +52,7 @@ export function ItemFormModal({
   open,
   initialItem,
   defaultType,
+  enabledCollections = ALL_COLLECTION_TYPES,
   familyId,
   ownerId,
   currency,
@@ -479,7 +482,9 @@ export function ItemFormModal({
 
         {/* Collection type switcher */}
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
-          {(['books', 'movies', 'comics', 'music', 'games'] as CollectionType[]).map((t) => (
+          {ALL_COLLECTION_TYPES.filter(
+            (t) => enabledCollections.includes(t) || t === collectionType
+          ).map((t) => (
             <button
               key={t}
               type="button"
@@ -595,6 +600,7 @@ export function ItemFormModal({
                   <PhotoIdentifyPanel
                     compact
                     defaultHint={collectionType}
+                    enabledCollections={enabledCollections}
                     onSelectCandidate={applyPhotoCandidate}
                   />
                 </div>

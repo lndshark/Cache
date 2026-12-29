@@ -7,7 +7,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { COLLECTION_META, CollectionType, MetadataCandidate } from '../types';
+import { ALL_COLLECTION_TYPES, COLLECTION_META, CollectionType, MetadataCandidate } from '../types';
 import { CoverArtwork } from './CoverArtwork';
 
 interface AiIdentificationResult {
@@ -35,6 +35,7 @@ interface IdentifyApiResponse {
 
 interface PhotoIdentifyPanelProps {
   defaultHint?: 'auto' | CollectionType;
+  enabledCollections?: CollectionType[];
   onSelectCandidate: (candidate: MetadataCandidate, collectionType: CollectionType) => void;
   compact?: boolean;
 }
@@ -89,6 +90,7 @@ async function compressImageToJpeg(file: File): Promise<{
 
 export function PhotoIdentifyPanel({
   defaultHint = 'auto',
+  enabledCollections = ALL_COLLECTION_TYPES,
   onSelectCandidate,
   compact = false,
 }: PhotoIdentifyPanelProps) {
@@ -206,7 +208,7 @@ export function PhotoIdentifyPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-[#98A2B3]">Collection hint</span>
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
-          {(['auto', 'books', 'movies', 'comics', 'music', 'games'] as const).map((opt) => (
+          {(['auto', ...enabledCollections] as Array<'auto' | CollectionType>).map((opt) => (
             <button
               key={opt}
               type="button"
