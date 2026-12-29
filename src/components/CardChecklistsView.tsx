@@ -48,6 +48,7 @@ import {
 } from '../lib/localSqlClient';
 import {
   CACHE_TCDB_BOOKMARKLET,
+  CACHE_TCDB_BOOKMARKLET_JS,
   ImportedChecklistEntry,
   mergeChecklistEntries,
   parseBookmarkletJson,
@@ -308,6 +309,16 @@ export function CardChecklistsView({
     } catch {
       setShowBookmarkletCode(true);
       setCreateErr('Clipboard access was blocked—copy the bookmarklet code from the box below.');
+    }
+  };
+
+  const handleCopyConsoleScript = async () => {
+    setCreateErr('');
+    try {
+      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET_JS);
+      setCreateMsg('Copied Console script! On a tcdb.com page, press F12 (or Cmd+Opt+J), paste into Console, press Enter, then click Paste from Clipboard.');
+    } catch {
+      setCreateErr('Clipboard access was blocked—please allow clipboard access and try again.');
     }
   };
 
@@ -1377,6 +1388,15 @@ export function CardChecklistsView({
                         Copy Bookmarklet Code
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyConsoleScript()}
+                    title="Copy plain JS snippet to paste in DevTools Console if bookmarklets are blocked"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
+                    Copy Console Script
                   </button>
                   <button
                     type="button"

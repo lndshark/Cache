@@ -44,6 +44,7 @@ import { prepareCoverDataUrl } from '../lib/imageUpload';
 import { scrapeTcdbCardClient, uploadCoverImage } from '../lib/localSqlClient';
 import {
   CACHE_TCDB_BOOKMARKLET,
+  CACHE_TCDB_BOOKMARKLET_JS,
   ImportedCardData,
   parseBookmarkletJson,
   parseTcdbCardHtmlClient,
@@ -474,10 +475,19 @@ export function ItemFormModal({
     try {
       await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET);
       setCardBmCopied(true);
-      setFeedback('Copied updated bookmarklet! Update your bookmark URL, click it on a tcdb.com card page to capture front & back images, then click Paste Bookmarklet.');
+      setFeedback('Copied compact bookmarklet! Replace your bookmark URL, click it on a tcdb.com card page, then click Paste Bookmarklet.');
       setTimeout(() => setCardBmCopied(false), 3000);
     } catch {
       setFeedback('Could not copy automatically—open Cards → Checklists → New Checklist → Bookmarklet to view the code.');
+    }
+  };
+
+  const handleCopyCardConsole = async () => {
+    try {
+      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET_JS);
+      setFeedback('Copied Console script! On a tcdb.com card page, press F12 (or Cmd+Opt+J), paste into Console, press Enter, then click Paste Bookmarklet.');
+    } catch {
+      setFeedback('Could not copy automatically—please allow clipboard access and try again.');
     }
   };
 
@@ -1220,9 +1230,18 @@ export function ItemFormModal({
                       )}
                       {cardBmCopied ? 'Copied' : 'Copy Bookmarklet'}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCardConsole()}
+                      title="Copy plain JS snippet to paste in browser DevTools Console if bookmarklets are blocked"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Copy Console Script
+                    </button>
                   </div>
                   <p className="text-[11px] text-[#667085]">
-                    TCDB blocks direct hotlinked images—click the updated bookmarklet on a card page, then use <strong className="text-[#98A2B3]">Paste Bookmarklet</strong> or <strong className="text-[#98A2B3]">Save .json</strong> → <strong className="text-[#98A2B3]">Import HTML / JSON</strong>.
+                    TCDB blocks direct hotlinked images. Run the bookmarklet (or paste <strong className="text-[#98A2B3]">Copy Console Script</strong> into F12 → Console) on a card page, then use <strong className="text-[#98A2B3]">Paste Bookmarklet</strong> or <strong className="text-[#98A2B3]">Save .json</strong> → <strong className="text-[#98A2B3]">Import HTML / JSON</strong>.
                   </p>
 
                   {showCardBookmarkletPaste && (
