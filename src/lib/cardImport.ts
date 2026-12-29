@@ -180,13 +180,61 @@ function normalizeTcdbImageUrl(raw: string): string {
   }
 }
 
+const SAFE_BOOKMARKLET_DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_BOOKMARKLET_IMAGE_LEN = 1_200_000;
+
+/**
+ * Returns the alternate TCDB image path (full <-> /Thumbs/) for fallback retries.
+ */
+export function getTcdbAlternateImageUrl(raw?: string): string {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw.trim());
+    if (!ALLOWED_TCDB_HOSTS.has(u.hostname.toLowerCase())) return '';
+    if (!/^\/Images\/Cards\//i.test(u.pathname)) return '';
+    if (/\/Thumbs\//i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/Thumbs\//i, '/');
+    } else {
+      const idx = u.pathname.lastIndexOf('/');
+      if (idx === -1) return '';
+      u.pathname = `${u.pathname.slice(0, idx)}/Thumbs${u.pathname.slice(idx)}`;
+    }
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Checks whether a cover URL points to tcdb.com (external hotlink target).
+ */
+export function isExternalTcdbImageUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw.trim());
+    return (
+      (u.protocol === 'https:' || u.protocol === 'http:') &&
+      ALLOWED_TCDB_HOSTS.has(u.hostname.toLowerCase()) &&
+      /^\/Images\/Cards\//i.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function normalizeGeneralImageUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 580) return '';
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) {
+    return trimmed.length <= MAX_BOOKMARKLET_IMAGE_LEN && SAFE_BOOKMARKLET_DATA_IMAGE_RE.test(trimmed)
+      ? trimmed
+      : '';
+  }
+  if (trimmed.length > 580) return '';
   const tcdb = normalizeTcdbImageUrl(trimmed);
   if (tcdb) return tcdb;
-  if (!isValidCoverUrl(trimmed) || trimmed.startsWith('data:')) return '';
+  if (!isValidCoverUrl(trimmed)) return '';
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
@@ -895,6 +943,8 @@ export function mergeChecklistEntries(
  * Self-contained browser bookmarklet that runs inside the user's own open tcdb.com tab,
  * reads the already-rendered DOM (zero network requests, zero bot blocks), and copies
  * structured JSON to the clipboard for one-paste import into Cache.
+ * On ViewCard.cfm pages it also captures the loaded front & back card images directly
+ * from the browser as compact JPEG data URLs so Cache stores them locally (no hotlinking).
  */
 export const CACHE_TCDB_BOOKMARKLET =
   `javascript:(function(){` +
@@ -903,8 +953,10 @@ export const CACHE_TCDB_BOOKMARKLET =
   `function txt(el){return el?(el.textContent||'').replace(/\\s+/g,' ').trim():'';}` +
   `function upImg(u){if(!u)return '';try{var a=new URL(u,location.origin);if(!/\\/Images\\/Cards\\//i.test(a.pathname))return '';a.pathname=a.pathname.replace(/\\/Thumbs\\//i,'/');a.search='';a.hash='';return a.toString();}catch(e){return '';}}` +
   `function price(s){var m=(s||'').match(/\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/);return m?parseFloat(m[1].replace(/,/g,''))||0:0;}` +
-  `function toast(msg){var d=document.createElement('div');d.textContent=msg;d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:10px;padding:12px 16px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5);';document.body.appendChild(d);setTimeout(function(){d.remove();},4500);}` +
+  `function toast(msg){var d=document.createElement('div');d.textContent=msg;d.style.cssText='position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:10px;padding:12px 16px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5);';document.body.appendChild(d);setTimeout(function(){d.remove();},5000);}` +
   `function copy(obj,msg){var s=JSON.stringify(obj);if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(s).then(function(){toast(msg);},function(){prompt('Copy this JSON into Cache:',s);});}else{prompt('Copy this JSON into Cache:',s);}}` +
+  `function grab(imgEl){try{if(!imgEl||!imgEl.complete||!imgEl.naturalWidth)return '';var maxW=520;var w=imgEl.naturalWidth,ht=imgEl.naturalHeight;var sc=w>maxW?maxW/w:1;var cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(w*sc));cv.height=Math.max(1,Math.round(ht*sc));var ctx=cv.getContext('2d');if(!ctx)return '';ctx.fillStyle='#0D0F12';ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(imgEl,0,0,cv.width,cv.height);var du=cv.toDataURL('image/jpeg',0.82);return du.length<900000?du:'';}catch(e){return '';}}` +
+  `function loadCap(url){return new Promise(function(res){if(!url){res('');return;}var im=new Image();im.onload=function(){res(grab(im));};im.onerror=function(){res('');};setTimeout(function(){res('');},3500);im.src=url;});}` +
   `var p=location.pathname;` +
   `if(/\\/ViewCard\\.cfm/i.test(p)){` +
   `var rawT=(document.querySelector('meta[property="og:title"]')?.getAttribute('content')||document.title||'').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').trim();` +
@@ -912,11 +964,25 @@ export const CACHE_TCDB_BOOKMARKLET =
   `var series='',num='',player='',title=rawT;` +
   `var m=rawT.match(/^(.+?)\\s+#([A-Za-z0-9\\-./]+)\\s*[-–—]\\s*(.+)$/)||rawT.match(/^(.+?)\\s+#([A-Za-z0-9\\-./]+)\\s+(.+)$/);` +
   `if(m){series=m[1].trim();num=m[2].trim();player=m[3].trim();title=player+' #'+num;}else if(h4){var hm=h4.match(/^#?([A-Za-z0-9\\-./]+)\\s+(.+)$/);if(hm){num=hm[1];player=hm[2];series=h1;title=player+' #'+num;}}` +
-  `var imgs=[];document.querySelectorAll('img[src*="Images/Cards/"],a[href*="Images/Cards/"]').forEach(function(el){var u=upImg(el.getAttribute('src')||el.getAttribute('href')||'');if(u&&imgs.indexOf(u)<0)imgs.push(u);});` +
-  `var fr=imgs.find(function(u){return /Fr\\.[a-z]+$/i.test(u);})||imgs[0]||'';` +
-  `var bk=imgs.find(function(u){return /Bk\\.[a-z]+$/i.test(u);})||'';` +
+  `var domImgs=Array.from(document.querySelectorAll('img[src*="Images/Cards/"]'));` +
+  `var urls=[];document.querySelectorAll('img[src*="Images/Cards/"],a[href*="Images/Cards/"]').forEach(function(el){var raw=el.getAttribute('src')||el.getAttribute('href')||'';var u=upImg(raw);if(u&&urls.indexOf(u)<0)urls.push(u);});` +
+  `var frUrl=urls.find(function(u){return /Fr\\.[a-z]+$/i.test(u);})||urls[0]||'';` +
+  `var bkUrl=urls.find(function(u){return /Bk\\.[a-z]+$/i.test(u);})||'';` +
+  `var frEl=domImgs.find(function(el){return /Fr\\.[a-z]+/i.test(el.getAttribute('src')||'');})||domImgs[0]||null;` +
+  `var bkEl=domImgs.find(function(el){return /Bk\\.[a-z]+/i.test(el.getAttribute('src')||'');})||null;` +
+  `var frRaw=frEl&&frEl.getAttribute('src')?new URL(frEl.getAttribute('src'),location.origin).toString():'';` +
+  `var bkRaw=bkEl&&bkEl.getAttribute('src')?new URL(bkEl.getAttribute('src'),location.origin).toString():'';` +
   `var val=0;var body=document.body?document.body.innerText:'';var pm=body.match(/(?:Median|Average|Avg|Est\\.?\\s*Value|Price)[^\\n$]{0,40}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i);if(pm)val=price(pm[0]);` +
-  `copy({source:'cache-tcdb-bookmarklet',kind:'card',card:{title:title,player:player,series:series,cardNumber:num,frontImageUrl:fr,backImageUrl:bk,estimatedValue:val,tcdbUrl:location.href}},'Cache: Copied card "'+(title||'Card')+'" to clipboard!');` +
+  `toast('Cache: Capturing card & images…');` +
+  `Promise.all([` +
+  `(frEl&&grab(frEl))?Promise.resolve(grab(frEl)):loadCap(frUrl||frRaw),` +
+  `(bkEl&&grab(bkEl))?Promise.resolve(grab(bkEl)):loadCap(bkUrl||bkRaw)` +
+  `]).then(function(caps){` +
+  `var frFinal=caps[0]||frUrl||frRaw;` +
+  `var bkFinal=caps[1]||bkUrl||bkRaw;` +
+  `var embedded=(caps[0]||caps[1])?' (images embedded!)':' (URLs only)';` +
+  `copy({source:'cache-tcdb-bookmarklet',kind:'card',card:{title:title,player:player,series:series,cardNumber:num,frontImageUrl:frFinal,backImageUrl:bkFinal,estimatedValue:val,tcdbUrl:location.href}},'Cache: Copied "'+(title||'Card')+'"'+embedded);` +
+  `});` +
   `return;}` +
   `var rows=document.querySelectorAll('tr');var cards=[];var seen={};` +
   `rows.forEach(function(tr){` +

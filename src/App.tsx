@@ -1088,6 +1088,9 @@ export default function App() {
               }}
               onSelectItem={setSelectedItem}
               onSaveItem={handleSaveItem}
+              onBulkSaveItems={async (newItems) => {
+                await handleImportItems(newItems);
+              }}
               onOpenAdd={() => {
                 setEditingItem({
                   collectionType: currentCollectionType,

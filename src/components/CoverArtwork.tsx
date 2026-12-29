@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BookOpen, CreditCard, Disc3, Film, Gamepad2, Layers } from 'lucide-react';
 import { CollectionType, COLLECTION_META, isValidCoverUrl } from '../types';
+import { getTcdbAlternateImageUrl, isExternalTcdbImageUrl } from '../lib/cardImport';
 
 interface CoverArtworkProps {
   title: string;
@@ -46,12 +47,17 @@ export function CoverArtwork({
   className = '',
 }: CoverArtworkProps) {
   const [failed, setFailed] = useState(false);
+  const [activeUrl, setActiveUrl] = useState(coverUrl || '');
+  const [triedFallback, setTriedFallback] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    setActiveUrl(coverUrl || '');
+    setTriedFallback(false);
   }, [coverUrl]);
 
-  const canShowImg = Boolean(coverUrl && isValidCoverUrl(coverUrl) && !failed);
+  const isTcdbImg = isExternalTcdbImageUrl(coverUrl);
+  const canShowImg = Boolean(activeUrl && isValidCoverUrl(activeUrl) && !failed);
   const aspectClass =
     aspect === 'square'
       ? 'aspect-square'
@@ -63,11 +69,21 @@ export function CoverArtwork({
     return (
       <div className={`relative overflow-hidden bg-[#0D0F12] flex items-center justify-center ${aspectClass} ${className}`}>
         <img
-          src={coverUrl}
+          src={activeUrl}
           alt={`${title} cover artwork`}
           referrerPolicy="no-referrer"
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={() => {
+            if (!triedFallback && isTcdbImg) {
+              const alt = getTcdbAlternateImageUrl(activeUrl);
+              if (alt && alt !== activeUrl) {
+                setTriedFallback(true);
+                setActiveUrl(alt);
+                return;
+              }
+            }
+            setFailed(true);
+          }}
           className="w-full h-full object-contain object-center transition-opacity duration-200 group-hover:opacity-95"
         />
       </div>
@@ -90,6 +106,11 @@ export function CoverArtwork({
         </p>
         {creator ? (
           <p className="text-xs text-[#98A2B3] line-clamp-1">{creator}</p>
+        ) : null}
+        {failed && isTcdbImg ? (
+          <p className="text-[10px] text-amber-300/80 leading-snug pt-0.5">
+            TCDB blocked direct image — upload or paste bookmarklet
+          </p>
         ) : null}
       </div>
     </div>

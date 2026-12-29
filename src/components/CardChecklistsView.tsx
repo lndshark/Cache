@@ -13,6 +13,7 @@ import {
   Globe,
   ListChecks,
   Loader2,
+  MinusSquare,
   Plus,
   RefreshCw,
   Search,
@@ -33,6 +34,7 @@ import {
   makeSafeId,
 } from '../types';
 import {
+  bulkUpdateLocalChecklistEntries,
   createLocalChecklist,
   deleteLocalChecklist,
   fetchLocalChecklists,
@@ -62,6 +64,7 @@ interface CardChecklistsViewProps {
   canEdit: boolean;
   isSqlMode: boolean;
   onSaveCardItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  onBulkSaveCardItems?: (items: CollectionItem[]) => Promise<void>;
   onSelectItem: (item: CollectionItem) => void;
 }
 
@@ -102,6 +105,7 @@ export function CardChecklistsView({
   canEdit,
   isSqlMode,
   onSaveCardItem,
+  onBulkSaveCardItems,
   onSelectItem,
 }: CardChecklistsViewProps) {
   const [checklists, setChecklists] = useState<CardChecklist[]>([]);
@@ -149,6 +153,7 @@ export function CardChecklistsView({
   const [entrySearch, setEntrySearch] = useState('');
   const [entryFilter, setEntryFilter] = useState<'all' | 'owned' | 'missing'>('all');
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CardChecklist | null>(null);
 
   const loadLists = useCallback(async () => {
@@ -566,8 +571,51 @@ export function CardChecklistsView({
     });
   };
 
+  const buildCardItemFromEntry = (list: CardChecklist, entry: CardChecklistEntry): CollectionItem => {
+    const newId = makeSafeId('item');
+    const customFields: Record<string, string | number | boolean> = {
+      series: list.title,
+    };
+    if (entry.cardNumber) customFields.cardNumber = entry.cardNumber;
+    if (entry.tcdbUrl) customFields.tcdbUrl = entry.tcdbUrl;
+    if (entry.backImageUrl) customFields.backCoverUrl = entry.backImageUrl;
+    if (entry.team) customFields.team = entry.team;
+
+    return {
+      id: newId,
+      familyId,
+      ownerId,
+      collectionType: 'cards',
+      title: entry.title || `${entry.player || 'Card'}${entry.cardNumber ? ` #${entry.cardNumber}` : ''}`,
+      subtitle: entry.team || '',
+      creator: entry.player || '',
+      publisher: list.publisher || '',
+      releaseYear: list.releaseYear || 0,
+      format: /\bAU\b|auto/i.test(entry.notes)
+        ? 'Autograph'
+        : /\bRC\b|rookie/i.test(entry.notes)
+          ? 'Rookie Card'
+          : /holo|foil|mythic|secret|ultra/i.test(entry.notes)
+            ? 'Foil / Parallel'
+            : 'Base Card',
+      genre: list.sport || '',
+      condition: 'near_mint',
+      status: 'owned',
+      purchasePrice: 0,
+      currentValue: entry.estimatedValue || 0,
+      rating: 0,
+      quantity: 1,
+      coverUrl: entry.frontImageUrl || '',
+      notes: entry.notes || '',
+      tags: list.sport ? [list.sport.toLowerCase()] : [],
+      customFields,
+      metadataSource: entry.tcdbUrl ? 'TCDB' : list.sport || 'Checklist',
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
   const handleToggleOwned = async (list: CardChecklist, entry: CardChecklistEntry) => {
-    if (!canEdit || busyEntryId) return;
+    if (!canEdit || busyEntryId || bulkBusy) return;
     setBusyEntryId(entry.id);
     setErrorMsg('');
     try {
@@ -579,48 +627,9 @@ export function CardChecklistsView({
         if (existing) {
           linkedItemId = existing.id;
         } else {
-          const newId = makeSafeId('item');
-          const customFields: Record<string, string | number | boolean> = {
-            series: list.title,
-          };
-          if (entry.cardNumber) customFields.cardNumber = entry.cardNumber;
-          if (entry.tcdbUrl) customFields.tcdbUrl = entry.tcdbUrl;
-          if (entry.backImageUrl) customFields.backCoverUrl = entry.backImageUrl;
-          if (entry.team) customFields.team = entry.team;
-
-          const newItem: CollectionItem = {
-            id: newId,
-            familyId,
-            ownerId,
-            collectionType: 'cards',
-            title: entry.title || `${entry.player || 'Card'}${entry.cardNumber ? ` #${entry.cardNumber}` : ''}`,
-            subtitle: entry.team || '',
-            creator: entry.player || '',
-            publisher: list.publisher || '',
-            releaseYear: list.releaseYear || 0,
-            format: /\bAU\b|auto/i.test(entry.notes)
-              ? 'Autograph'
-              : /\bRC\b|rookie/i.test(entry.notes)
-                ? 'Rookie Card'
-                : /holo|foil|mythic|secret|ultra/i.test(entry.notes)
-                  ? 'Foil / Parallel'
-                  : 'Base Card',
-            genre: list.sport || '',
-            condition: 'near_mint',
-            status: 'owned',
-            purchasePrice: 0,
-            currentValue: entry.estimatedValue || 0,
-            rating: 0,
-            quantity: 1,
-            coverUrl: entry.frontImageUrl || '',
-            notes: entry.notes || '',
-            tags: list.sport ? [list.sport.toLowerCase()] : [],
-            customFields,
-            metadataSource: entry.tcdbUrl ? 'TCDB' : list.sport || 'Checklist',
-            updatedAt: new Date().toISOString(),
-          };
+          const newItem = buildCardItemFromEntry(list, entry);
           await onSaveCardItem(newItem, true);
-          linkedItemId = newId;
+          linkedItemId = newItem.id;
         }
       }
 
@@ -629,6 +638,72 @@ export function CardChecklistsView({
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update checklist item.');
     } finally {
       setBusyEntryId(null);
+    }
+  };
+
+  const handleSelectAllVisible = async (list: CardChecklist, targetEntries: CardChecklistEntry[]) => {
+    if (!canEdit || bulkBusy || busyEntryId || targetEntries.length === 0) return;
+    const markOwned = targetEntries.some((e) => !e.owned);
+    const toChange = targetEntries.filter((e) => e.owned !== markOwned);
+    if (toChange.length === 0) return;
+
+    setBulkBusy(true);
+    setErrorMsg('');
+    try {
+      const newItems: CollectionItem[] = [];
+      const updates: Array<{ entryId: string; owned: boolean; itemId: string }> = [];
+
+      for (const entry of toChange) {
+        if (markOwned) {
+          const existing = findExistingCardItem(list, entry);
+          if (existing) {
+            updates.push({ entryId: entry.id, owned: true, itemId: existing.id });
+          } else {
+            const newItem = buildCardItemFromEntry(list, entry);
+            newItems.push(newItem);
+            updates.push({ entryId: entry.id, owned: true, itemId: newItem.id });
+          }
+        } else {
+          updates.push({ entryId: entry.id, owned: false, itemId: entry.itemId || '' });
+        }
+      }
+
+      if (newItems.length > 0) {
+        if (onBulkSaveCardItems) {
+          await onBulkSaveCardItems(newItems);
+        } else {
+          for (const item of newItems) {
+            await onSaveCardItem(item, true);
+          }
+        }
+      }
+
+      if (isSqlMode) {
+        await bulkUpdateLocalChecklistEntries(list.id, updates);
+      }
+
+      const updateMap = new Map(updates.map((u) => [u.entryId, u]));
+      setChecklists((prev) => {
+        const next = prev.map((c) => {
+          if (c.id !== list.id) return c;
+          const entries = c.entries.map((e) => {
+            const u = updateMap.get(e.id);
+            return u ? { ...e, owned: u.owned, itemId: u.itemId } : e;
+          });
+          return {
+            ...c,
+            entries,
+            ownedCount: entries.filter((e) => e.owned).length,
+            updatedAt: new Date().toISOString(),
+          };
+        });
+        if (!isSqlMode) saveBrowserChecklists(next);
+        return next;
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update checklist selection.');
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -918,79 +993,139 @@ export function CardChecklistsView({
             );
           })()}
 
-          {/* Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
-              <Search className="w-4 h-4 text-[#667085] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={entrySearch}
-                onChange={(e) => setEntrySearch(e.target.value)}
-                placeholder="Search card #, player, team, notes…"
-                className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
-              />
-            </div>
-            <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
-              {(['all', 'owned', 'missing'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setEntryFilter(tab)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
-                    entryFilter === tab
-                      ? 'bg-[#D99B26] text-[#0D0F12]'
-                      : 'text-[#98A2B3] hover:text-[#F1F3F5]'
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
-          </div>
+          {/* Filters & Select All */}
+          {(() => {
+            const visibleCount = filteredEntries.length;
+            const visibleOwnedCount = filteredEntries.filter((e) => e.owned).length;
+            const allVisibleOwned = visibleCount > 0 && visibleOwnedCount === visibleCount;
+            const someVisibleOwned = visibleOwnedCount > 0 && !allVisibleOwned;
+            const isFiltered =
+              entrySearch.trim().length > 0 || entryFilter !== 'all';
 
-          {/* Checklist Entries Table */}
-          <div className="rounded-xl border border-[#252B36] bg-[#151920] overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[#252B36] text-[#98A2B3] bg-[#111419]/60">
-                  <th className="py-2.5 px-3 w-10">Own</th>
-                  <th className="py-2.5 px-3 w-24">#</th>
-                  <th className="py-2.5 px-3">Player / Card</th>
-                  <th className="py-2.5 px-3 hidden sm:table-cell">Team / Type</th>
-                  <th className="py-2.5 px-3 hidden md:table-cell">Notes / Rarity</th>
-                  <th className="py-2.5 px-3 text-right w-24">Value</th>
-                  <th className="py-2.5 px-3 text-right w-28">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#252B36]/70">
-                {filteredEntries.map((entry) => {
-                  const busy = busyEntryId === entry.id;
-                  const linked = findExistingCardItem(activeChecklist, entry);
-                  const entryHref = getSafeTcdbHref(entry.tcdbUrl);
-                  return (
-                    <tr
-                      key={entry.id}
-                      className={`hover:bg-[#1C212A]/60 transition-colors ${
-                        entry.owned ? 'bg-[#D99B26]/[0.04]' : ''
-                      }`}
-                    >
-                      <td className="py-2.5 px-3">
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <Search className="w-4 h-4 text-[#667085] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={entrySearch}
+                      onChange={(e) => setEntrySearch(e.target.value)}
+                      placeholder="Search card #, player, team, notes…"
+                      className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canEdit && visibleCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={bulkBusy || Boolean(busyEntryId)}
+                        onClick={() => void handleSelectAllVisible(activeChecklist, filteredEntries)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        {bulkBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                        ) : allVisibleOwned ? (
+                          <Square className="w-3.5 h-3.5 text-[#98A2B3]" />
+                        ) : (
+                          <CheckSquare className="w-3.5 h-3.5 text-[#D99B26]" />
+                        )}
+                        {bulkBusy
+                          ? 'Updating…'
+                          : allVisibleOwned
+                            ? isFiltered
+                              ? `Uncheck Shown (${visibleCount})`
+                              : 'Uncheck All'
+                            : isFiltered
+                              ? `Select All Shown (${visibleCount})`
+                              : 'Select All'}
+                      </button>
+                    )}
+                    <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
+                      {(['all', 'owned', 'missing'] as const).map((tab) => (
                         <button
+                          key={tab}
                           type="button"
-                          disabled={!canEdit || busy}
-                          onClick={() => void handleToggleOwned(activeChecklist, entry)}
-                          aria-label={`Mark ${entry.title} as ${entry.owned ? 'missing' : 'owned'}`}
-                          className="text-[#D99B26] disabled:opacity-50 cursor-pointer"
+                          onClick={() => setEntryFilter(tab)}
+                          className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
+                            entryFilter === tab
+                              ? 'bg-[#D99B26] text-[#0D0F12]'
+                              : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+                          }`}
                         >
-                          {busy ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : entry.owned ? (
-                            <CheckSquare className="w-4 h-4" />
-                          ) : (
-                            <Square className="w-4 h-4 text-[#667085] hover:text-[#F1F3F5]" />
-                          )}
+                          {tab}
                         </button>
-                      </td>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Checklist Entries Table */}
+                <div className="rounded-xl border border-[#252B36] bg-[#151920] overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#252B36] text-[#98A2B3] bg-[#111419]/60">
+                        <th className="py-2.5 px-3 w-12">
+                          {canEdit && visibleCount > 0 ? (
+                            <button
+                              type="button"
+                              disabled={bulkBusy || Boolean(busyEntryId)}
+                              onClick={() => void handleSelectAllVisible(activeChecklist, filteredEntries)}
+                              title={allVisibleOwned ? 'Uncheck all shown cards' : 'Select all shown cards'}
+                              aria-label={allVisibleOwned ? 'Uncheck all shown cards' : 'Select all shown cards'}
+                              className="inline-flex items-center justify-center text-[#D99B26] disabled:opacity-50 cursor-pointer"
+                            >
+                              {bulkBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : allVisibleOwned ? (
+                                <CheckSquare className="w-4 h-4" />
+                              ) : someVisibleOwned ? (
+                                <MinusSquare className="w-4 h-4" />
+                              ) : (
+                                <Square className="w-4 h-4 text-[#667085] hover:text-[#F1F3F5]" />
+                              )}
+                            </button>
+                          ) : (
+                            'Own'
+                          )}
+                        </th>
+                        <th className="py-2.5 px-3 w-24">#</th>
+                        <th className="py-2.5 px-3">Player / Card</th>
+                        <th className="py-2.5 px-3 hidden sm:table-cell">Team / Type</th>
+                        <th className="py-2.5 px-3 hidden md:table-cell">Notes / Rarity</th>
+                        <th className="py-2.5 px-3 text-right w-24">Value</th>
+                        <th className="py-2.5 px-3 text-right w-28">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#252B36]/70">
+                      {filteredEntries.map((entry) => {
+                        const busy = busyEntryId === entry.id;
+                        const linked = findExistingCardItem(activeChecklist, entry);
+                        const entryHref = getSafeTcdbHref(entry.tcdbUrl);
+                        return (
+                          <tr
+                            key={entry.id}
+                            className={`hover:bg-[#1C212A]/60 transition-colors ${
+                              entry.owned ? 'bg-[#D99B26]/[0.04]' : ''
+                            }`}
+                          >
+                            <td className="py-2.5 px-3">
+                              <button
+                                type="button"
+                                disabled={!canEdit || busy || bulkBusy}
+                                onClick={() => void handleToggleOwned(activeChecklist, entry)}
+                                aria-label={`Mark ${entry.title} as ${entry.owned ? 'missing' : 'owned'}`}
+                                className="text-[#D99B26] disabled:opacity-50 cursor-pointer"
+                              >
+                                {busy ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : entry.owned ? (
+                                  <CheckSquare className="w-4 h-4" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-[#667085] hover:text-[#F1F3F5]" />
+                                )}
+                              </button>
+                            </td>
                       <td className="py-2.5 px-3 font-mono tabular-nums text-[#98A2B3]">
                         {entry.cardNumber || '—'}
                       </td>
@@ -1064,6 +1199,9 @@ export function CardChecklistsView({
               </tbody>
             </table>
           </div>
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -1210,14 +1348,14 @@ export function CardChecklistsView({
                   <p className="text-xs font-medium text-[#F1F3F5]">One-Click TCDB Browser Bookmarklet</p>
                   <ol className="text-[11px] text-[#98A2B3] space-y-1 list-decimal list-inside leading-relaxed">
                     <li>
-                      Click <strong className="text-[#F1F3F5]">Copy Bookmarklet Code</strong> below.
+                      Click <strong className="text-[#F1F3F5]">Copy Bookmarklet Code</strong> below (updated to capture card images directly from your browser).
                     </li>
                     <li>
-                      Right-click your browser&apos;s bookmarks bar → <em>Add page / New bookmark</em>, name it{' '}
+                      Right-click your browser&apos;s bookmarks bar → <em>Add page / New bookmark</em> (or edit your existing bookmark), name it{' '}
                       <span className="font-mono text-[#F1F3F5]">Copy to Cache</span>, and paste into the URL field.
                     </li>
                     <li>
-                      Open any <span className="font-mono text-[#D0D5DD]">tcdb.com</span> checklist (or single card), click the bookmark, then paste below.
+                      Open any <span className="font-mono text-[#D0D5DD]">tcdb.com</span> checklist (or single card — embeds front &amp; back scans locally so TCDB cannot block them), click the bookmark, then paste into Cache.
                     </li>
                   </ol>
                 </div>

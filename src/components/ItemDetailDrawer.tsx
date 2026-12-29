@@ -28,6 +28,7 @@ import {
   getSafeTcdbHref,
   isValidCoverUrl,
 } from '../types';
+import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import { scrapeTcdbCardClient } from '../lib/localSqlClient';
 import {
@@ -396,6 +397,16 @@ export function ItemDetailDrawer({
                 Boolean(item.coverUrl && isValidCoverUrl(item.coverUrl)) &&
                 Boolean(backUrl && isValidCoverUrl(backUrl));
 
+              const hasExternalTcdbImg =
+                item.collectionType === 'cards' &&
+                (isExternalTcdbImageUrl(item.coverUrl) || isExternalTcdbImageUrl(backUrl));
+
+              const hintNode = hasExternalTcdbImg ? (
+                <p className="text-[10px] leading-snug text-[#D99B26]/90 px-1">
+                  Images hosted on tcdb.com may be blocked. Use Edit → Paste Bookmarklet (updated) or Upload to save them locally.
+                </p>
+              ) : null;
+
               if (hasBothSides) {
                 return (
                   <>
@@ -445,20 +456,24 @@ export function ItemDetailDrawer({
                       <RotateCw className="w-3.5 h-3.5 text-[#D99B26]" />
                       {cardFlipped ? 'Flip to Front' : 'Flip to Back'}
                     </button>
+                    {hintNode}
                   </>
                 );
               }
 
               return (
-                <div className="rounded-xl overflow-hidden border border-[#252B36]">
-                  <CoverArtwork
-                    title={item.title}
-                    creator={item.creator}
-                    collectionType={item.collectionType}
-                    coverUrl={item.coverUrl || backUrl}
-                    aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
-                  />
-                </div>
+                <>
+                  <div className="rounded-xl overflow-hidden border border-[#252B36]">
+                    <CoverArtwork
+                      title={item.title}
+                      creator={item.creator}
+                      collectionType={item.collectionType}
+                      coverUrl={item.coverUrl || backUrl}
+                      aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
+                    />
+                  </div>
+                  {hintNode}
+                </>
               );
             })()}
           </div>

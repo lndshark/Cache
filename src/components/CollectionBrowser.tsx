@@ -55,6 +55,7 @@ interface CollectionBrowserProps {
   onViewLayoutChange: (layout: ViewLayout) => void;
   onSelectItem: (item: CollectionItem) => void;
   onSaveItem?: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  onBulkSaveItems?: (items: CollectionItem[]) => Promise<void>;
   onOpenAdd: () => void;
   onOpenScanner: () => void;
   onLoadSamples: () => void;
@@ -79,6 +80,7 @@ export function CollectionBrowser({
   onViewLayoutChange,
   onSelectItem,
   onSaveItem,
+  onBulkSaveItems,
   onOpenAdd,
   onOpenScanner,
   onLoadSamples,
@@ -836,6 +838,7 @@ export function CollectionBrowser({
           canEdit={canEdit}
           isSqlMode={isSqlMode}
           onSaveCardItem={onSaveItem}
+          onBulkSaveCardItems={onBulkSaveItems}
           onSelectItem={onSelectItem}
         />
       ) : /* Empty State */

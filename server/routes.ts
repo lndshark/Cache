@@ -1876,6 +1876,76 @@ export function createLocalSqlRouter(): Router {
   });
 
   router.patch(
+    '/local/checklists/:id/entries/bulk',
+    requireLocalAuth,
+    requireEditor,
+    async (req: AuthedRequest, res: Response) => {
+      const checklistId = cleanId(req.params.id);
+      if (!checklistId) {
+        res.status(400).json({ error: 'Invalid checklist ID.' });
+        return;
+      }
+      const rawUpdates: unknown[] = Array.isArray(req.body?.updates) ? req.body.updates : [];
+      if (rawUpdates.length === 0) {
+        res.status(400).json({ error: 'Provide at least one checklist entry update.' });
+        return;
+      }
+      if (rawUpdates.length > 1000) {
+        res.status(400).json({ error: 'Too many checklist updates in one request (max 1,000).' });
+        return;
+      }
+
+      const updates: Array<{ entryId: string; owned: number; itemId: string }> = [];
+      for (const raw of rawUpdates) {
+        if (!raw || typeof raw !== 'object') continue;
+        const u = raw as Record<string, unknown>;
+        const entryId = cleanId(u.entryId);
+        if (!entryId) continue;
+        updates.push({
+          entryId,
+          owned: u.owned ? 1 : 0,
+          itemId: typeof u.itemId === 'string' ? cleanId(u.itemId) : '',
+        });
+      }
+      if (updates.length === 0) {
+        res.status(400).json({ error: 'No valid checklist entry IDs provided.' });
+        return;
+      }
+
+      const familyId = req.localUser!.familyId;
+      const now = new Date().toISOString();
+
+      try {
+        const db = await storageManager.getAdapter();
+        const checklist = await db.get<Record<string, unknown>>(
+          'SELECT id FROM card_checklists WHERE id = ? AND family_id = ?',
+          [checklistId, familyId]
+        );
+        if (!checklist) {
+          res.status(404).json({ error: 'Checklist not found.' });
+          return;
+        }
+
+        for (const u of updates) {
+          await db.run(
+            'UPDATE card_checklist_entries SET owned = ?, item_id = ? WHERE id = ? AND checklist_id = ? AND family_id = ?',
+            [u.owned, u.itemId, u.entryId, checklistId, familyId]
+          );
+        }
+        await db.run('UPDATE card_checklists SET updated_at = ? WHERE id = ? AND family_id = ?', [
+          now,
+          checklistId,
+          familyId,
+        ]);
+
+        res.json({ ok: true, updatedCount: updates.length });
+      } catch {
+        res.status(500).json({ error: 'Unable to bulk update checklist entries.' });
+      }
+    }
+  );
+
+  router.patch(
     '/local/checklists/:id/entries/:entryId',
     requireLocalAuth,
     requireEditor,
