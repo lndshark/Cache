@@ -101,10 +101,19 @@ const KNOWN_PUBLISHERS = [
   'Kelloggs',
   'Star Co.',
   'Pro Set',
+  'Pro Line',
   'Red Man',
+  "Mother's Cookies",
+  'Ralston Purina',
+  'Bazooka',
+  'ProCards',
   'Hostess',
   "Drake's",
   'Drake’s',
+  "McDonald's",
+  "Denny's",
+  'Nabisco',
+  'Woolworth',
   'Breygent',
   'Inkworks',
   'Carddass',
@@ -141,11 +150,16 @@ const KNOWN_PUBLISHERS = [
   'Kayou',
   'Swell',
   'Razor',
+  'Kraft',
+  'Kmart',
+  '7-Eleven',
+  'TCMA',
   'Leaf',
   'Sage',
   'Onyx',
   'A&BC',
   'Post',
+  'CMC',
 ];
 
 const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
@@ -354,7 +368,7 @@ function detectPublisher(text: string): string {
   }
   const afterYear = text
     .trim()
-    .match(/^(?:18[6-9]\d|19\d{2}|20[0-3]\d)(?:-\d{2,4})?\s+(.+)$/);
+    .match(/^(?:18[6-9]\d|19\d{2}|20[0-3]\d)(?:[-/]\d{2,4})?\s+(.+)$/);
   if (afterYear && afterYear[1]) {
     const tokens = afterYear[1]
       .replace(/[-–—|:]+.*$/, '')
@@ -682,6 +696,10 @@ export function parseTcdbChecklistHtml(
   cards: ScrapedChecklistEntry[];
   nextPageUrls: string[];
 } {
+  const setNameContentMatch = html.match(
+    /<div\b[^>]*\bid=["']setname-content["'][^>]*>[\s\S]{0,1500}?<h1\b[^>]*>([\s\S]*?)<\/h1>/i
+  );
+  const setNameH1 = setNameContentMatch ? stripTags(setNameContentMatch[1]) : '';
   const rawTitle = stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
   const ogTitle = extractMetaContent(html, 'og:title');
   const h1Matches = Array.from(html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)).map((m) =>
@@ -703,6 +721,7 @@ export function parseTcdbChecklistHtml(
   const urlSlugTitle = extractTitleFromTcdbSeriesUrl(canonicalUrl);
 
   const candidates = [
+    setNameH1,
     ...h1Matches,
     ogTitle,
     rawTitle,
@@ -714,6 +733,9 @@ export function parseTcdbChecklistHtml(
     .filter(Boolean);
   let cleanTitle = candidates.find((c) => !isGenericChecklistHeading(c)) || '';
 
+  const leadingTitleYearMatch = (cleanTitle || setNameH1).match(
+    /^(18[6-9]\d|19\d{2}|20[0-3]\d)(?:[-/]\d{2,4})?\b/
+  );
   const yearLinkMatch = (breadcrumbHtml || headSlice).match(
     /\/Year\/(18[6-9]\d|19\d{2}|20[0-3]\d)\b/i
   );
@@ -733,12 +755,13 @@ export function parseTcdbChecklistHtml(
       : '';
 
   let releaseYear =
+    (leadingTitleYearMatch?.[1] ? parseInt(leadingTitleYearMatch[1], 10) : 0) ||
     (yearLinkMatch?.[1] ? parseInt(yearLinkMatch[1], 10) : 0) ||
     extractYear(cleanTitle || urlSlugTitle || ogTitle || rawTitle);
   let publisher =
     (companyLabelMatch?.[1] ? companyLabelMatch[1].trim() : '') ||
-    validCompanyAnchor ||
-    detectPublisher(cleanTitle || urlSlugTitle || ogTitle || rawTitle);
+    detectPublisher(cleanTitle || setNameH1 || urlSlugTitle || ogTitle || rawTitle) ||
+    validCompanyAnchor;
   let sport =
     detectSportFromPath(breadcrumbHtml) ||
     detectSportFromPath(canonicalUrl) ||

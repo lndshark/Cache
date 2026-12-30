@@ -756,11 +756,13 @@ ${
       return joined && !isGenericHeading(joined) ? joined : '';
     }
 
+    var setNameH1 = txt(document.querySelector('#setname-content h1'));
     var ogTitleEl = document.querySelector('meta[property="og:title"]');
     var headingCandidates = [];
+    if (setNameH1) headingCandidates.push(setNameH1);
     Array.prototype.forEach.call(document.querySelectorAll('h1'), function (el) {
       var t = txt(el);
-      if (t) headingCandidates.push(t);
+      if (t && headingCandidates.indexOf(t) < 0) headingCandidates.push(t);
     });
     if (ogTitleEl && ogTitleEl.getAttribute('content')) {
       headingCandidates.push(ogTitleEl.getAttribute('content'));
@@ -796,6 +798,12 @@ ${
     var releaseYear = 0;
     var publisher = '';
 
+    // 1st word of the Checklist Title is typically the Year (e.g. "1989" or "1993-94")
+    var leadingYrM = title.match(/^(18[6-9]\\d|19\\d{2}|20[0-3]\\d)(?:[-/]\\d{2,4})?\\b/);
+    if (leadingYrM && leadingYrM[1]) {
+      releaseYear = parseInt(leadingYrM[1], 10) || 0;
+    }
+
     if (bc) {
       var spAnchor = bc.querySelector('a[href*="/sp/"]');
       if (spAnchor) {
@@ -804,10 +812,12 @@ ${
           try { sport = decodeURIComponent(spM[1]); } catch (e) { sport = spM[1]; }
         }
       }
-      var yrAnchor = bc.querySelector('a[href*="/Year/"]');
-      if (yrAnchor) {
-        var yrM = (yrAnchor.getAttribute('href') || '').match(/\\/Year\\/(18[6-9]\\d|19\\d{2}|20[0-3]\\d)\\b/i);
-        if (yrM && yrM[1]) releaseYear = parseInt(yrM[1], 10) || 0;
+      if (!releaseYear) {
+        var yrAnchor = bc.querySelector('a[href*="/Year/"]');
+        if (yrAnchor) {
+          var yrM = (yrAnchor.getAttribute('href') || '').match(/\\/Year\\/(18[6-9]\\d|19\\d{2}|20[0-3]\\d)\\b/i);
+          if (yrM && yrM[1]) releaseYear = parseInt(yrM[1], 10) || 0;
+        }
       }
     }
 
@@ -838,10 +848,45 @@ ${
       if (titleYr && titleYr[1]) releaseYear = parseInt(titleYr[1], 10) || 0;
     }
 
+    function detectPublisherFromTitle(t) {
+      if (!t) return '';
+      var multiWord = [
+        'Wizards of the Coast', 'The Pok\\u00e9mon Company', 'Ted Williams Card Company',
+        'Legend Story Studios', 'Historic Autographs', "Collector's Edge", 'Collector\\u2019s Edge',
+        'Collectors Edge', 'Signature Rookies', 'Philadelphia Gum', 'Dynamic Forces',
+        'Comic Images', 'Wonder Bread', 'Action Packed', 'Royal Rookies', 'Diamond Stars',
+        'In The Game', 'Score Board', 'Just Minors', 'Kitchen Sink', 'Upper Deck',
+        'O-Pee-Chee', 'Press Pass', 'Front Row', 'Wild Card', 'Berk Ross', 'Play Ball',
+        'Pro Set', 'Pro Line', 'Red Man', 'Star Co.', "Mother's Cookies", 'Ralston Purina'
+      ];
+      for (var mi = 0; mi < multiWord.length; mi++) {
+        var esc = multiWord[mi].replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+        if (new RegExp('(?:^|[^A-Za-z0-9])' + esc + '(?:$|[^A-Za-z0-9])', 'i').test(t)) {
+          return multiWord[mi];
+        }
+      }
+      var afterYr = t.trim().match(/^(?:18[6-9]\\d|19\\d{2}|20[0-3]\\d)(?:[-/]\\d{2,4})?\\s+(.+)$/);
+      if (afterYr && afterYr[1]) {
+        var toks = afterYr[1].replace(/[-\\u2013\\u2014|:]+.*$/, '').trim().split(/\\s+/).filter(Boolean);
+        var w1 = (toks[0] || '').replace(/[^A-Za-z0-9&'.-]/g, '');
+        if (w1.length >= 2 && !/^\\d+$/.test(w1) && !/^(baseball|basketball|football|hockey|soccer|wrestling|racing|tennis|golf|boxing|mma|ufc|gaming|non-sport|multi-sport|checklist|cards|card|series|set|complete|base|the|official)$/i.test(w1)) {
+          var w2 = (toks[1] || '').replace(/[^A-Za-z0-9&'.-]/g, '');
+          if (w2 && /^(co\\.?|company|corp\\.?|inc\\.?|cards?|gum|foods?|bread|entertainment|studios?|games?|comics|enterprises|collectibles|sports|press|mint|trading|bros\\.?|brothers|publishing)$/i.test(w2)) {
+            return w1 + ' ' + w2;
+          }
+          return w1;
+        }
+      }
+      return '';
+    }
+
     var bodyHead = (document.body ? document.body.innerText : '').slice(0, 3500);
     var pubMatch = bodyHead.match(/(?:Manufacturer|Company|Publisher|Brand)\\s*:\\s*([A-Za-z0-9&'.\\- ]{2,45})(?:\\n|$)/i);
     if (pubMatch && pubMatch[1]) {
       publisher = pubMatch[1].trim();
+    }
+    if (!publisher) {
+      publisher = detectPublisherFromTitle(title);
     }
     if (!publisher) {
       var companyAnchor = document.querySelector('a[href*="/Companies.cfm"], a[href*="/Brand/"]');
@@ -1120,7 +1165,7 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
   const header = `// ==UserScript==
 // @name         Cache — TCDB Card & Checklist Importer
 // @namespace    cache-collection-manager
-// @version      1.1.3
+// @version      1.1.4
 // @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
 // @match        https://www.tcdb.com/ViewCard.cfm*
 // @match        https://tcdb.com/ViewCard.cfm*
@@ -1147,7 +1192,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     {
       manifest_version: 3,
       name: 'Cache TCDB Importer',
-      version: '1.1.3',
+      version: '1.1.4',
       description:
         'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
       permissions: ['storage'],
@@ -1174,7 +1219,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer v1.1.3 (Chrome / Edge / Brave Extension)
+  const readme = `Cache — TCDB Card & Checklist Importer v1.1.4 (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
 Quick 3-step install (or update):

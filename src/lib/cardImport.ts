@@ -85,10 +85,19 @@ const KNOWN_PUBLISHERS = [
   'Kelloggs',
   'Star Co.',
   'Pro Set',
+  'Pro Line',
   'Red Man',
+  "Mother's Cookies",
+  'Ralston Purina',
+  'Bazooka',
+  'ProCards',
   'Hostess',
   "Drake's",
   'Drake’s',
+  "McDonald's",
+  "Denny's",
+  'Nabisco',
+  'Woolworth',
   'Breygent',
   'Inkworks',
   'Carddass',
@@ -125,11 +134,16 @@ const KNOWN_PUBLISHERS = [
   'Kayou',
   'Swell',
   'Razor',
+  'Kraft',
+  'Kmart',
+  '7-Eleven',
+  'TCMA',
   'Leaf',
   'Sage',
   'Onyx',
   'A&BC',
   'Post',
+  'CMC',
 ];
 
 const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
@@ -467,7 +481,7 @@ function detectPublisher(text: string): string {
   // Structural fallback for standard "<Year> <Manufacturer> ..." checklist titles
   const afterYear = text
     .trim()
-    .match(/^(?:18[6-9]\d|19\d{2}|20[0-3]\d)(?:-\d{2,4})?\s+(.+)$/);
+    .match(/^(?:18[6-9]\d|19\d{2}|20[0-3]\d)(?:[-/]\d{2,4})?\s+(.+)$/);
   if (afterYear && afterYear[1]) {
     const tokens = afterYear[1]
       .replace(/[-–—|:]+.*$/, '')
@@ -988,13 +1002,17 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
     throw new Error('Paste or upload a saved TCDB checklist HTML page.');
   }
   const seriesUrl = extractCanonicalUrl(html, fallbackUrl);
+  const setNameContentMatch = html.match(
+    /<div\b[^>]*\bid=["']setname-content["'][^>]*>[\s\S]{0,1500}?<h1\b[^>]*>([\s\S]*?)<\/h1>/i
+  );
+  const setNameH1 = setNameContentMatch ? stripTags(setNameContentMatch[1]) : '';
   const rawTitle = stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
   const ogTitle = extractMetaContent(html, 'og:title');
   const h1Matches = Array.from(html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)).map((m) => stripTags(m[1]));
   const h2Matches = Array.from(html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)).map((m) => stripTags(m[1]));
-  const h1Text = h1Matches[0] || '';
+  const h1Text = setNameH1 || h1Matches[0] || '';
   const h2Text = h2Matches[0] || '';
-  const bestTitle = pickBestChecklistTitle([...h1Matches, ogTitle, rawTitle, ...h2Matches]);
+  const bestTitle = pickBestChecklistTitle([setNameH1, ...h1Matches, ogTitle, rawTitle, ...h2Matches]);
 
   const headSlice = html.slice(0, 30000);
   const breadcrumbMatch = headSlice.match(
@@ -1004,6 +1022,9 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
   const yearLinkMatch = (breadcrumbHtml || headSlice).match(
     /\/Year\/(18[6-9]\d|19\d{2}|20[0-3]\d)\b/i
   );
+  const leadingTitleYearMatch = (bestTitle || setNameH1).match(
+    /^(18[6-9]\d|19\d{2}|20[0-3]\d)(?:[-/]\d{2,4})?\b/
+  );
   const spLinkMatch = breadcrumbHtml.match(/\/sp\/([A-Za-z0-9\-_%+]+)/i);
   const companyLinkMatch = headSlice.match(
     /<a[^>]+href=["'][^"']*\/(?:Companies\.cfm|Brand\/)[^"']*["'][^>]*>([\s\S]*?)<\/a>/i
@@ -1011,8 +1032,20 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
   const companyLabelMatch = stripTags(headSlice).match(
     /(?:Manufacturer|Company|Publisher|Brand)\s*:\s*([A-Za-z0-9&'.\- ]{2,45})(?:\n|$|\s{2,})/i
   );
+  const companyAnchorRaw = companyLinkMatch?.[1] ? stripTags(companyLinkMatch[1]).trim() : '';
+  const validCompanyAnchor =
+    companyAnchorRaw &&
+    companyAnchorRaw.length >= 2 &&
+    companyAnchorRaw.length <= 50 &&
+    !/^(companies|brands?)$/i.test(companyAnchorRaw)
+      ? companyAnchorRaw
+      : '';
   const detectedCompany = cleanText(
-    (companyLabelMatch?.[1] || (companyLinkMatch?.[1] ? stripTags(companyLinkMatch[1]) : '')).trim(),
+    (
+      companyLabelMatch?.[1]?.trim() ||
+      detectPublisher(bestTitle || setNameH1) ||
+      validCompanyAnchor
+    ).trim(),
     120
   );
 
@@ -1117,9 +1150,9 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
     title: bestTitle,
     publisher: detectedCompany,
     sport: spLinkMatch?.[1] ? detectSport(`/sp/${spLinkMatch[1]}`) : '',
-    releaseYear: yearLinkMatch?.[1] || '',
+    releaseYear: leadingTitleYearMatch?.[1] || yearLinkMatch?.[1] || '',
     seriesUrl,
-    extraText: `${rawTitle} ${ogTitle} ${h1Text} ${h2Text} ${stripTags(breadcrumbHtml)}`,
+    extraText: `${setNameH1} ${rawTitle} ${ogTitle} ${h1Text} ${h2Text} ${stripTags(breadcrumbHtml)}`,
     cards,
   });
 
@@ -1686,8 +1719,9 @@ export const CACHE_TCDB_BOOKMARKLET_JS =
   `var cs=[],sn={};` +
   `Array.prototype.forEach.call(d.querySelectorAll('tr'),function(tr){var a=tr.querySelector('a[href*="ViewCard.cfm"]');if(!a)return;var u='';try{u=new URL(a.getAttribute('href'),l.origin).href;}catch(e){return;}if(sn[u])return;sn[u]=1;var td=Array.prototype.map.call(tr.querySelectorAll('td'),T).filter(Boolean),lt=T(a),ni=td.findIndex(function(c){return /^[A-Za-z]{0,4}[-#]?\\d{1,5}[A-Za-z]?$/.test(c)&&c.length<13;}),nm=ni>=0?td[ni].replace(/^#/,''):'',pl=lt&&lt!=nm&&lt.length>1?lt:(ni>=0&&td[ni+1]?td[ni+1]:td[0]||''),pi=td.indexOf(pl),tm=pi>=0&&td[pi+1]&&!/^\\$/.test(td[pi+1])?td[pi+1]:'',nt=td.filter(function(c){return /\\b(RC|AU|MEM|SP|SSP|VAR|ERR|SN\\d+)\\b/i.test(c)&&c.length<41;}).join(', '),pc=td.find(function(c){return /\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/.test(c);}),fr='',bk='';Array.prototype.forEach.call(tr.querySelectorAll('img'),function(i){var q=U(i.currentSrc||i.src||'');if(!q)return;if(!fr&&/fr\\./i.test(q))fr=q;else if(!bk&&/bk\\./i.test(q))bk=q;else if(!fr)fr=q;});cs.push({cardNumber:nm,title:nm?(pl||'Card')+' #'+nm:pl,player:pl,team:tm,notes:nt,tcdbUrl:u,frontImageUrl:fr,backImageUrl:bk,estimatedValue:pc?P(pc):0});});` +
   `if(!cs.length){UI('No cards found. Open a ViewCard.cfm or Checklist.cfm page.','','');return;}` +
-  `var og2=d.querySelector('meta[property="og:title"]'),ct=(T(d.querySelector('h1'))||(og2?og2.content:'')||d.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist.*$/i,'').trim(),sp='',yr=0;` +
-  `var bc=d.querySelector('.breadcrumb,nav[aria-label*="breadcrumb" i]');if(bc){var spa=bc.querySelector('a[href*="/sp/"]');if(spa){var sm=(spa.getAttribute('href')||'').match(/\\/sp\\/([^/?#]+)/i);if(sm)sp=decodeURIComponent(sm[1]);}var yra=bc.querySelector('a[href*="/Year/"]');if(yra){var ym=(yra.getAttribute('href')||'').match(/\\/Year\\/(\\d{4})/i);if(ym)yr=+ym[1]||0;}}` +
+  `var og2=d.querySelector('meta[property="og:title"]'),ct=(T(d.querySelector('#setname-content h1'))||T(d.querySelector('h1'))||(og2?og2.content:'')||d.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist.*$/i,'').trim(),sp='',yr=0;` +
+  `var ym0=ct.match(/^(18[6-9]\\d|19\\d{2}|20[0-3]\\d)(?:[-/]\\d{2,4})?\\b/);if(ym0)yr=+ym0[1]||0;` +
+  `var bc=d.querySelector('.breadcrumb,nav[aria-label*="breadcrumb" i]');if(bc){var spa=bc.querySelector('a[href*="/sp/"]');if(spa){var sm=(spa.getAttribute('href')||'').match(/\\/sp\\/([^/?#]+)/i);if(sm)sp=decodeURIComponent(sm[1]);}if(!yr){var yra=bc.querySelector('a[href*="/Year/"]');if(yra){var ym=(yra.getAttribute('href')||'').match(/\\/Year\\/(\\d{4})/i);if(ym)yr=+ym[1]||0;}}}` +
   `var js=JSON.stringify({source:'cache-tcdb-bookmarklet',kind:'checklist',checklist:{title:ct,seriesUrl:l.href,sport:sp,releaseYear:yr||undefined,cards:cs}});` +
   `W(js,function(){UI('Copied '+cs.length+' cards from '+ct,js,'cache-checklist.json');},function(){UI('Found '+cs.length+' cards - click Copy or Save .json',js,'cache-checklist.json');});` +
   `}catch(e){alert('Cache bookmarklet error: '+(e&&e.message||e));}})();`;
