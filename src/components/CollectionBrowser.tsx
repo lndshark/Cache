@@ -900,6 +900,7 @@ export function CollectionBrowser({
           refreshRevision={checklistRevision}
           onSaveCardItem={onSaveItem}
           onBulkSaveCardItems={onBulkSaveItems}
+          onDeleteCardItems={onBulkDeleteItems}
           onSelectItem={onSelectItem}
           incomingTcdbChecklist={incomingTcdbChecklist}
           onConsumedIncomingChecklist={onConsumedIncomingChecklist}

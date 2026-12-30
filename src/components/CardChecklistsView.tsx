@@ -73,6 +73,7 @@ interface CardChecklistsViewProps {
   refreshRevision?: number;
   onSaveCardItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
   onBulkSaveCardItems?: (items: CollectionItem[]) => Promise<void>;
+  onDeleteCardItems?: (ids: string[]) => Promise<void>;
   onSelectItem: (item: CollectionItem) => void;
   incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
   onConsumedIncomingChecklist?: () => void;
@@ -96,6 +97,7 @@ export function CardChecklistsView({
   refreshRevision = 0,
   onSaveCardItem,
   onBulkSaveCardItems,
+  onDeleteCardItems,
   onSelectItem,
   incomingTcdbChecklist,
   onConsumedIncomingChecklist,
@@ -705,6 +707,12 @@ export function CardChecklistsView({
           await onSaveCardItem(newItem, true);
           linkedItemId = newItem.id;
         }
+      } else {
+        const existing = findExistingCardItem(list, entry);
+        if (existing && onDeleteCardItems) {
+          await onDeleteCardItems([existing.id]);
+        }
+        linkedItemId = '';
       }
 
       await persistEntryPatch(list.id, entry.id, { owned: nextOwned, itemId: linkedItemId });
@@ -725,6 +733,7 @@ export function CardChecklistsView({
     setErrorMsg('');
     try {
       const newItems: CollectionItem[] = [];
+      const idsToDelete = new Set<string>();
       const updates: Array<{ entryId: string; owned: boolean; itemId: string }> = [];
 
       for (const entry of toChange) {
@@ -738,7 +747,11 @@ export function CardChecklistsView({
             updates.push({ entryId: entry.id, owned: true, itemId: newItem.id });
           }
         } else {
-          updates.push({ entryId: entry.id, owned: false, itemId: entry.itemId || '' });
+          const existing = findExistingCardItem(list, entry);
+          if (existing) {
+            idsToDelete.add(existing.id);
+          }
+          updates.push({ entryId: entry.id, owned: false, itemId: '' });
         }
       }
 
@@ -750,6 +763,10 @@ export function CardChecklistsView({
             await onSaveCardItem(item, true);
           }
         }
+      }
+
+      if (idsToDelete.size > 0 && onDeleteCardItems) {
+        await onDeleteCardItems(Array.from(idsToDelete));
       }
 
       if (isSqlMode) {
@@ -1279,7 +1296,16 @@ export function CardChecklistsView({
                                 type="button"
                                 disabled={!canEdit || busy || bulkBusy}
                                 onClick={() => void handleToggleOwned(activeChecklist, entry)}
-                                aria-label={`Mark ${entry.title} as ${entry.owned ? 'missing' : 'owned'}`}
+                                aria-label={
+                                  entry.owned
+                                    ? `Uncheck ${entry.title} and remove from vault`
+                                    : `Mark ${entry.title} as owned and add to vault`
+                                }
+                                title={
+                                  entry.owned
+                                    ? 'Uncheck and remove from vault'
+                                    : 'Check off and add to vault'
+                                }
                                 className="text-[#D99B26] disabled:opacity-50 cursor-pointer"
                               >
                                 {busy ? (
