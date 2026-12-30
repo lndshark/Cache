@@ -75,6 +75,11 @@ import {
   saveLastBackupTimestamp,
 } from './lib/offlineCache';
 import { exportCollectionClzCsv, exportItemsToCsv, exportVaultToJson } from './lib/exportImport';
+import {
+  ImportedCardData,
+  ImportedChecklistData,
+  parseBookmarkletJson,
+} from './lib/cardImport';
 import { buildSampleCustomFields, buildSampleItems } from './lib/seedData';
 import { useOnlineStatus } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
@@ -143,6 +148,18 @@ export default function App() {
   const [isSeeding, setIsSeeding] = useState(false);
   const [sessionPassphrase, setSessionPassphrase] = useState('');
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+  const [pendingTcdbImport, setPendingTcdbImport] = useState<{
+    id: number;
+    data: ReturnType<typeof parseBookmarkletJson>;
+  } | null>(null);
+  const [incomingTcdbCard, setIncomingTcdbCard] = useState<{
+    id: number;
+    card: ImportedCardData;
+  } | null>(null);
+  const [incomingTcdbChecklist, setIncomingTcdbChecklist] = useState<{
+    id: number;
+    checklist: ImportedChecklistData;
+  } | null>(null);
 
   const isSqlMode = runtimeMode === 'sql' && Boolean(profile);
   const activeFamilyId = profile?.familyId || LOCAL_FAMILY_ID;
@@ -173,6 +190,71 @@ export default function App() {
         setAuthReady(true);
       });
   }, []);
+
+  // Origin-locked receiver for 1-click "Send to Cache" from TCDB Tampermonkey / Chrome Extension
+  useEffect(() => {
+    const ALLOWED_TCDB_ORIGINS = new Set(['https://www.tcdb.com', 'https://tcdb.com']);
+
+    const handleMessage = (event: MessageEvent) => {
+      if (!ALLOWED_TCDB_ORIGINS.has(event.origin)) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.type !== 'CACHE_TCDB_PAYLOAD') return;
+      try {
+        const raw = typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload);
+        const parsed = parseBookmarkletJson(raw);
+        setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
+        if (event.source && 'postMessage' in event.source) {
+          (event.source as Window).postMessage({ type: 'CACHE_TCDB_ACK' }, event.origin);
+        }
+      } catch {
+        // Ignore malformed payloads
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+
+    // If opened by the TCDB companion script, notify opener that Cache is ready
+    const params = new URLSearchParams(window.location.search);
+    if (window.opener && (params.get('tcdb_import') === '1' || window.location.hash === '#tcdb-import')) {
+      for (const origin of ALLOWED_TCDB_ORIGINS) {
+        try {
+          (window.opener as Window).postMessage({ type: 'CACHE_TCDB_READY' }, origin);
+        } catch {
+          // ignore
+        }
+      }
+      if (params.has('tcdb_import')) {
+        params.delete('tcdb_import');
+        const nextSearch = params.toString();
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`
+        );
+      }
+    }
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+    };
+  }, []);
+
+  // Route queued TCDB imports into Cards modal or Checklists once unlocked/signed in
+  useEffect(() => {
+    if (!authReady || runtimeMode === 'none' || !pendingTcdbImport) return;
+    const queued = pendingTcdbImport;
+    setPendingTcdbImport(null);
+    setActiveSection('cards');
+    setSelectedItem(null);
+
+    if (queued.data.kind === 'card') {
+      setEditingItem({ collectionType: 'cards', status: 'owned' });
+      setFormOpen(true);
+      setIncomingTcdbCard({ id: queued.id, card: queued.data.card });
+    } else if (queued.data.kind === 'checklist') {
+      setIncomingTcdbChecklist({ id: queued.id, checklist: queued.data.checklist });
+    }
+  }, [authReady, runtimeMode, pendingTcdbImport]);
 
   // Encrypted local offline cache sync
   useEffect(() => {
@@ -770,15 +852,22 @@ export default function App() {
 
   if (runtimeMode === 'none') {
     return (
-      <AuthGate
-        storageStatus={storageStatus}
-        onStorageStatusChange={(next) => {
-          setStorageStatus(next);
-          setSqlEngine(next.activeEngine);
-        }}
-        onLocalAuthed={handleLocalAuthed}
-        onEnterOfflineVault={enterBrowserOfflineMode}
-      />
+      <>
+        {pendingTcdbImport && (
+          <div className="fixed top-0 inset-x-0 z-50 bg-[#151920] border-b border-[#D99B26] px-4 py-2 text-center text-xs text-[#F1F3F5]">
+            Incoming TCDB {pendingTcdbImport.data.kind === 'card' ? 'card' : 'checklist'} ready — sign in or unlock your vault to apply it automatically.
+          </div>
+        )}
+        <AuthGate
+          storageStatus={storageStatus}
+          onStorageStatusChange={(next) => {
+            setStorageStatus(next);
+            setSqlEngine(next.activeEngine);
+          }}
+          onLocalAuthed={handleLocalAuthed}
+          onEnterOfflineVault={enterBrowserOfflineMode}
+        />
+      </>
     );
   }
 
@@ -1102,6 +1191,8 @@ export default function App() {
               onLoadSamples={handleLoadSamples}
               onBulkDeleteItems={handleBulkDeleteItems}
               onClearCollection={handleClearCollection}
+              incomingTcdbChecklist={incomingTcdbChecklist}
+              onConsumedIncomingChecklist={() => setIncomingTcdbChecklist(null)}
             />
           )}
         </main>
@@ -1163,6 +1254,8 @@ export default function App() {
           setEditingItem(null);
         }}
         onSave={handleSaveItem}
+        incomingTcdbCard={incomingTcdbCard}
+        onConsumedIncomingCard={() => setIncomingTcdbCard(null)}
       />
 
       <ItemDetailDrawer

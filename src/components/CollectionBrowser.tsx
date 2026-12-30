@@ -39,6 +39,7 @@ import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { CardChecklistsView } from './CardChecklistsView';
+import { ImportedChecklistData } from '../lib/cardImport';
 
 interface CollectionBrowserProps {
   items: CollectionItem[];
@@ -61,6 +62,8 @@ interface CollectionBrowserProps {
   onLoadSamples: () => void;
   onBulkDeleteItems?: (ids: string[]) => Promise<void>;
   onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
+  incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
+  onConsumedIncomingChecklist?: () => void;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -86,6 +89,8 @@ export function CollectionBrowser({
   onLoadSamples,
   onBulkDeleteItems,
   onClearCollection,
+  incomingTcdbChecklist,
+  onConsumedIncomingChecklist,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
@@ -125,6 +130,12 @@ export function CollectionBrowser({
       setCardGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
+
+  useEffect(() => {
+    if (incomingTcdbChecklist && activeCollection === 'cards' && !wishlistOnly) {
+      setCardGroupMode('checklists');
+    }
+  }, [incomingTcdbChecklist, activeCollection, wishlistOnly]);
 
   useEffect(() => {
     if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
@@ -840,6 +851,8 @@ export function CollectionBrowser({
           onSaveCardItem={onSaveItem}
           onBulkSaveCardItems={onBulkSaveItems}
           onSelectItem={onSelectItem}
+          incomingTcdbChecklist={incomingTcdbChecklist}
+          onConsumedIncomingChecklist={onConsumedIncomingChecklist}
         />
       ) : /* Empty State */
       scopedItems.length === 0 ? (

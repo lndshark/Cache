@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bookmark,
   Check,
   CheckSquare,
   ClipboardPaste,
-  Copy,
   Database,
   ExternalLink,
   FileCode2,
@@ -15,6 +13,7 @@ import {
   Loader2,
   MinusSquare,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Square,
@@ -47,8 +46,7 @@ import {
   updateLocalChecklistEntry,
 } from '../lib/localSqlClient';
 import {
-  CACHE_TCDB_BOOKMARKLET,
-  CACHE_TCDB_BOOKMARKLET_JS,
+  ImportedChecklistData,
   ImportedChecklistEntry,
   mergeChecklistEntries,
   parseBookmarkletJson,
@@ -56,6 +54,7 @@ import {
   parseTcdbChecklistHtmlClient,
 } from '../lib/cardImport';
 import { ConfirmActionModal } from './ConfirmActionModal';
+import { TcdbCompanionSetup } from './TcdbCompanionPanel';
 
 interface CardChecklistsViewProps {
   items: CollectionItem[];
@@ -67,6 +66,8 @@ interface CardChecklistsViewProps {
   onSaveCardItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
   onBulkSaveCardItems?: (items: CollectionItem[]) => Promise<void>;
   onSelectItem: (item: CollectionItem) => void;
+  incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
+  onConsumedIncomingChecklist?: () => void;
 }
 
 type ImportMode = 'html' | 'bookmarklet' | 'table' | 'tcg' | 'tcdb_url';
@@ -108,6 +109,8 @@ export function CardChecklistsView({
   onSaveCardItem,
   onBulkSaveCardItems,
   onSelectItem,
+  incomingTcdbChecklist,
+  onConsumedIncomingChecklist,
 }: CardChecklistsViewProps) {
   const [checklists, setChecklists] = useState<CardChecklist[]>([]);
   const [loading, setLoading] = useState(true);
@@ -116,7 +119,7 @@ export function CardChecklistsView({
 
   // Create checklist modal state
   const [createOpen, setCreateOpen] = useState(false);
-  const [importMode, setImportMode] = useState<ImportMode>('html');
+  const [importMode, setImportMode] = useState<ImportMode>('bookmarklet');
   const [tcdbUrl, setTcdbUrl] = useState('');
   const [scraping, setScraping] = useState(false);
   const [savingList, setSavingList] = useState(false);
@@ -134,9 +137,9 @@ export function CardChecklistsView({
   const [htmlPaste, setHtmlPaste] = useState('');
   const [showHtmlPaste, setShowHtmlPaste] = useState(false);
 
-  // Bookmarklet import state
-  const [bookmarkletCopied, setBookmarkletCopied] = useState(false);
-  const [showBookmarkletCode, setShowBookmarkletCode] = useState(false);
+  // Auto-Importer / JSON import state
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastIncomingChecklistIdRef = useRef<number | null>(null);
   const [bookmarkletJson, setBookmarkletJson] = useState('');
 
   // CSV / Browser table paste state
@@ -204,7 +207,7 @@ export function CardChecklistsView({
   );
 
   const resetCreateModal = () => {
-    setImportMode('html');
+    setImportMode('bookmarklet');
     setTcdbUrl('');
     setDraftTitle('');
     setDraftPublisher('');
@@ -215,8 +218,6 @@ export function CardChecklistsView({
     setHtmlPaste('');
     setShowHtmlPaste(false);
     setBookmarkletJson('');
-    setBookmarkletCopied(false);
-    setShowBookmarkletCode(false);
     setTableText('');
     setTcgQuery('');
     setTcgSets([]);
@@ -299,29 +300,7 @@ export function CardChecklistsView({
     }
   };
 
-  // ---- 2. Bookmarklet Import ----
-  const handleCopyBookmarklet = async () => {
-    setCreateErr('');
-    try {
-      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET);
-      setBookmarkletCopied(true);
-      setTimeout(() => setBookmarkletCopied(false), 3000);
-    } catch {
-      setShowBookmarkletCode(true);
-      setCreateErr('Clipboard access was blocked—copy the bookmarklet code from the box below.');
-    }
-  };
-
-  const handleCopyConsoleScript = async () => {
-    setCreateErr('');
-    try {
-      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET_JS);
-      setCreateMsg('Copied Console script! On a tcdb.com page, press F12 (or Cmd+Opt+J), paste into Console, press Enter, then click Paste from Clipboard.');
-    } catch {
-      setCreateErr('Clipboard access was blocked—please allow clipboard access and try again.');
-    }
-  };
-
+  // ---- 2. Auto-Importer / Companion JSON Import ----
   const handleImportBookmarkletText = (raw: string, append = false) => {
     setCreateErr('');
     setCreateMsg('');
@@ -329,14 +308,14 @@ export function CardChecklistsView({
       const result = parseBookmarkletJson(raw);
       if (result.kind !== 'checklist') {
         setCreateErr(
-          'That clipboard data is a single card, not a checklist. Paste it inside the Add/Edit Card form instead, or run the bookmarklet on a TCDB Checklist.cfm page.'
+          'That data is a single card, not a checklist. Send or paste it into Add/Edit Card instead, or open a TCDB Checklist.cfm page.'
         );
         return;
       }
-      applyImportedChecklist(result.checklist, 'TCDB bookmarklet', append);
+      applyImportedChecklist(result.checklist, 'TCDB Auto-Importer', append);
       setBookmarkletJson('');
     } catch (err) {
-      setCreateErr(err instanceof Error ? err.message : 'Invalid bookmarklet JSON.');
+      setCreateErr(err instanceof Error ? err.message : 'Invalid TCDB JSON.');
     }
   };
 
@@ -345,7 +324,7 @@ export function CardChecklistsView({
     try {
       const clip = await navigator.clipboard.readText();
       if (!clip.trim()) {
-        setCreateErr('Clipboard is empty. Click the Cache bookmarklet on a TCDB checklist page first.');
+        setCreateErr('Clipboard is empty. Click Copy JSON on the floating Cache bar on tcdb.com first.');
         return;
       }
       handleImportBookmarkletText(clip, append);
@@ -353,6 +332,37 @@ export function CardChecklistsView({
       setCreateErr('Browser blocked direct clipboard read—press Ctrl+V / Cmd+V into the box below instead.');
     }
   };
+
+  const handleJsonFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setCreateErr('JSON file must be under 5 MB.');
+      return;
+    }
+    try {
+      handleImportBookmarkletText(await file.text(), draftEntries.length > 0);
+    } catch {
+      setCreateErr('Unable to read that JSON file.');
+    }
+  };
+
+  // Receive 1-click "Send Page to Cache" pushes from the TCDB Auto-Importer
+  useEffect(() => {
+    if (!incomingTcdbChecklist) return;
+    if (lastIncomingChecklistIdRef.current === incomingTcdbChecklist.id) return;
+    lastIncomingChecklistIdRef.current = incomingTcdbChecklist.id;
+
+    const shouldAppend = createOpen && draftEntries.length > 0;
+    if (!createOpen) {
+      resetCreateModal();
+      setCreateOpen(true);
+    }
+    setImportMode('bookmarklet');
+    applyImportedChecklist(incomingTcdbChecklist.checklist, 'TCDB Auto-Importer', shouldAppend);
+    onConsumedIncomingChecklist?.();
+  }, [incomingTcdbChecklist]);
 
   // ---- 3. CSV / Browser Table Paste ----
   const handleCsvFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1249,8 +1259,8 @@ export function CardChecklistsView({
             <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">
               {(
                 [
+                  { id: 'bookmarklet', label: 'Auto-Importer', Icon: Puzzle },
                   { id: 'html', label: 'Saved HTML', Icon: FileCode2 },
-                  { id: 'bookmarklet', label: 'Bookmarklet', Icon: Bookmark },
                   { id: 'table', label: 'Paste / CSV', Icon: FileSpreadsheet },
                   { id: 'tcg', label: 'TCG APIs', Icon: Database },
                   { id: 'tcdb_url', label: 'TCDB URL', Icon: Globe },
@@ -1352,96 +1362,66 @@ export function CardChecklistsView({
               </div>
             )}
 
-            {/* TAB 2: One-Click Browser Bookmarklet */}
+            {/* TAB 1: Auto-Importer (Tampermonkey Userscript & Chrome Extension) */}
             {importMode === 'bookmarklet' && (
-              <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-4 space-y-3">
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-[#F1F3F5]">One-Click TCDB Browser Bookmarklet</p>
-                  <ol className="text-[11px] text-[#98A2B3] space-y-1 list-decimal list-inside leading-relaxed">
-                    <li>
-                      Click <strong className="text-[#F1F3F5]">Copy Bookmarklet Code</strong> below (updated to capture card images directly from your browser).
-                    </li>
-                    <li>
-                      Right-click your browser&apos;s bookmarks bar → <em>Add page / New bookmark</em> (or edit your existing bookmark), name it{' '}
-                      <span className="font-mono text-[#F1F3F5]">Copy to Cache</span>, and paste into the URL field.
-                    </li>
-                    <li>
-                      Open any <span className="font-mono text-[#D0D5DD]">tcdb.com</span> checklist (or single card — embeds front &amp; back scans locally so TCDB cannot block them), click the bookmark, then paste into Cache.
-                    </li>
-                  </ol>
-                </div>
+              <div className="space-y-3">
+                <TcdbCompanionSetup
+                  onStatusMessage={(msg) => {
+                    setCreateErr('');
+                    setCreateMsg(msg);
+                  }}
+                />
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyBookmarklet()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#D99B26]/60 text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
-                  >
-                    {bookmarkletCopied ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        Bookmarklet Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
-                        Copy Bookmarklet Code
-                      </>
+                <div className="rounded-xl bg-[#0D0F12] border border-[#252B36] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[#F1F3F5]">
+                      Or import copied / saved TCDB JSON manually
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={jsonFileInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(e) => void handleJsonFileUpload(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => jsonFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#D99B26]" />
+                        {draftEntries.length > 0 ? 'Append .json File' : 'Upload .json File'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteBookmarkletFromClipboard(draftEntries.length > 0)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        {draftEntries.length > 0 ? 'Paste & Append Page' : 'Paste from Clipboard'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <textarea
+                      rows={2}
+                      value={bookmarkletJson}
+                      onChange={(e) => setBookmarkletJson(e.target.value)}
+                      placeholder='Or press Ctrl+V / Cmd+V here to paste JSON copied from the Cache TCDB bar…'
+                      className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                    />
+                    {bookmarkletJson.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleImportBookmarkletText(bookmarkletJson, draftEntries.length > 0)}
+                        className="px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                      >
+                        {draftEntries.length > 0 ? 'Parse & Append Cards' : 'Import JSON Data'}
+                      </button>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyConsoleScript()}
-                    title="Copy plain JS snippet to paste in DevTools Console if bookmarklets are blocked"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
-                    Copy Console Script
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePasteBookmarkletFromClipboard(draftEntries.length > 0)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] cursor-pointer"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    {draftEntries.length > 0 ? 'Paste & Append Page' : 'Paste from Clipboard'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowBookmarkletCode((v) => !v)}
-                    className="text-[11px] text-[#98A2B3] hover:text-[#E6AC3C] cursor-pointer"
-                  >
-                    {showBookmarkletCode ? 'Hide code' : 'View code'}
-                  </button>
-                </div>
-
-                {showBookmarkletCode && (
-                  <textarea
-                    readOnly
-                    rows={3}
-                    value={CACHE_TCDB_BOOKMARKLET}
-                    onFocus={(e) => e.currentTarget.select()}
-                    className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-[10px] font-mono text-[#98A2B3] focus:outline-none"
-                  />
-                )}
-
-                <div className="space-y-1.5">
-                  <textarea
-                    rows={3}
-                    value={bookmarkletJson}
-                    onChange={(e) => setBookmarkletJson(e.target.value)}
-                    placeholder='Or press Ctrl+V / Cmd+V here to paste JSON copied by the bookmarklet…'
-                    className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
-                  />
-                  {bookmarkletJson.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => handleImportBookmarkletText(bookmarkletJson, draftEntries.length > 0)}
-                      className="px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
-                    >
-                      {draftEntries.length > 0 ? 'Parse & Append Cards' : 'Import Bookmarklet Data'}
-                    </button>
-                  )}
+                  </div>
                 </div>
               </div>
             )}

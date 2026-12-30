@@ -2,13 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Calculator,
-  Check,
   ClipboardPaste,
-  Copy,
   FileCode2,
   Heart,
   Loader2,
   Lock,
+  Puzzle,
   Search,
   Sparkles,
   Upload,
@@ -43,14 +42,13 @@ import {
 import { prepareCoverDataUrl } from '../lib/imageUpload';
 import { scrapeTcdbCardClient, uploadCoverImage } from '../lib/localSqlClient';
 import {
-  CACHE_TCDB_BOOKMARKLET,
-  CACHE_TCDB_BOOKMARKLET_JS,
   ImportedCardData,
   parseBookmarkletJson,
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
+import { TcdbCompanionSetup } from './TcdbCompanionPanel';
 import {
   fetchMarketValuation,
   MarketValuationPanel,
@@ -70,6 +68,8 @@ interface ItemFormModalProps {
   isSqlMode?: boolean;
   onClose: () => void;
   onSave: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  incomingTcdbCard?: { id: number; card: ImportedCardData } | null;
+  onConsumedIncomingCard?: () => void;
 }
 
 export function ItemFormModal({
@@ -85,11 +85,14 @@ export function ItemFormModal({
   isSqlMode = false,
   onClose,
   onSave,
+  incomingTcdbCard,
+  onConsumedIncomingCard,
 }: ItemFormModalProps) {
   const isNew = !initialItem?.id;
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const backCoverFileInputRef = useRef<HTMLInputElement | null>(null);
   const tcdbHtmlInputRef = useRef<HTMLInputElement | null>(null);
+  const lastIncomingTcdbIdRef = useRef<number | null>(null);
 
   const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
   const [title, setTitle] = useState('');
@@ -125,7 +128,7 @@ export function ItemFormModal({
   const [fetchingTcdb, setFetchingTcdb] = useState(false);
   const [showCardBookmarkletPaste, setShowCardBookmarkletPaste] = useState(false);
   const [cardBookmarkletText, setCardBookmarkletText] = useState('');
-  const [cardBmCopied, setCardBmCopied] = useState(false);
+  const [showCompanionSetup, setShowCompanionSetup] = useState(false);
   const [cardSeries, setCardSeries] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
@@ -179,6 +182,7 @@ export function ItemFormModal({
     setShowPhotoLookup(false);
     setShowCardBookmarkletPaste(false);
     setCardBookmarkletText('');
+    setShowCompanionSetup(false);
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
@@ -471,25 +475,13 @@ export function ItemFormModal({
     setShowCardBookmarkletPaste(true);
   };
 
-  const handleCopyCardBookmarklet = async () => {
-    try {
-      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET);
-      setCardBmCopied(true);
-      setFeedback('Copied compact bookmarklet! Replace your bookmark URL, click it on a tcdb.com card page, then click Paste Bookmarklet.');
-      setTimeout(() => setCardBmCopied(false), 3000);
-    } catch {
-      setFeedback('Could not copy automatically—open Cards → Checklists → New Checklist → Bookmarklet to view the code.');
-    }
-  };
-
-  const handleCopyCardConsole = async () => {
-    try {
-      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET_JS);
-      setFeedback('Copied Console script! On a tcdb.com card page, press F12 (or Cmd+Opt+J), paste into Console, press Enter, then click Paste Bookmarklet.');
-    } catch {
-      setFeedback('Could not copy automatically—please allow clipboard access and try again.');
-    }
-  };
+  useEffect(() => {
+    if (!open || !incomingTcdbCard) return;
+    if (lastIncomingTcdbIdRef.current === incomingTcdbCard.id) return;
+    lastIncomingTcdbIdRef.current = incomingTcdbCard.id;
+    void applyImportedCard(incomingTcdbCard.card, 'TCDB Auto-Importer');
+    onConsumedIncomingCard?.();
+  }, [open, incomingTcdbCard]);
 
   const handleFetchComicVineId = async () => {
     const normalized = parseComicVineIdInput(comicVineInput);
@@ -1202,12 +1194,16 @@ export function ItemFormModal({
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => tcdbHtmlInputRef.current?.click()}
-                      title="Select a saved .html file (with optional _files images) or a .json file from the bookmarklet"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
+                      onClick={() => setShowCompanionSetup((v) => !v)}
+                      title="Install the Tampermonkey script or Chrome Extension for 1-click Send to Cache"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        showCompanionSetup
+                          ? 'bg-[#D99B26]/15 border-[#D99B26] text-[#F1F3F5]'
+                          : 'bg-[#0D0F12] border-[#D99B26]/60 text-[#F1F3F5] hover:border-[#D99B26]'
+                      }`}
                     >
-                      <FileCode2 className="w-3.5 h-3.5 text-[#D99B26]" />
-                      Import HTML / JSON
+                      <Puzzle className="w-3.5 h-3.5 text-[#D99B26]" />
+                      {showCompanionSetup ? 'Hide Auto-Importer' : 'Install Auto-Importer'}
                     </button>
                     <button
                       type="button"
@@ -1215,34 +1211,31 @@ export function ItemFormModal({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
                     >
                       <Bookmark className="w-3.5 h-3.5 text-[#D99B26]" />
-                      Paste Bookmarklet
+                      Paste from TCDB
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleCopyCardBookmarklet()}
-                      title="Copy updated bookmarklet that saves front & back images locally"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                      onClick={() => tcdbHtmlInputRef.current?.click()}
+                      title="Select a saved .html file (with optional _files images) or a .json file exported from TCDB"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
                     >
-                      {cardBmCopied ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
-                      )}
-                      {cardBmCopied ? 'Copied' : 'Copy Bookmarklet'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyCardConsole()}
-                      title="Copy plain JS snippet to paste in browser DevTools Console if bookmarklets are blocked"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-[11px] font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5 text-[#D99B26]" />
-                      Copy Console Script
+                      <FileCode2 className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Import HTML / JSON
                     </button>
                   </div>
                   <p className="text-[11px] text-[#667085]">
-                    TCDB blocks direct hotlinked images. Run the bookmarklet (or paste <strong className="text-[#98A2B3]">Copy Console Script</strong> into F12 → Console) on a card page, then use <strong className="text-[#98A2B3]">Paste Bookmarklet</strong> or <strong className="text-[#98A2B3]">Save .json</strong> → <strong className="text-[#98A2B3]">Import HTML / JSON</strong>.
+                    Install the one-time <strong className="text-[#98A2B3]">Auto-Importer</strong> (Tampermonkey or Chrome Extension) so a floating Cache bar opens automatically on <span className="font-mono">tcdb.com</span> and sends cards with front &amp; back images in one click.
                   </p>
+
+                  {showCompanionSetup && (
+                    <div className="pt-1">
+                      <TcdbCompanionSetup
+                        compact
+                        onClose={() => setShowCompanionSetup(false)}
+                        onStatusMessage={setFeedback}
+                      />
+                    </div>
+                  )}
 
                   {showCardBookmarkletPaste && (
                     <div className="flex gap-2 items-start pt-1">
