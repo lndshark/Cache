@@ -1678,7 +1678,7 @@ export const CACHE_TCDB_BOOKMARKLET_JS =
   `function F(s){return /fr(\\.|[_-]|$)/i.test(s);}` +
   `function B(s){return /bk(\\.|[_-]|$)/i.test(s);}` +
   `var fo=ci.find(function(x){return F(x.s);})||ci[0],bo=ci.find(function(x){return x!==fo&&B(x.s);}),fu=us.find(F)||(fo?U(fo.s):'')||us[0]||'',bu=us.find(function(u){return u!==fu&&B(u);})||(bo?U(bo.s):'')||'';` +
-  `var pm=(d.body.innerText||'').match(/(?:Median|Average|Avg|Est\\.?\\s*Value|Price)[^\\n$]{0,40}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i),vl=pm?P(pm[0]):0;` +
+  `var pm=(d.body.innerText||'').match(/(?:Median(?:\\s+Price)?|Average(?:\\s+Price)?|Avg\\.?(?:\\s+Price)?|Est\\.?\\s*Value|Price\\s+Guide|Price|Value)[^$]{0,50}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i),vl=pm?P(pm[0]):0;` +
   `var fd=fo?G(fo.e):'',bd=bo?G(bo.e):'',fn='cache-card-'+(cid||'tcdb')+'.json';` +
   `function send(a,b){var o={source:'cache-tcdb-bookmarklet',kind:'card',card:{title:tt,player:pl,series:sr,cardNumber:nm,frontImageUrl:a||fu,backImageUrl:b||bu,estimatedValue:vl,tcdbUrl:l.href}},js=JSON.stringify(o),lb=(a&&b)?'front & back saved':a?'front saved':b?'back saved':'URLs only';W(js,function(){UI('Copied '+tt+' ('+lb+')',js,fn);},function(){UI('Ready: '+tt+' ('+lb+') - click Copy or Save .json',js,fn);});}` +
   `if((fd||!fu)&&(bd||!bu)){send(fd,bd);return;}` +

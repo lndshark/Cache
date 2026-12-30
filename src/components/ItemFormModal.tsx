@@ -70,7 +70,7 @@ interface ItemFormModalProps {
   encryptionPassphrase?: string;
   isSqlMode?: boolean;
   onClose: () => void;
-  onSave: (item: CollectionItem, isNew: boolean) => Promise<void>;
+  onSave: (item: CollectionItem, isNew: boolean, valuationSource?: string) => Promise<void>;
   incomingTcdbCard?: { id: number; card: ImportedCardData } | null;
   onConsumedIncomingCard?: () => void;
 }
@@ -150,6 +150,7 @@ export function ItemFormModal({
   const [marketResult, setMarketResult] = useState<MarketValuationResult | null>(null);
   const [marketError, setMarketError] = useState('');
   const [showPhotoLookup, setShowPhotoLookup] = useState(false);
+  const [valuationSourceOverride, setValuationSourceOverride] = useState<string | undefined>(undefined);
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
@@ -200,6 +201,7 @@ export function ItemFormModal({
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
+    setValuationSourceOverride(undefined);
     setFeedback('');
     setPrivateNote('');
 
@@ -360,6 +362,13 @@ export function ItemFormModal({
       }
     }
 
+    const previousValue =
+      initialItem?.id && !forceCreateNew
+        ? Number(initialItem.currentValue ?? 0)
+        : matched
+          ? Number(matched.currentValue ?? 0)
+          : Number(currentValue) || 0;
+
     if (card.title) setTitle(card.title);
     if (card.player) setCreator(card.player);
     if (card.publisher) setPublisher(card.publisher);
@@ -371,7 +380,8 @@ export function ItemFormModal({
     if (card.tcdbUrl) setTcdbUrlInput(card.tcdbUrl);
     if (card.team) setSubtitle((prev) => (prev.trim() ? prev : card.team));
     if (card.estimatedValue > 0) {
-      setCurrentValue((prev) => (Number(prev) > 0 ? prev : String(card.estimatedValue)));
+      setCurrentValue(String(card.estimatedValue));
+      setValuationSourceOverride('TCDB Valuation');
     }
     if (card.notes) {
       setNotes((prev) => (prev.trim() ? prev : card.notes));
@@ -414,10 +424,16 @@ export function ItemFormModal({
       .filter(Boolean)
       .join(' & ');
     const updatingExisting = Boolean((initialItem?.id || matched) && !forceCreateNew);
+    const valuationNote =
+      card.estimatedValue > 0
+        ? updatingExisting && previousValue > 0 && previousValue !== card.estimatedValue
+          ? ` · Value updated ${CURRENCY_SYMBOLS[currency]}${previousValue} → ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}`
+          : ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}`
+        : '';
     setFeedback(
       `${updatingExisting ? 'Matched existing card & loaded' : 'Loaded'} ${card.title} from ${sourceLabel}${
         sides ? ` (${sides} image${savedLocally ? ' saved locally' : ''})` : ''
-      }${card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''}.${
+      }${valuationNote}.${
         uploadErrors.length > 0 ? ` Warning: ${uploadErrors.join('; ')}.` : ''
       }`
     );
@@ -675,6 +691,7 @@ export function ItemFormModal({
 
   const handleApplyMarketValue = (value: number, sourceLabel: string) => {
     setCurrentValue(String(value));
+    setValuationSourceOverride(sourceLabel);
     setFeedback(
       `Applied ${CURRENCY_SYMBOLS[currency]}${value.toLocaleString(undefined, {
         minimumFractionDigits: 2,
@@ -782,7 +799,7 @@ export function ItemFormModal({
         createdAt: isNew ? undefined : effectiveExisting?.createdAt,
         updatedAt: new Date().toISOString(),
       };
-      await onSave(item, isNew);
+      await onSave(item, isNew, valuationSourceOverride);
       onClose();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Could not save item.');
@@ -1461,7 +1478,10 @@ export function ItemFormModal({
               step="0.01"
               min={0}
               value={currentValue}
-              onChange={(e) => setCurrentValue(e.target.value)}
+              onChange={(e) => {
+                setCurrentValue(e.target.value);
+                setValuationSourceOverride(undefined);
+              }}
               className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
             />
           </div>

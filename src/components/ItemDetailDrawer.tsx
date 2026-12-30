@@ -30,7 +30,6 @@ import {
 } from '../types';
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
-import { scrapeTcdbCardClient } from '../lib/localSqlClient';
 import {
   clearItemSyncFlag,
   getComicVineUrl,
@@ -108,11 +107,8 @@ export function ItemDetailDrawer({
   const [marketError, setMarketError] = useState('');
   const [marketMsg, setMarketMsg] = useState('');
 
-  // Trading card flip & TCDB valuation state
+  // Trading card flip state
   const [cardFlipped, setCardFlipped] = useState(false);
-  const [tcdbBusy, setTcdbBusy] = useState(false);
-  const [tcdbMsg, setTcdbMsg] = useState('');
-  const [tcdbErr, setTcdbErr] = useState('');
 
   useEffect(() => {
     setShowLoanForm(false);
@@ -130,9 +126,6 @@ export function ItemDetailDrawer({
     setMarketResult(null);
     setMarketError('');
     setCardFlipped(false);
-    setTcdbBusy(false);
-    setTcdbMsg('');
-    setTcdbErr('');
     setMarketMsg('');
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
       decryptString(item.encryptedPrivateNotes, encryptionPassphrase)
@@ -375,6 +368,21 @@ export function ItemDetailDrawer({
               {item.title}
             </h2>
             {item.subtitle && <p className="text-sm text-[#98A2B3]">{item.subtitle}</p>}
+            {item.collectionType === 'cards' &&
+              typeof item.customFields?.tcdbUrl === 'string' &&
+              getSafeTcdbHref(item.customFields.tcdbUrl) && (
+                <div className="pt-0.5">
+                  <a
+                    href={getSafeTcdbHref(item.customFields.tcdbUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-[#98A2B3] hover:text-[#D99B26] transition-colors"
+                  >
+                    TCDB Source
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                  </a>
+                </div>
+              )}
           </div>
           <button
             onClick={onClose}
@@ -557,75 +565,14 @@ export function ItemDetailDrawer({
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     {marketMsg}
                   </p>
-                ) : tcdbMsg ? (
-                  <p className="inline-flex items-center gap-1.5 text-xs text-emerald-400">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    {tcdbMsg}
-                  </p>
-                ) : tcdbErr ? (
-                  <p className="inline-flex items-center gap-1.5 text-xs text-rose-400">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    {tcdbErr}
-                  </p>
                 ) : (
                   <span className="text-[11px] text-[#667085]">
                     {item.collectionType === 'cards'
-                      ? 'Live quotes via TCDB & eBay'
+                      ? 'Live quotes via eBay · Reload from TCDB to update value'
                       : 'Live quotes via PriceCharting, Discogs & eBay'}
                   </span>
                 )}
                 <div className="flex items-center gap-3">
-                  {item.collectionType === 'cards' &&
-                    typeof item.customFields?.tcdbUrl === 'string' &&
-                    getSafeTcdbHref(item.customFields.tcdbUrl) && (
-                      <button
-                        type="button"
-                        disabled={tcdbBusy}
-                        onClick={async () => {
-                          const savedUrl = String(item.customFields?.tcdbUrl || '');
-                          setTcdbBusy(true);
-                          setTcdbMsg('');
-                          setTcdbErr('');
-                          try {
-                            const scraped = await scrapeTcdbCardClient(savedUrl);
-                            const nextCustom = { ...(item.customFields || {}) };
-                            if (!nextCustom.backCoverUrl && scraped.backImageUrl) {
-                              nextCustom.backCoverUrl = scraped.backImageUrl;
-                            }
-                            if (!nextCustom.series && scraped.series) nextCustom.series = scraped.series;
-                            if (!nextCustom.cardNumber && scraped.cardNumber) nextCustom.cardNumber = scraped.cardNumber;
-                            const nextVal = scraped.estimatedValue > 0 ? scraped.estimatedValue : item.currentValue;
-                            await onSyncSave(
-                              {
-                                ...item,
-                                coverUrl: item.coverUrl || scraped.frontImageUrl || '',
-                                currentValue: nextVal,
-                                customFields: nextCustom,
-                                updatedAt: new Date().toISOString(),
-                              },
-                              scraped.estimatedValue > 0 ? 'TCDB Valuation' : undefined
-                            );
-                            setTcdbMsg(
-                              scraped.estimatedValue > 0
-                                ? `Updated TCDB value to ${formatMoney(scraped.estimatedValue, currency)}.`
-                                : 'Checked TCDB (no listed price found).'
-                            );
-                          } catch (err) {
-                            setTcdbErr(err instanceof Error ? err.message : 'TCDB refresh failed.');
-                          } finally {
-                            setTcdbBusy(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E6AC3C] hover:text-[#F5C556] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {tcdbBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        )}
-                        Refresh TCDB Value
-                      </button>
-                    )}
                   <button
                     type="button"
                     disabled={marketLoading}
@@ -878,22 +825,6 @@ export function ItemDetailDrawer({
                   <div>
                     <dt className="text-xs text-[#98A2B3]">Card #</dt>
                     <dd className="font-mono tabular-nums text-[#F1F3F5]">#{String(item.customFields.cardNumber)}</dd>
-                  </div>
-                )}
-                {typeof item.customFields?.tcdbUrl === 'string' && getSafeTcdbHref(item.customFields.tcdbUrl) && (
-                  <div className="col-span-2">
-                    <dt className="text-xs text-[#98A2B3]">TCDB Source</dt>
-                    <dd>
-                      <a
-                        href={getSafeTcdbHref(item.customFields.tcdbUrl)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-[#D99B26] hover:text-[#E6AC3C] break-all"
-                      >
-                        View on TCDB
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                    </dd>
                   </div>
                 )}
               </>

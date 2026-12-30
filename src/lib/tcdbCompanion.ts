@@ -580,8 +580,21 @@ ${
     var bkUrl = urls.find(function (u) { return u !== frUrl && isBack(u); }) || (bkObj ? cleanImageUrl(bkObj.src) : '') || '';
 
     var bodyText = document.body ? document.body.innerText : '';
-    var pm = bodyText.match(/(?:Median|Average|Avg|Est\\.?\\s*Value|Price)[^\\n$]{0,40}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i);
-    var estimatedValue = pm ? parsePrice(pm[0]) : 0;
+    var estimatedValue = 0;
+    var priceRes = [
+      /(?:Median(?:\\s+Price)?|Average(?:\\s+Price)?|Avg\\.?(?:\\s+Price)?|Est\\.?\\s*Value|Estimated\\s+Value|Market\\s+Value|Price\\s+Guide)[^$]{0,50}\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/gi,
+      /\\b(?:Price|Value)\\s*[:\\-\\t\\r\\n ]{1,24}\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/gi,
+    ];
+    for (var pri = 0; pri < priceRes.length && !estimatedValue; pri++) {
+      var prm;
+      while ((prm = priceRes[pri].exec(bodyText)) !== null) {
+        var pv = parsePrice('$' + prm[1]);
+        if (pv > 0) {
+          estimatedValue = pv;
+          break;
+        }
+      }
+    }
 
     var frData = frObj ? grabCanvas(frObj.el) : '';
     var bkData = bkObj ? grabCanvas(bkObj.el) : '';
@@ -1107,7 +1120,7 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
   const header = `// ==UserScript==
 // @name         Cache — TCDB Card & Checklist Importer
 // @namespace    cache-collection-manager
-// @version      1.1.2
+// @version      1.1.3
 // @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
 // @match        https://www.tcdb.com/ViewCard.cfm*
 // @match        https://tcdb.com/ViewCard.cfm*
@@ -1134,7 +1147,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     {
       manifest_version: 3,
       name: 'Cache TCDB Importer',
-      version: '1.1.2',
+      version: '1.1.3',
       description:
         'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
       permissions: ['storage'],
@@ -1161,7 +1174,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer v1.1.2 (Chrome / Edge / Brave Extension)
+  const readme = `Cache — TCDB Card & Checklist Importer v1.1.3 (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
 Quick 3-step install (or update):
