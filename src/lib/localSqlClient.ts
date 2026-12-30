@@ -575,6 +575,42 @@ export async function bulkUpdateLocalChecklistEntries(
   return { ok: true, updatedCount };
 }
 
+export async function updateLocalChecklist(
+  checklistId: string,
+  patch: {
+    title: string;
+    publisher?: string;
+    sport?: string;
+    releaseYear?: number;
+    seriesUrl?: string;
+  }
+): Promise<{
+  id: string;
+  title: string;
+  publisher: string;
+  sport: string;
+  releaseYear: number;
+  seriesUrl: string;
+  updatedAt: string;
+}> {
+  const res = await apiJson<{
+    ok: boolean;
+    checklist: {
+      id: string;
+      title: string;
+      publisher: string;
+      sport: string;
+      releaseYear: number;
+      seriesUrl: string;
+      updatedAt: string;
+    };
+  }>(`/api/local/checklists/${encodeURIComponent(checklistId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return res.checklist;
+}
+
 export async function deleteLocalChecklist(checklistId: string): Promise<void> {
   await apiJson(`/api/local/checklists/${encodeURIComponent(checklistId)}`, { method: 'DELETE' });
 }

@@ -46,51 +46,90 @@ const ALLOWED_TCDB_HOSTS = new Set(['tcdb.com', 'www.tcdb.com']);
 const KNOWN_PUBLISHERS = [
   'Wizards of the Coast',
   'The Pokémon Company',
+  'Ted Williams Card Company',
+  'Legend Story Studios',
+  'Historic Autographs',
+  "Collector's Edge",
+  'Collector’s Edge',
+  'Collectors Edge',
+  'Signature Rookies',
+  'Philadelphia Gum',
+  'Dynamic Forces',
+  'Comic Images',
+  'Wonder Bread',
+  'Action Packed',
+  'Royal Rookies',
+  'Diamond Stars',
+  'In The Game',
+  'Score Board',
+  'Just Minors',
+  'Kitchen Sink',
   'Upper Deck',
   'O-Pee-Chee',
-  'In The Game',
-  'Historic Autographs',
-  'Action Packed',
   'Press Pass',
-  'Pro Set',
+  'Benchwarmer',
+  'Unstoppable',
+  'Ravensburger',
+  'Sportflics',
+  'Rittenhouse',
+  'Cryptozoic',
+  'Front Row',
   'Wild Card',
-  'Comic Images',
-  'Dynamic Forces',
-  'Legend Story Studios',
+  'Berk Ross',
+  'Play Ball',
+  'Bushiroad',
+  'WildStorm',
+  'Parkhurst',
+  "Kellogg's",
+  'Kellogg’s',
+  'Kelloggs',
   'Star Co.',
-  'Topps',
-  'Bowman',
-  'Panini',
+  'Pro Set',
+  'Red Man',
+  'Hostess',
+  "Drake's",
+  'Drake’s',
+  'Breygent',
+  'Inkworks',
+  'Carddass',
+  'Scanlens',
+  'Starline',
+  'Parkside',
   'Donruss',
-  'Fleer',
-  'Score',
-  'Leaf',
-  'SkyBox',
+  'Playoff',
   'Pinnacle',
   'Pacific',
-  'Playoff',
-  'Parkhurst',
-  'Impel',
-  'Hoops',
+  'TriStar',
+  'Eclipse',
   'Classic',
+  'Conlon',
+  'Artbox',
+  'Bowman',
+  'Panini',
+  'SkyBox',
   'Goudey',
-  'Cryptozoic',
-  'Rittenhouse',
-  'Inkworks',
-  'Breygent',
   'Bandai',
   'Konami',
-  'Ravensburger',
-  'Bushiroad',
-  'Sage',
-  'Onyx',
-  'Parkside',
-  'TriStar',
-  'Funko',
   'Futera',
   'Merlin',
+  'Hi-Pro',
+  'Topps',
+  'Fleer',
+  'Score',
+  'Impel',
+  'Hoops',
+  'Funko',
   'Cardz',
-  'WildStorm',
+  'Epoch',
+  'Amada',
+  'Kayou',
+  'Swell',
+  'Razor',
+  'Leaf',
+  'Sage',
+  'Onyx',
+  'A&BC',
+  'Post',
 ];
 
 const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
@@ -98,9 +137,14 @@ const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
   ['Allen & Ginter', 'Topps'],
   ['Gypsy Queen', 'Topps'],
   ['Garbage Pail Kids', 'Topps'],
+  ['Wacky Packages', 'Topps'],
+  ['Bowman Chrome', 'Bowman'],
+  ['Topps Chrome', 'Topps'],
   ['Finest', 'Topps'],
   ['Triple Threads', 'Topps'],
   ['Museum Collection', 'Topps'],
+  ['Opening Day', 'Topps'],
+  ['Tier One', 'Topps'],
   ['Prizm', 'Panini'],
   ['Optic', 'Panini'],
   ['Mosaic', 'Panini'],
@@ -113,6 +157,7 @@ const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
   ['Crown Royale', 'Panini'],
   ['Plates & Patches', 'Panini'],
   ['Rookies & Stars', 'Panini'],
+  ['Score', 'Score'],
   ['SP Authentic', 'Upper Deck'],
   ['SP Game Used', 'Upper Deck'],
   ['SPx', 'Upper Deck'],
@@ -126,6 +171,7 @@ const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
   ['UD Choice', 'Upper Deck'],
   ['Metal Universe', 'Fleer'],
   ['Flair Showcase', 'Fleer'],
+  ['Fleer Ultra', 'Fleer'],
   ['Magic: The Gathering', 'Wizards of the Coast'],
   ['Pokémon', 'The Pokémon Company'],
   ['Pokemon', 'The Pokémon Company'],
@@ -136,6 +182,111 @@ const SUBBRAND_TO_PUBLISHER: Array<[string, string]> = [
   ['Digimon Card Game', 'Bandai'],
   ['Weiss Schwarz', 'Bushiroad'],
 ];
+
+const NON_PUBLISHER_LEAD_WORDS = new Set([
+  'baseball',
+  'basketball',
+  'football',
+  'hockey',
+  'soccer',
+  'wrestling',
+  'racing',
+  'tennis',
+  'golf',
+  'boxing',
+  'mma',
+  'ufc',
+  'gaming',
+  'non-sport',
+  'nonsport',
+  'multi-sport',
+  'multisport',
+  'series',
+  'set',
+  'checklist',
+  'cards',
+  'card',
+  'complete',
+  'base',
+  'update',
+  'traded',
+  'rookie',
+  'rookies',
+  'draft',
+  'all-star',
+  'team',
+  'league',
+  'major',
+  'national',
+  'american',
+  'world',
+  'olympic',
+  'olympics',
+  'super',
+  'pro',
+  'vintage',
+  'the',
+  'official',
+  'new',
+  'edition',
+  'collection',
+  'promo',
+  'promos',
+  'insert',
+  'inserts',
+  'misc',
+  'page',
+  'tcdb',
+  'trading',
+]);
+
+const PUBLISHER_SECOND_WORDS = new Set([
+  'co',
+  'co.',
+  'company',
+  'corp',
+  'corp.',
+  'inc',
+  'inc.',
+  'cards',
+  'card',
+  'gum',
+  'foods',
+  'food',
+  'bread',
+  'entertainment',
+  'studios',
+  'studio',
+  'games',
+  'gaming',
+  'comics',
+  'enterprises',
+  'collectibles',
+  'sports',
+  'row',
+  'edge',
+  'board',
+  'minors',
+  'rookies',
+  'club',
+  'deck',
+  'set',
+  'pass',
+  'images',
+  'forces',
+  'press',
+  'autographs',
+  'mint',
+  'trading',
+  'brothers',
+  'bros',
+  'bros.',
+  'publishing',
+  'publications',
+  'international',
+  'usa',
+  'canada',
+]);
 
 function cleanText(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
@@ -313,6 +464,34 @@ function detectPublisher(text: string): string {
   for (const [subBrand, pub] of SUBBRAND_TO_PUBLISHER) {
     if (matchesTerm(text, subBrand)) return pub;
   }
+  // Structural fallback for standard "<Year> <Manufacturer> ..." checklist titles
+  const afterYear = text
+    .trim()
+    .match(/^(?:18[6-9]\d|19\d{2}|20[0-3]\d)(?:-\d{2,4})?\s+(.+)$/);
+  if (afterYear && afterYear[1]) {
+    const tokens = afterYear[1]
+      .replace(/[-–—|:]+.*$/, '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const w1 = tokens[0] || '';
+    const w1Clean = w1.replace(/[^A-Za-z0-9&'.-]/g, '');
+    if (
+      w1Clean.length >= 2 &&
+      !/^\d+$/.test(w1Clean) &&
+      !NON_PUBLISHER_LEAD_WORDS.has(w1Clean.toLowerCase())
+    ) {
+      const w2 = (tokens[1] || '').replace(/[^A-Za-z0-9&'.-]/g, '');
+      const w3 = (tokens[2] || '').replace(/[^A-Za-z0-9&'.-]/g, '');
+      if (w2 && PUBLISHER_SECOND_WORDS.has(w2.toLowerCase())) {
+        if (w3 && PUBLISHER_SECOND_WORDS.has(w3.toLowerCase())) {
+          return `${w1Clean} ${w2} ${w3}`;
+        }
+        return `${w1Clean} ${w2}`;
+      }
+      return w1Clean;
+    }
+  }
   return '';
 }
 
@@ -437,7 +616,9 @@ function detectSport(text: string): string {
 function cleanChecklistTitle(raw: string): string {
   return decodeHtmlEntities(String(raw || ''))
     .replace(/\s*\|\s*Trading Card Database.*$/i, '')
-    .replace(/\s*-\s*TCDB.*$/i, '')
+    .replace(/\s*[-–—]\s*Trading Card Database.*$/i, '')
+    .replace(/\s*[-–—|]\s*TCDB.*$/i, '')
+    .replace(/^\s*Checklist\s*[-–—|:]\s*/i, '')
     .replace(/\s*[-–—|:]\s*Checklist\b.*$/i, '')
     .replace(/\s*\bChecklist\s*$/i, '')
     .replace(/\s*[-–—|]\s*Page\s+\d+(?:\s+of\s+\d+)?\s*$/i, '')
@@ -450,9 +631,82 @@ function cleanChecklistTitle(raw: string): string {
 function isGenericChecklistHeading(title: string): boolean {
   const t = title.trim().toLowerCase();
   if (!t || t.length < 3) return true;
-  return /^(trading card database|tcdb|tcdb card checklist|tcdb checklist|checklist|card checklist|baseball|basketball|football|hockey|soccer|wrestling|mma|racing|tennis|golf|gaming|non-sport|multi-sport)$/.test(
+  if (/^\d{4}(?:-\d{2,4})?$/.test(t)) return true;
+  if (/^page\s+\d+(?:\s+of\s+\d+)?$/.test(t)) return true;
+  return /^(trading card database|tcdb|tcdb card checklist|tcdb checklist|checklist|card checklist|base|base set|set|cards|baseball|basketball|football|hockey|soccer|wrestling|mma|racing|tennis|golf|gaming|non-sport|multi-sport)$/.test(
     t
   );
+}
+
+function formatTcdbSlug(rawSlug: string): string {
+  let decoded = rawSlug;
+  try {
+    decoded = decodeURIComponent(rawSlug);
+  } catch {
+    decoded = rawSlug;
+  }
+  const cleaned = decoded
+    .replace(/\.(cfm|html?)$/i, '')
+    .replace(/---+/g, ' — ')
+    // Preserve season spans like 2023-24 or 1995-96 before converting hyphens to spaces
+    .replace(/\b((?:18|19|20)\d{2})-(\d{2,4})\b/g, '$1\u0001$2')
+    // Preserve common hyphenated terms
+    .replace(/\bO-Pee-Chee\b/gi, 'O\u0001Pee\u0001Chee')
+    .replace(/\bNon-Sport\b/gi, 'Non\u0001Sport')
+    .replace(/\bMulti-Sport\b/gi, 'Multi\u0001Sport')
+    .replace(/\bYu-Gi-Oh\b/gi, 'Yu\u0001Gi\u0001Oh')
+    .replace(/\bSpider-Man\b/gi, 'Spider\u0001Man')
+    .replace(/\bX-Men\b/gi, 'X\u0001Men')
+    .replace(/\bAll-Star\b/gi, 'All\u0001Star')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\u0001/g, '-')
+    .replace(/\s*—\s*/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleanChecklistTitle(cleaned);
+}
+
+function extractTitleFromTcdbSeriesUrl(seriesUrl: string): string {
+  if (!seriesUrl) return '';
+  const m = seriesUrl.match(/\/(?:Checklist|ViewSet|Gallery|Inserts)\.cfm\/sid\/\d+\/([^/?#]+)/i);
+  if (!m || !m[1]) return '';
+  return formatTcdbSlug(m[1]);
+}
+
+function extractTitleFromCardUrls(cards: ImportedChecklistEntry[]): string {
+  if (!cards || cards.length === 0) return '';
+  const slugs: string[] = [];
+  for (const c of cards) {
+    if (!c.tcdbUrl) continue;
+    const m = c.tcdbUrl.match(/\/ViewCard\.cfm\/sid\/\d+\/cid\/\d+\/([^/?#]+)/i);
+    if (m && m[1]) slugs.push(m[1]);
+    if (slugs.length >= 12) break;
+  }
+  if (slugs.length === 0) return '';
+  if (slugs.length === 1) {
+    const num = cards.find((c) => c.tcdbUrl)?.cardNumber || '';
+    const trimmed = num
+      ? slugs[0].replace(new RegExp(`-${escapeRegExp(num)}(?:-.*)?$`, 'i'), '')
+      : slugs[0];
+    return formatTcdbSlug(trimmed);
+  }
+  const tokenized = slugs.map((s) => s.split('-').filter(Boolean));
+  const prefix: string[] = [];
+  const minLen = Math.min(...tokenized.map((t) => t.length));
+  for (let i = 0; i < minLen; i++) {
+    const token = tokenized[0][i];
+    if (tokenized.every((arr) => arr[i].toLowerCase() === token.toLowerCase())) {
+      prefix.push(token);
+    } else {
+      break;
+    }
+  }
+  // Drop a trailing bare card-number marker if every sampled card happened to share one
+  while (prefix.length > 2 && /^#?\d{1,4}$/.test(prefix[prefix.length - 1])) {
+    prefix.pop();
+  }
+  if (prefix.length < 2) return '';
+  return formatTcdbSlug(prefix.join('-'));
 }
 
 function pickBestChecklistTitle(candidates: string[]): string {
@@ -487,6 +741,9 @@ export function inferChecklistMetadata(input: {
   sport: string;
   releaseYear: number;
 } {
+  const cards = input.cards || [];
+  const seriesUrlTitle = extractTitleFromTcdbSeriesUrl(input.seriesUrl || '');
+  const cardUrlsTitle = extractTitleFromCardUrls(cards);
   const filenameTitle = input.filename
     ? cleanChecklistTitle(
         input.filename
@@ -496,11 +753,10 @@ export function inferChecklistMetadata(input: {
     : '';
 
   const title = cleanText(
-    pickBestChecklistTitle([input.title || '', filenameTitle]),
+    pickBestChecklistTitle([input.title || '', seriesUrlTitle, cardUrlsTitle, filenameTitle]),
     240
   );
 
-  const cards = input.cards || [];
   const cardImgSample = cards
     .map((c) => `${c.frontImageUrl || ''} ${c.backImageUrl || ''}`.trim())
     .filter(Boolean)
@@ -512,6 +768,8 @@ export function inferChecklistMetadata(input: {
   const releaseYear =
     explicitYear ||
     extractYear(title) ||
+    extractYear(seriesUrlTitle) ||
+    extractYear(cardUrlsTitle) ||
     extractYear(filenameTitle) ||
     extractYear(input.seriesUrl || '') ||
     extractYear(input.extraText || '');
@@ -520,6 +778,8 @@ export function inferChecklistMetadata(input: {
   const publisher = cleanText(
     explicitPublisher ||
       detectPublisher(title) ||
+      detectPublisher(seriesUrlTitle) ||
+      detectPublisher(cardUrlsTitle) ||
       detectPublisher(filenameTitle) ||
       detectPublisher(input.extraText || ''),
     160
@@ -531,6 +791,7 @@ export function inferChecklistMetadata(input: {
       detectSport(input.seriesUrl || '') ||
       detectSport(cardImgSample) ||
       detectSport(title) ||
+      detectSport(seriesUrlTitle) ||
       detectSport(filenameTitle) ||
       detectSport(input.extraText || '') ||
       detectSportFromTeams(cardTeams),
@@ -729,9 +990,11 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
   const seriesUrl = extractCanonicalUrl(html, fallbackUrl);
   const rawTitle = stripTags(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
   const ogTitle = extractMetaContent(html, 'og:title');
-  const h1Text = stripTags(html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '');
-  const h2Text = stripTags(html.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)?.[1] || '');
-  const bestTitle = pickBestChecklistTitle([h1Text, ogTitle, rawTitle, h2Text]);
+  const h1Matches = Array.from(html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)).map((m) => stripTags(m[1]));
+  const h2Matches = Array.from(html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/gi)).map((m) => stripTags(m[1]));
+  const h1Text = h1Matches[0] || '';
+  const h2Text = h2Matches[0] || '';
+  const bestTitle = pickBestChecklistTitle([...h1Matches, ogTitle, rawTitle, ...h2Matches]);
 
   const headSlice = html.slice(0, 30000);
   const breadcrumbMatch = headSlice.match(
@@ -742,8 +1005,15 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
     /\/Year\/(18[6-9]\d|19\d{2}|20[0-3]\d)\b/i
   );
   const spLinkMatch = breadcrumbHtml.match(/\/sp\/([A-Za-z0-9\-_%+]+)/i);
+  const companyLinkMatch = headSlice.match(
+    /<a[^>]+href=["'][^"']*\/(?:Companies\.cfm|Brand\/)[^"']*["'][^>]*>([\s\S]*?)<\/a>/i
+  );
   const companyLabelMatch = stripTags(headSlice).match(
     /(?:Manufacturer|Company|Publisher|Brand)\s*:\s*([A-Za-z0-9&'.\- ]{2,45})(?:\n|$|\s{2,})/i
+  );
+  const detectedCompany = cleanText(
+    (companyLabelMatch?.[1] || (companyLinkMatch?.[1] ? stripTags(companyLinkMatch[1]) : '')).trim(),
+    120
   );
 
   const cards: ImportedChecklistEntry[] = [];
@@ -845,7 +1115,7 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
 
   const meta = inferChecklistMetadata({
     title: bestTitle,
-    publisher: companyLabelMatch?.[1] || '',
+    publisher: detectedCompany,
     sport: spLinkMatch?.[1] ? detectSport(`/sp/${spLinkMatch[1]}`) : '',
     releaseYear: yearLinkMatch?.[1] || '',
     seriesUrl,

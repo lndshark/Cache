@@ -681,7 +681,9 @@ ${
     function cleanHeading(s) {
       return (s || '')
         .replace(/\\s*\\|\\s*Trading Card Database.*$/i, '')
-        .replace(/\\s*-\\s*TCDB.*$/i, '')
+        .replace(/\\s*[-\\u2013\\u2014]\\s*Trading Card Database.*$/i, '')
+        .replace(/\\s*[-\\u2013\\u2014|]\\s*TCDB.*$/i, '')
+        .replace(/^Checklist\\s*[-\\u2013\\u2014|:]\\s*/i, '')
         .replace(/\\s*[-\\u2013\\u2014|:]\\s*Checklist\\b.*$/i, '')
         .replace(/\\s*\\bChecklist\\s*$/i, '')
         .replace(/\\s*[-\\u2013\\u2014|]\\s*Page\\s+\\d+(?:\\s+of\\s+\\d+)?\\s*$/i, '')
@@ -692,16 +694,69 @@ ${
     function isGenericHeading(s) {
       var low = (s || '').toLowerCase();
       if (!low || low.length < 3) return true;
-      return /^(trading card database|tcdb|tcdb checklist|checklist|baseball|basketball|football|hockey|soccer|wrestling|mma|racing|tennis|golf|gaming|non-sport|multi-sport)$/.test(low);
+      if (/^(18[6-9]\\d|19\\d{2}|20[0-3]\\d)$/.test(low)) return true;
+      return /^(trading card database|tcdb|tcdb checklist|tcdb card checklist|checklist|card checklist|imported checklist|base set|cards|page \\d+|baseball|basketball|football|hockey|soccer|wrestling|mma|racing|tennis|golf|gaming|non-sport|multi-sport)$/.test(low);
+    }
+    function slugToTitle(rawSlug) {
+      var decoded = rawSlug || '';
+      try { decoded = decodeURIComponent(decoded); } catch (e) {}
+      return cleanHeading(
+        decoded
+          .replace(/\\.[a-z]{2,4}$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .replace(/\\b(18[6-9]\\d|19\\d{2}|20[0-3]\\d)\\s+(\\d{2})\\b/, '$1-$2')
+          .replace(/\\s+/g, ' ')
+          .trim()
+      );
+    }
+    function titleFromUrlSlug(urlStr) {
+      var m = (urlStr || '').match(/\\/sid\\/\\d+\\/([^/?#]+)/i);
+      if (!m || !m[1] || /^cid$/i.test(m[1])) return '';
+      var t = slugToTitle(m[1]);
+      return t && !isGenericHeading(t) ? t : '';
+    }
+    function titleFromCardUrls(list) {
+      var slugs = [];
+      for (var i = 0; i < list.length && slugs.length < 15; i++) {
+        var m = (list[i].tcdbUrl || '').match(/\\/cid\\/\\d+\\/([^/?#]+)/i);
+        if (!m || !m[1]) continue;
+        var decoded = m[1];
+        try { decoded = decodeURIComponent(decoded); } catch (e) {}
+        var parts = decoded.split(/[-_]+/).filter(Boolean);
+        if (parts.length >= 3) slugs.push(parts);
+      }
+      if (slugs.length < 2) return '';
+      var prefix = slugs[0].slice();
+      for (var s = 1; s < slugs.length; s++) {
+        var k = 0;
+        while (k < prefix.length && k < slugs[s].length && prefix[k].toLowerCase() === slugs[s][k].toLowerCase()) {
+          k++;
+        }
+        prefix = prefix.slice(0, k);
+        if (!prefix.length) break;
+      }
+      while (prefix.length > 0 && /^#?\\d+[A-Za-z]?$/.test(prefix[prefix.length - 1])) {
+        prefix.pop();
+      }
+      if (prefix.length < 2) return '';
+      var joined = slugToTitle(prefix.join(' '));
+      return joined && !isGenericHeading(joined) ? joined : '';
     }
 
     var ogTitleEl = document.querySelector('meta[property="og:title"]');
-    var headingCandidates = [
-      txt(document.querySelector('h1')),
-      ogTitleEl ? ogTitleEl.getAttribute('content') || '' : '',
-      document.title || '',
-      txt(document.querySelector('h2')),
-    ];
+    var headingCandidates = [];
+    Array.prototype.forEach.call(document.querySelectorAll('h1'), function (el) {
+      var t = txt(el);
+      if (t) headingCandidates.push(t);
+    });
+    if (ogTitleEl && ogTitleEl.getAttribute('content')) {
+      headingCandidates.push(ogTitleEl.getAttribute('content'));
+    }
+    if (document.title) headingCandidates.push(document.title);
+    Array.prototype.forEach.call(document.querySelectorAll('h2'), function (el) {
+      var t = txt(el);
+      if (t) headingCandidates.push(t);
+    });
     var bc = document.querySelector('.breadcrumb, nav[aria-label*="breadcrumb" i]');
     if (bc) {
       var bcLinks = bc.querySelectorAll('a');
@@ -709,6 +764,9 @@ ${
         headingCandidates.push(txt(bcLinks[bcLinks.length - 1]));
       }
     }
+    var urlSlugTitle = titleFromUrlSlug(location.href) || titleFromCardUrls(cards);
+    if (urlSlugTitle) headingCandidates.push(urlSlugTitle);
+
     var title = '';
     for (var hi = 0; hi < headingCandidates.length; hi++) {
       var cand = cleanHeading(headingCandidates[hi]);
@@ -718,7 +776,7 @@ ${
       }
     }
     if (!title) {
-      title = cleanHeading(headingCandidates[0] || document.title) || 'TCDB Checklist';
+      title = urlSlugTitle || cleanHeading(headingCandidates[0] || document.title) || 'TCDB Checklist';
     }
 
     var sport = '';
@@ -771,6 +829,15 @@ ${
     var pubMatch = bodyHead.match(/(?:Manufacturer|Company|Publisher|Brand)\\s*:\\s*([A-Za-z0-9&'.\\- ]{2,45})(?:\\n|$)/i);
     if (pubMatch && pubMatch[1]) {
       publisher = pubMatch[1].trim();
+    }
+    if (!publisher) {
+      var companyAnchor = document.querySelector('a[href*="/Companies.cfm"], a[href*="/Brand/"]');
+      if (companyAnchor) {
+        var compTxt = txt(companyAnchor);
+        if (compTxt && compTxt.length >= 2 && compTxt.length <= 50 && !/^(companies|brands?)$/i.test(compTxt)) {
+          publisher = compTxt;
+        }
+      }
     }
 
     return Promise.resolve({
@@ -1040,7 +1107,7 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
   const header = `// ==UserScript==
 // @name         Cache — TCDB Card & Checklist Importer
 // @namespace    cache-collection-manager
-// @version      1.1.1
+// @version      1.1.2
 // @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
 // @match        https://www.tcdb.com/ViewCard.cfm*
 // @match        https://tcdb.com/ViewCard.cfm*
@@ -1067,7 +1134,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     {
       manifest_version: 3,
       name: 'Cache TCDB Importer',
-      version: '1.1.1',
+      version: '1.1.2',
       description:
         'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
       permissions: ['storage'],
@@ -1094,7 +1161,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer v1.1.1 (Chrome / Edge / Brave Extension)
+  const readme = `Cache — TCDB Card & Checklist Importer v1.1.2 (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
 Quick 3-step install (or update):

@@ -2258,6 +2258,69 @@ export function createLocalSqlRouter(): Router {
     }
   );
 
+  router.patch('/local/checklists/:id', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const checklistId = cleanId(req.params.id);
+    if (!checklistId) {
+      res.status(400).json({ error: 'Invalid checklist ID.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const title = cleanStr(body.title, 240);
+    if (!title) {
+      res.status(400).json({ error: 'Checklist title is required.' });
+      return;
+    }
+    const publisher = cleanStr(body.publisher, 160);
+    const sport = cleanStr(body.sport, 100);
+    const releaseYear = Math.round(cleanNum(body.releaseYear, 0, 2100, 0));
+    const rawSeriesUrl = cleanStr(body.seriesUrl, 580);
+    let seriesUrl = '';
+    if (rawSeriesUrl) {
+      try {
+        const u = new URL(rawSeriesUrl);
+        if (u.protocol === 'https:' || u.protocol === 'http:') {
+          seriesUrl = u.toString();
+        }
+      } catch {
+        res.status(400).json({ error: 'Series URL must be a valid http/https link.' });
+        return;
+      }
+    }
+
+    try {
+      const db = await storageManager.getAdapter();
+      const existing = await db.get<{ id: string }>(
+        'SELECT id FROM card_checklists WHERE id = ? AND family_id = ?',
+        [checklistId, req.localUser!.familyId]
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'Checklist not found.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      await db.run(
+        `UPDATE card_checklists
+         SET title = ?, publisher = ?, sport = ?, release_year = ?, series_url = ?, updated_at = ?
+         WHERE id = ? AND family_id = ?`,
+        [title, publisher, sport, releaseYear, seriesUrl, now, checklistId, req.localUser!.familyId]
+      );
+      res.json({
+        ok: true,
+        checklist: {
+          id: checklistId,
+          title,
+          publisher,
+          sport,
+          releaseYear,
+          seriesUrl,
+          updatedAt: now,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to update checklist details.' });
+    }
+  });
+
   router.delete('/local/checklists/:id', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
     const checklistId = cleanId(req.params.id);
     if (!checklistId) {

@@ -12,6 +12,7 @@ import {
   ListChecks,
   Loader2,
   MinusSquare,
+  Pencil,
   Plus,
   Puzzle,
   RefreshCw,
@@ -43,6 +44,7 @@ import {
   searchTcgSetsClient,
   TcgProvider,
   TcgSetSummary,
+  updateLocalChecklist,
   updateLocalChecklistEntry,
 } from '../lib/localSqlClient';
 import {
@@ -153,6 +155,16 @@ export function CardChecklistsView({
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CardChecklist | null>(null);
+
+  // Edit existing checklist metadata modal state
+  const [editTarget, setEditTarget] = useState<CardChecklist | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editPublisher, setEditPublisher] = useState('');
+  const [editSport, setEditSport] = useState('');
+  const [editYear, setEditYear] = useState('');
+  const [editSeriesUrl, setEditSeriesUrl] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editErr, setEditErr] = useState('');
 
   const loadLists = useCallback(async () => {
     setLoading(true);
@@ -832,6 +844,75 @@ export function CardChecklistsView({
     }
   };
 
+  const openEditChecklist = (list: CardChecklist) => {
+    setEditTarget(list);
+    setEditTitle(list.title || '');
+    setEditPublisher(list.publisher || '');
+    setEditSport(list.sport || '');
+    setEditYear(list.releaseYear ? String(list.releaseYear) : '');
+    setEditSeriesUrl(list.seriesUrl || '');
+    setEditErr('');
+  };
+
+  const handleSaveChecklistEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    const cleanTitle = editTitle.trim();
+    if (!cleanTitle) {
+      setEditErr('Checklist title is required.');
+      return;
+    }
+    const cleanUrl = editSeriesUrl.trim();
+    if (cleanUrl) {
+      try {
+        const u = new URL(cleanUrl);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+          setEditErr('Source URL must start with http:// or https://.');
+          return;
+        }
+      } catch {
+        setEditErr('Enter a valid Source / TCDB URL or leave it blank.');
+        return;
+      }
+    }
+
+    const patch = {
+      title: cleanTitle,
+      publisher: editPublisher.trim(),
+      sport: editSport.trim(),
+      releaseYear: editYear ? Math.max(0, Math.min(2100, Math.round(Number(editYear) || 0))) : 0,
+      seriesUrl: cleanUrl,
+    };
+
+    setSavingEdit(true);
+    setEditErr('');
+    try {
+      let updatedAt = new Date().toISOString();
+      if (isSqlMode) {
+        const updated = await updateLocalChecklist(editTarget.id, patch);
+        updatedAt = updated.updatedAt || updatedAt;
+      }
+      setChecklists((prev) => {
+        const next = prev.map((c) =>
+          c.id === editTarget.id
+            ? {
+                ...c,
+                ...patch,
+                updatedAt,
+              }
+            : c
+        );
+        if (!isSqlMode) saveBrowserChecklistsStorage(next);
+        return next;
+      });
+      setEditTarget(null);
+    } catch (err) {
+      setEditErr(err instanceof Error ? err.message : 'Unable to save checklist details.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-sm text-[#98A2B3] gap-2">
@@ -963,14 +1044,26 @@ export function CardChecklistsView({
                           <span className="text-[11px] text-[#667085]">{list.sport || 'Checklist'}</span>
                         )}
                         {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(list)}
-                            aria-label={`Delete ${list.title}`}
-                            className="p-1 text-[#667085] hover:text-rose-400 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditChecklist(list)}
+                              aria-label={`Edit ${list.title}`}
+                              title="Edit checklist details"
+                              className="p-1 text-[#667085] hover:text-[#E6AC3C] transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(list)}
+                              aria-label={`Delete ${list.title}`}
+                              title="Delete checklist"
+                              className="p-1 text-[#667085] hover:text-rose-400 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1021,14 +1114,24 @@ export function CardChecklistsView({
               </p>
             </div>
             {canEdit && (
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(activeChecklist)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-rose-300 hover:border-rose-500/50 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete Checklist
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openEditChecklist(activeChecklist)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#D99B26]" />
+                  Edit Details
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(activeChecklist)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-rose-300 hover:border-rose-500/50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Checklist
+                </button>
+              </div>
             )}
           </div>
 
@@ -1754,6 +1857,131 @@ export function CardChecklistsView({
               >
                 {savingList && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Save Checklist ({effectiveEntries.length})
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Existing Checklist Details Modal */}
+      {editTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit checklist details"
+        >
+          <form
+            onSubmit={handleSaveChecklistEdit}
+            className="w-full max-w-lg bg-[#151920] border border-[#252B36] rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#F1F3F5]">
+                  Edit Checklist Details
+                </h3>
+                <p className="text-xs text-[#98A2B3] mt-0.5">
+                  Update the title, publisher, category, year, or source link for this checklist.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1">
+                  Checklist Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="e.g. 1989 Upper Deck Baseball"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1">
+                  Manufacturer / Publisher
+                </label>
+                <input
+                  type="text"
+                  value={editPublisher}
+                  onChange={(e) => setEditPublisher(e.target.value)}
+                  placeholder="Topps, Panini, Upper Deck, Wizards…"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Category</label>
+                  <input
+                    type="text"
+                    value={editSport}
+                    onChange={(e) => setEditSport(e.target.value)}
+                    placeholder="Baseball"
+                    className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Year</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={2100}
+                    value={editYear}
+                    onChange={(e) => setEditYear(e.target.value)}
+                    placeholder="1989"
+                    className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1">
+                  Source / TCDB Series URL
+                </label>
+                <input
+                  type="url"
+                  value={editSeriesUrl}
+                  onChange={(e) => setEditSeriesUrl(e.target.value)}
+                  placeholder="https://www.tcdb.com/Checklist.cfm/sid/..."
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+            </div>
+
+            {editErr && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {editErr}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#252B36]">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="px-4 py-2 rounded-lg text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-50 cursor-pointer"
+              >
+                {savingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Save Changes
               </button>
             </div>
           </form>
