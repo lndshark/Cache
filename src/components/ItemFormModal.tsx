@@ -46,6 +46,7 @@ import {
   parseBookmarkletJson,
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
+import { findMatchingVaultCard } from '../lib/checklistMatch';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
@@ -58,6 +59,8 @@ import {
 interface ItemFormModalProps {
   open: boolean;
   initialItem: Partial<CollectionItem> | null;
+  existingItems?: CollectionItem[];
+  matchedExistingOnOpen?: boolean;
   defaultType: CollectionType;
   enabledCollections?: CollectionType[];
   familyId: string;
@@ -75,6 +78,8 @@ interface ItemFormModalProps {
 export function ItemFormModal({
   open,
   initialItem,
+  existingItems = [],
+  matchedExistingOnOpen = false,
   defaultType,
   enabledCollections = ALL_COLLECTION_TYPES,
   familyId,
@@ -88,7 +93,14 @@ export function ItemFormModal({
   incomingTcdbCard,
   onConsumedIncomingCard,
 }: ItemFormModalProps) {
-  const isNew = !initialItem?.id;
+  const [matchedExistingCard, setMatchedExistingCard] = useState<CollectionItem | null>(null);
+  const [forceCreateNew, setForceCreateNew] = useState(false);
+  const effectiveExisting: Partial<CollectionItem> | null = forceCreateNew
+    ? null
+    : initialItem?.id
+      ? initialItem
+      : matchedExistingCard;
+  const isNew = !effectiveExisting?.id;
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const backCoverFileInputRef = useRef<HTMLInputElement | null>(null);
   const tcdbHtmlInputRef = useRef<HTMLInputElement | null>(null);
@@ -179,6 +191,8 @@ export function ItemFormModal({
     );
     const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
     setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
+    setMatchedExistingCard(null);
+    setForceCreateNew(false);
     setShowPhotoLookup(false);
     setShowCardBookmarkletPaste(false);
     setCardBookmarkletText('');
@@ -314,6 +328,38 @@ export function ItemFormModal({
   };
 
   const applyImportedCard = async (card: ImportedCardData, sourceLabel: string) => {
+    let matched: CollectionItem | null = null;
+    if (!initialItem?.id && !forceCreateNew && existingItems.length > 0) {
+      matched = findMatchingVaultCard(existingItems, card);
+      if (matched) {
+        setMatchedExistingCard(matched);
+        setSubtitle((prev) => (prev.trim() ? prev : matched!.subtitle || ''));
+        setPublisher((prev) => (prev.trim() ? prev : matched!.publisher || ''));
+        setReleaseYear((prev) => (prev.trim() ? prev : matched!.releaseYear ? String(matched!.releaseYear) : ''));
+        setGenre((prev) => (prev.trim() ? prev : matched!.genre || ''));
+        setLocation((prev) => (prev.trim() ? prev : matched!.location || ''));
+        setPurchasePrice((prev) => (Number(prev) > 0 ? prev : String(matched!.purchasePrice ?? 0)));
+        setCurrentValue((prev) => (Number(prev) > 0 ? prev : String(matched!.currentValue ?? 0)));
+        setPurchaseDate((prev) => (prev.trim() ? prev : matched!.purchaseDate || ''));
+        setRating((prev) => (Number(prev) > 0 ? prev : String(matched!.rating ?? 0)));
+        setQuantity((prev) => (Number(prev) > 1 ? prev : String(matched!.quantity ?? 1)));
+        setCondition(matched.condition || 'near_mint');
+        setStatus(matched.status || 'owned');
+        setTagsInput((prev) => (prev.trim() ? prev : (matched!.tags || []).join(', ')));
+        setNotes((prev) => (prev.trim() ? prev : matched!.notes || ''));
+        setCoverUrl((prev) => (prev.trim() ? prev : matched!.coverUrl || ''));
+        const matchedBack =
+          typeof matched.customFields?.backCoverUrl === 'string' ? matched.customFields.backCoverUrl : '';
+        if (matchedBack) setBackCoverUrl((prev) => (prev.trim() ? prev : matchedBack));
+        setCustomFields((prev) => ({ ...(matched!.customFields || {}), ...prev }));
+        if (matched.encryptedPrivateNotes && isEncryptedEnvelope(matched.encryptedPrivateNotes)) {
+          decryptString(matched.encryptedPrivateNotes, encryptionPassphrase)
+            .then((plain) => setPrivateNote((prev) => (prev.trim() ? prev : plain)))
+            .catch(() => {});
+        }
+      }
+    }
+
     if (card.title) setTitle(card.title);
     if (card.player) setCreator(card.player);
     if (card.publisher) setPublisher(card.publisher);
@@ -323,10 +369,13 @@ export function ItemFormModal({
     if (card.series) setCardSeries(card.series);
     if (card.cardNumber) setCardNumber(card.cardNumber);
     if (card.tcdbUrl) setTcdbUrlInput(card.tcdbUrl);
-    if (card.estimatedValue > 0 && Number(currentValue) === 0) {
-      setCurrentValue(String(card.estimatedValue));
+    if (card.team) setSubtitle((prev) => (prev.trim() ? prev : card.team));
+    if (card.estimatedValue > 0) {
+      setCurrentValue((prev) => (Number(prev) > 0 ? prev : String(card.estimatedValue)));
     }
-    if (!notes.trim() && card.notes) setNotes(card.notes);
+    if (card.notes) {
+      setNotes((prev) => (prev.trim() ? prev : card.notes));
+    }
     setMetadataSource('TCDB');
 
     let frontFinal = card.frontImageUrl;
@@ -364,8 +413,9 @@ export function ItemFormModal({
     const sides = [frontFinal ? 'front' : '', backFinal ? 'back' : '']
       .filter(Boolean)
       .join(' & ');
+    const updatingExisting = Boolean((initialItem?.id || matched) && !forceCreateNew);
     setFeedback(
-      `Loaded ${card.title} from ${sourceLabel}${
+      `${updatingExisting ? 'Matched existing card & loaded' : 'Loaded'} ${card.title} from ${sourceLabel}${
         sides ? ` (${sides} image${savedLocally ? ' saved locally' : ''})` : ''
       }${card.estimatedValue > 0 ? ` · Est. ${CURRENCY_SYMBOLS[currency]}${card.estimatedValue}` : ''}.${
         uploadErrors.length > 0 ? ` Warning: ${uploadErrors.join('; ')}.` : ''
@@ -700,9 +750,9 @@ export function ItemFormModal({
         .slice(0, 10);
 
       const item: CollectionItem = {
-        id: initialItem?.id || makeSafeId('item'),
+        id: effectiveExisting?.id || makeSafeId('item'),
         familyId,
-        ownerId: isNew ? ownerId : initialItem?.ownerId || ownerId,
+        ownerId: isNew ? ownerId : effectiveExisting?.ownerId || ownerId,
         collectionType,
         title: title.trim(),
         subtitle: subtitle.trim(),
@@ -724,12 +774,12 @@ export function ItemFormModal({
         notes: notes.trim(),
         tags,
         customFields: nextCustomFields,
-        loanedTo: initialItem?.loanedTo || '',
-        loanDate: initialItem?.loanDate || '',
-        loanDueDate: initialItem?.loanDueDate || '',
+        loanedTo: isNew ? '' : effectiveExisting?.loanedTo || '',
+        loanDate: isNew ? '' : effectiveExisting?.loanDate || '',
+        loanDueDate: isNew ? '' : effectiveExisting?.loanDueDate || '',
         metadataSource: metadataSource.trim() || 'Manual Entry',
         encryptedPrivateNotes,
-        createdAt: initialItem?.createdAt,
+        createdAt: isNew ? undefined : effectiveExisting?.createdAt,
         updatedAt: new Date().toISOString(),
       };
       await onSave(item, isNew);
@@ -775,6 +825,21 @@ export function ItemFormModal({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {(matchedExistingOnOpen || matchedExistingCard) && !forceCreateNew && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2 text-xs text-emerald-300">
+            <span>
+              Matched existing card in your vault — saving will update it with the imported info instead of creating a duplicate.
+            </span>
+            <button
+              type="button"
+              onClick={() => setForceCreateNew(true)}
+              className="text-[11px] font-medium text-[#F1F3F5] underline underline-offset-2 hover:text-[#E6AC3C] cursor-pointer shrink-0"
+            >
+              Save as separate copy
+            </button>
+          </div>
+        )}
 
         {/* Collection type switcher */}
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0D0F12] border border-[#252B36] rounded-lg">

@@ -35,7 +35,7 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
-import { FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
+import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
@@ -1015,18 +1015,26 @@ export function CollectionBrowser({
                   item={item}
                   aspect="portrait"
                   flipped={isFlipped}
-                  onToggleFlip={() => toggleCardFlipped(item.id)}
                 />
                 <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
                   <div className="space-y-0.5">
-                    <p className="text-[11px] text-[#98A2B3] truncate">
-                      {COLLECTION_META[item.collectionType].singular}
-                      {item.releaseYear ? ` · ${item.releaseYear}` : ''}
-                      {item.loanedTo ? ' · Loaned' : ''}
-                      {item.status === 'wishlist' ? (
-                        <span className="text-[#E6AC3C]"> · Wishlist</span>
-                      ) : null}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#98A2B3] truncate">
+                        {COLLECTION_META[item.collectionType].singular}
+                        {item.releaseYear ? ` · ${item.releaseYear}` : ''}
+                        {item.loanedTo ? ' · Loaned' : ''}
+                        {item.status === 'wishlist' ? (
+                          <span className="text-[#E6AC3C]"> · Wishlist</span>
+                        ) : null}
+                      </p>
+                      {getCardBackCoverUrl(item) && (
+                        <CardFlipIconButton
+                          title={item.title}
+                          flipped={isFlipped}
+                          onToggle={() => toggleCardFlipped(item.id)}
+                        />
+                      )}
+                    </div>
                     <h3 className="font-display text-sm font-semibold text-[#F1F3F5] line-clamp-1 group-hover:text-[#E6AC3C] transition-colors">
                       {item.title}
                     </h3>
@@ -1085,15 +1093,23 @@ export function CollectionBrowser({
                   item={item}
                   aspect="portrait"
                   flipped={isFlipped}
-                  onToggleFlip={() => toggleCardFlipped(item.id)}
                 />
                 <div className="p-4 border-t border-[#1E232C] flex-1 flex flex-col justify-between gap-1.5">
                   <div>
-                    <p className="text-xs text-[#D99B26] font-medium">
-                      {COLLECTION_META[item.collectionType].singular}
-                      {item.format ? ` · ${item.format}` : ''}
-                      {item.status === 'wishlist' ? ' · Wishlist' : ''}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-[#D99B26] font-medium truncate">
+                        {COLLECTION_META[item.collectionType].singular}
+                        {item.format ? ` · ${item.format}` : ''}
+                        {item.status === 'wishlist' ? ' · Wishlist' : ''}
+                      </p>
+                      {getCardBackCoverUrl(item) && (
+                        <CardFlipIconButton
+                          title={item.title}
+                          flipped={isFlipped}
+                          onToggle={() => toggleCardFlipped(item.id)}
+                        />
+                      )}
+                    </div>
                     <h3 className="font-display text-lg font-semibold text-[#F1F3F5] mt-0.5 line-clamp-1">
                       {item.title}
                     </h3>

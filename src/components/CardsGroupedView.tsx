@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, LayoutGrid, List } from 'lucide-react';
 import { CollectionItem, CurrencyCode, formatMoney } from '../types';
-import { FlippableCardArtwork } from './FlippableCardArtwork';
+import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
 
 export type CardGroupMode = 'none' | 'set' | 'category' | 'publisher' | 'checklists';
 
@@ -23,6 +23,16 @@ interface CardsGroupedViewProps {
 export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsGroupedViewProps) {
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [flippedIds, setFlippedIds] = useState<Set<string>>(() => new Set());
+
+  const toggleCardFlipped = (id: string) => {
+    setFlippedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const groups = useMemo<CardGroup[]>(() => {
     const map = new Map<string, CollectionItem[]>();
@@ -136,33 +146,46 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                 </button>
                 {isOpen && (
                   <div className="p-4 pt-1 border-t border-[#252B36]/60 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                    {group.items.map((card) => (
-                      <div
-                        key={card.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => onSelectItem(card)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectItem(card);
-                          }
-                        }}
-                        className="group text-left space-y-1.5 cursor-pointer focus:outline-none"
-                      >
-                        <div className="rounded-lg overflow-hidden border border-[#252B36] group-hover:border-[#D99B26] transition-colors">
-                          <FlippableCardArtwork
-                            item={card}
-                            aspect="portrait"
-                            compactButton
-                          />
+                    {group.items.map((card) => {
+                      const isFlipped = flippedIds.has(card.id);
+                      const hasBack = Boolean(getCardBackCoverUrl(card));
+                      return (
+                        <div
+                          key={card.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => onSelectItem(card)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectItem(card);
+                            }
+                          }}
+                          className="group text-left space-y-1.5 cursor-pointer focus:outline-none"
+                        >
+                          <div className="rounded-lg overflow-hidden border border-[#252B36] group-hover:border-[#D99B26] transition-colors">
+                            <FlippableCardArtwork
+                              item={card}
+                              aspect="portrait"
+                              flipped={isFlipped}
+                            />
+                          </div>
+                          <p className="text-xs font-medium text-[#F1F3F5] truncate">{card.title}</p>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="text-[11px] font-mono tabular-nums text-[#98A2B3] truncate">
+                              {card.currentValue > 0 ? formatMoney(card.currentValue, currency) : '—'}
+                            </p>
+                            {hasBack && (
+                              <CardFlipIconButton
+                                title={card.title}
+                                flipped={isFlipped}
+                                onToggle={() => toggleCardFlipped(card.id)}
+                              />
+                            )}
+                          </div>
                         </div>
-                        <p className="text-xs font-medium text-[#F1F3F5] truncate">{card.title}</p>
-                        <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">
-                          {card.currentValue > 0 ? formatMoney(card.currentValue, currency) : '—'}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -81,7 +81,11 @@ import {
   ImportedChecklistData,
   parseBookmarkletJson,
 } from './lib/cardImport';
-import { ChecklistMatchNotice, markBrowserChecklistsForCard } from './lib/checklistMatch';
+import {
+  ChecklistMatchNotice,
+  findMatchingVaultCard,
+  markBrowserChecklistsForCard,
+} from './lib/checklistMatch';
 import { buildSampleCustomFields, buildSampleItems } from './lib/seedData';
 import { useOnlineStatus } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
@@ -136,6 +140,9 @@ export default function App() {
   const [myRole, setMyRole] = useState<FamilyRole>('owner');
 
   const [items, setItems] = useState<CollectionItem[]>([]);
+  const itemsRef = useRef<CollectionItem[]>(items);
+  itemsRef.current = items;
+  const [matchedExistingOnOpen, setMatchedExistingOnOpen] = useState(false);
   const [customFieldDefs, setCustomFieldDefs] = useState<CustomFieldDef[]>([]);
   const [loans, setLoans] = useState<LoanRecord[]>([]);
 
@@ -320,7 +327,9 @@ export default function App() {
     setSelectedItem(null);
 
     if (queued.data.kind === 'card') {
-      setEditingItem({ collectionType: 'cards', status: 'owned' });
+      const matchedExisting = findMatchingVaultCard(itemsRef.current, queued.data.card);
+      setMatchedExistingOnOpen(Boolean(matchedExisting));
+      setEditingItem(matchedExisting || { collectionType: 'cards', status: 'owned' });
       setFormOpen(true);
       setIncomingTcdbCard({ id: queued.id, card: queued.data.card });
     } else if (queued.data.kind === 'checklist') {
@@ -1390,6 +1399,8 @@ export default function App() {
       <ItemFormModal
         open={formOpen}
         initialItem={editingItem}
+        existingItems={items}
+        matchedExistingOnOpen={matchedExistingOnOpen}
         defaultType={currentCollectionType}
         enabledCollections={enabledCollections}
         familyId={activeFamilyId}
@@ -1401,6 +1412,7 @@ export default function App() {
         onClose={() => {
           setFormOpen(false);
           setEditingItem(null);
+          setMatchedExistingOnOpen(false);
         }}
         onSave={handleSaveItem}
         incomingTcdbCard={incomingTcdbCard}
