@@ -984,7 +984,13 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#0D0F12] flex items-center justify-center">
+      <div className="min-h-screen bg-[#0D0F12] flex flex-col items-center justify-center gap-3">
+        <img
+          src="/src/assets/images/cache_logo_vaultbox_1798660808572.jpg"
+          alt="Cache"
+          referrerPolicy="no-referrer"
+          className="w-14 h-14 rounded-xl object-cover bg-[#101417]"
+        />
         <p className="text-sm text-[#98A2B3]">Opening Cache…</p>
       </div>
     );
@@ -1014,9 +1020,17 @@ export default function App() {
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#111419] border-r border-[#252B36]">
       <div className="h-14 px-5 flex items-center justify-between border-b border-[#1E232C]">
-        <span className="font-display text-lg font-bold tracking-tight text-[#F1F3F5] whitespace-nowrap">
-          Cache
-        </span>
+        <div className="inline-flex items-center gap-2.5 min-w-0">
+          <img
+            src="/src/assets/images/cache_logo_vaultbox_1798660808572.jpg"
+            alt="Cache Open Vault Crate logo"
+            referrerPolicy="no-referrer"
+            className="w-8 h-8 rounded-lg object-cover bg-[#101417] shrink-0"
+          />
+          <span className="font-display text-lg font-bold tracking-tight text-[#F1F3F5] whitespace-nowrap">
+            Cache
+          </span>
+        </div>
         <button
           onClick={() => setMobileMenuOpen(false)}
           aria-label="Close navigation"

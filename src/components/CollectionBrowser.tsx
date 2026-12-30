@@ -42,6 +42,7 @@ import { ComicGroupMode } from '../lib/comicGrouping';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { CardChecklistsView } from './CardChecklistsView';
 import { ImportedChecklistData } from '../lib/cardImport';
+import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 interface CollectionBrowserProps {
   items: CollectionItem[];
@@ -978,8 +979,11 @@ export function CollectionBrowser({
         />
       ) : viewLayout === 'grid' ? (
         /* Grid View */
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
-          {visibleItems.map((item) => {
+        <div
+          key={`grid-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5"
+        >
+          {visibleItems.map((item, idx) => {
             const isSelected = selectMode && selectedIds.has(item.id);
             const isFlipped = flippedCardIds.has(item.id);
             return (
@@ -987,6 +991,8 @@ export function CollectionBrowser({
                 key={item.id}
                 role="button"
                 tabIndex={0}
+                style={staggerStyle(idx, 18)}
+                {...getCardTiltHandlers(7, -4, 1.018)}
                 onClick={() => handleCardClick(item)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -995,7 +1001,7 @@ export function CollectionBrowser({
                   }
                 }}
                 aria-pressed={selectMode ? isSelected : undefined}
-                className={`group relative text-left flex flex-col bg-[#151920] border rounded-xl overflow-hidden transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
+                className={`vault-card-stagger vault-tilt-card group relative text-left flex flex-col bg-[#151920] border rounded-xl overflow-hidden cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
                   isSelected
                     ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
                     : 'border-[#252B36] hover:border-[#D99B26]/70'
@@ -1056,8 +1062,11 @@ export function CollectionBrowser({
         </div>
       ) : viewLayout === 'gallery' ? (
         /* Gallery View — large cover-forward wall */
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {visibleItems.map((item) => {
+        <div
+          key={`gallery-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
+        >
+          {visibleItems.map((item, idx) => {
             const isSelected = selectMode && selectedIds.has(item.id);
             const isFlipped = flippedCardIds.has(item.id);
             return (
@@ -1065,6 +1074,8 @@ export function CollectionBrowser({
                 key={item.id}
                 role="button"
                 tabIndex={0}
+                style={staggerStyle(idx, 12)}
+                {...getCardTiltHandlers(5, -5, 1.015)}
                 onClick={() => handleCardClick(item)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -1073,7 +1084,7 @@ export function CollectionBrowser({
                   }
                 }}
                 aria-pressed={selectMode ? isSelected : undefined}
-                className={`group relative text-left flex flex-col rounded-xl overflow-hidden border transition-colors cursor-pointer bg-[#151920] focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
+                className={`vault-card-stagger vault-tilt-card group relative text-left flex flex-col rounded-xl overflow-hidden border cursor-pointer bg-[#151920] focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
                   isSelected
                     ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
                     : 'border-[#252B36] hover:border-[#D99B26]/70'
@@ -1157,14 +1168,18 @@ export function CollectionBrowser({
                 <th className="py-3 px-4 text-right">Value</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1E232C] text-sm">
-              {visibleItems.map((item) => {
+            <tbody
+              key={`list-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+              className="divide-y divide-[#1E232C] text-sm"
+            >
+              {visibleItems.map((item, idx) => {
                 const isSelected = selectMode && selectedIds.has(item.id);
                 return (
                   <tr
                     key={item.id}
+                    style={staggerStyle(idx, 20)}
                     onClick={() => handleCardClick(item)}
-                    className={`transition-colors cursor-pointer ${
+                    className={`vault-row-stagger vault-row-tilt cursor-pointer ${
                       isSelected ? 'bg-[#D99B26]/10' : 'hover:bg-[#1C212A]'
                     }`}
                   >

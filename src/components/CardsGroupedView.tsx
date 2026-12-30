@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, LayoutGrid, List } from 'lucide-react';
 import { CollectionItem, CurrencyCode, formatMoney } from '../types';
 import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
+import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 export type CardGroupMode = 'none' | 'set' | 'category' | 'publisher' | 'checklists';
 
@@ -146,7 +147,7 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                 </button>
                 {isOpen && (
                   <div className="p-4 pt-1 border-t border-[#252B36]/60 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                    {group.items.map((card) => {
+                    {group.items.map((card, idx) => {
                       const isFlipped = flippedIds.has(card.id);
                       const hasBack = Boolean(getCardBackCoverUrl(card));
                       return (
@@ -154,6 +155,8 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                           key={card.id}
                           role="button"
                           tabIndex={0}
+                          style={staggerStyle(idx, 18)}
+                          {...getCardTiltHandlers(7, -3, 1.025)}
                           onClick={() => onSelectItem(card)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
@@ -161,7 +164,7 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                               onSelectItem(card);
                             }
                           }}
-                          className="group text-left space-y-1.5 cursor-pointer focus:outline-none"
+                          className="vault-card-stagger vault-tilt-card group rounded-lg text-left space-y-1.5 cursor-pointer focus:outline-none p-1"
                         >
                           <div className="rounded-lg overflow-hidden border border-[#252B36] group-hover:border-[#D99B26] transition-colors">
                             <FlippableCardArtwork
@@ -222,12 +225,13 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                 </button>
                 {isOpen && (
                   <div className="divide-y divide-[#252B36]/50 bg-[#111419]/50">
-                    {group.items.map((card) => (
+                    {group.items.map((card, idx) => (
                       <button
                         key={card.id}
                         type="button"
+                        style={staggerStyle(idx, 20)}
                         onClick={() => onSelectItem(card)}
-                        className="w-full px-6 py-2 flex items-center justify-between gap-4 text-xs hover:bg-[#1C212A]/60 cursor-pointer"
+                        className="vault-row-stagger vault-row-tilt w-full px-6 py-2 flex items-center justify-between gap-4 text-xs hover:bg-[#1C212A]/60 cursor-pointer"
                       >
                         <span className="text-[#F1F3F5] truncate">{card.title}</span>
                         <span className="font-mono tabular-nums text-[#98A2B3] shrink-0">

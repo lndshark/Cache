@@ -85,8 +85,16 @@ export function AuthGate({
   return (
     <div className="min-h-screen bg-[#0D0F12] grid grid-cols-1 lg:grid-cols-12 items-stretch">
       <div className="lg:col-span-6 xl:col-span-5 flex flex-col justify-between p-8 sm:p-12 overflow-y-auto">
-        <div className="font-display text-xl font-bold tracking-tight text-[#F1F3F5]">
-          Cache
+        <div className="inline-flex items-center gap-3">
+          <img
+            src="/src/assets/images/cache_logo_vaultbox_1798660808572.jpg"
+            alt="Cache Open Vault Crate logo"
+            referrerPolicy="no-referrer"
+            className="w-10 h-10 rounded-lg object-cover bg-[#101417] border border-[#252B36]/80 shrink-0"
+          />
+          <span className="font-display text-xl font-bold tracking-tight text-[#F1F3F5]">
+            Cache
+          </span>
         </div>
 
         <div className="max-w-md w-full space-y-6 my-8 mx-auto lg:mx-0">

@@ -62,6 +62,7 @@ import {
   loadBrowserChecklistsStorage,
   saveBrowserChecklistsStorage,
 } from '../lib/checklistMatch';
+import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 interface CardChecklistsViewProps {
   items: CollectionItem[];
@@ -1000,7 +1001,7 @@ export function CardChecklistsView({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {checklists.map((list) => {
+              {checklists.map((list, idx) => {
                 const total = Math.max(list.totalCards, list.entries.length);
                 const owned = list.entries.filter((e) => e.owned).length;
                 const pct = total > 0 ? Math.round((owned / total) * 100) : 0;
@@ -1013,7 +1014,9 @@ export function CardChecklistsView({
                 return (
                   <div
                     key={list.id}
-                    className="rounded-xl bg-[#151920] border border-[#252B36] hover:border-[#D99B26]/60 p-4 flex flex-col justify-between gap-4 transition-colors"
+                    style={staggerStyle(idx, 12)}
+                    {...getCardTiltHandlers(4, -3, 1.012)}
+                    className="vault-card-stagger vault-tilt-card rounded-xl bg-[#151920] border border-[#252B36] hover:border-[#D99B26]/60 p-4 flex flex-col justify-between gap-4"
                   >
                     <button
                       type="button"
@@ -1280,14 +1283,15 @@ export function CardChecklistsView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#252B36]/70">
-                      {filteredEntries.map((entry) => {
+                      {filteredEntries.map((entry, idx) => {
                         const busy = busyEntryId === entry.id;
                         const linked = findExistingCardItem(activeChecklist, entry);
                         const entryHref = getSafeTcdbHref(entry.tcdbUrl);
                         return (
                           <tr
                             key={entry.id}
-                            className={`hover:bg-[#1C212A]/60 transition-colors ${
+                            style={staggerStyle(idx, 20)}
+                            className={`vault-row-stagger vault-row-tilt hover:bg-[#1C212A]/60 ${
                               entry.owned ? 'bg-[#D99B26]/[0.04]' : ''
                             }`}
                           >
