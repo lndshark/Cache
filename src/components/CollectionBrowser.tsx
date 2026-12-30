@@ -13,6 +13,7 @@ import {
   List,
   ListChecks,
   Plus,
+  RotateCw,
   ScanBarcode,
   Search,
   Sparkles,
@@ -34,6 +35,7 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
+import { FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
@@ -62,6 +64,7 @@ interface CollectionBrowserProps {
   onLoadSamples: () => void;
   onBulkDeleteItems?: (ids: string[]) => Promise<void>;
   onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
+  checklistRevision?: number;
   incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
   onConsumedIncomingChecklist?: () => void;
 }
@@ -89,6 +92,7 @@ export function CollectionBrowser({
   onLoadSamples,
   onBulkDeleteItems,
   onClearCollection,
+  checklistRevision = 0,
   incomingTcdbChecklist,
   onConsumedIncomingChecklist,
 }: CollectionBrowserProps) {
@@ -102,6 +106,7 @@ export function CollectionBrowser({
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [flippedCardIds, setFlippedCardIds] = useState<Set<string>>(new Set());
 
   // Multi-select & bulk management state
   const [selectMode, setSelectMode] = useState(false);
@@ -243,6 +248,34 @@ export function CollectionBrowser({
     [filteredItems, visibleCount]
   );
   const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
+
+  const flippableVisibleIds = useMemo(
+    () => visibleItems.filter((i) => Boolean(getCardBackCoverUrl(i))).map((i) => i.id),
+    [visibleItems]
+  );
+  const allVisibleFlipped =
+    flippableVisibleIds.length > 0 && flippableVisibleIds.every((id) => flippedCardIds.has(id));
+
+  const toggleCardFlipped = (id: string) => {
+    setFlippedCardIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleFlipAllVisible = () => {
+    setFlippedCardIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleFlipped) {
+        for (const id of flippableVisibleIds) next.delete(id);
+      } else {
+        for (const id of flippableVisibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
 
   const metrics = useMemo(() => {
     const owned = scopedItems.filter((i) => i.status !== 'wishlist' && i.status !== 'sold');
@@ -725,6 +758,22 @@ export function CollectionBrowser({
             </button>
           )}
 
+          {!isComicsGrouped && !isCardsGrouped && !isCardChecklists && (viewLayout === 'grid' || viewLayout === 'gallery') && flippableVisibleIds.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleFlipAllVisible}
+              title={allVisibleFlipped ? 'Show front of all cards' : 'Flip all cards with back scans'}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                allVisibleFlipped
+                  ? 'bg-[#D99B26]/15 border-[#D99B26]/70 text-[#E6AC3C]'
+                  : 'bg-[#151920] border-[#252B36] text-[#F1F3F5] hover:border-[#D99B26]'
+              }`}
+            >
+              <RotateCw className={`w-3.5 h-3.5 transition-transform duration-300 ${allVisibleFlipped ? 'rotate-180' : ''}`} />
+              <span>{allVisibleFlipped ? 'Show Fronts' : 'Flip All'}</span>
+            </button>
+          )}
+
           {!isComicsGrouped && (
             <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
               <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
@@ -848,6 +897,7 @@ export function CollectionBrowser({
           currency={currency}
           canEdit={canEdit}
           isSqlMode={isSqlMode}
+          refreshRevision={checklistRevision}
           onSaveCardItem={onSaveItem}
           onBulkSaveCardItems={onBulkSaveItems}
           onSelectItem={onSelectItem}
@@ -930,12 +980,21 @@ export function CollectionBrowser({
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
           {visibleItems.map((item) => {
             const isSelected = selectMode && selectedIds.has(item.id);
+            const isFlipped = flippedCardIds.has(item.id);
             return (
-              <button
+              <div
                 key={item.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => handleCardClick(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCardClick(item);
+                  }
+                }}
                 aria-pressed={selectMode ? isSelected : undefined}
-                className={`group relative text-left flex flex-col bg-[#151920] border rounded-xl overflow-hidden transition-colors cursor-pointer ${
+                className={`group relative text-left flex flex-col bg-[#151920] border rounded-xl overflow-hidden transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
                   isSelected
                     ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
                     : 'border-[#252B36] hover:border-[#D99B26]/70'
@@ -943,7 +1002,7 @@ export function CollectionBrowser({
               >
                 {selectMode && canEdit && (
                   <span
-                    className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center shadow ${
+                    className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center shadow ${
                       isSelected
                         ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
                         : 'bg-[#0D0F12]/85 border-[#667085] text-transparent'
@@ -952,12 +1011,11 @@ export function CollectionBrowser({
                     <Check className="w-3.5 h-3.5" />
                   </span>
                 )}
-                <CoverArtwork
-                  title={item.title}
-                  creator={item.creator}
-                  collectionType={item.collectionType}
-                  coverUrl={item.coverUrl}
+                <FlippableCardArtwork
+                  item={item}
                   aspect="portrait"
+                  flipped={isFlipped}
+                  onToggleFlip={() => toggleCardFlipped(item.id)}
                 />
                 <div className="p-3.5 space-y-1 flex-1 flex flex-col justify-between">
                   <div className="space-y-0.5">
@@ -983,7 +1041,7 @@ export function CollectionBrowser({
                     </span>
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -992,12 +1050,21 @@ export function CollectionBrowser({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {visibleItems.map((item) => {
             const isSelected = selectMode && selectedIds.has(item.id);
+            const isFlipped = flippedCardIds.has(item.id);
             return (
-              <button
+              <div
                 key={item.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => handleCardClick(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCardClick(item);
+                  }
+                }}
                 aria-pressed={selectMode ? isSelected : undefined}
-                className={`group relative text-left flex flex-col rounded-xl overflow-hidden border transition-colors cursor-pointer bg-[#151920] ${
+                className={`group relative text-left flex flex-col rounded-xl overflow-hidden border transition-colors cursor-pointer bg-[#151920] focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60 ${
                   isSelected
                     ? 'border-[#D99B26] ring-1 ring-[#D99B26]/60'
                     : 'border-[#252B36] hover:border-[#D99B26]/70'
@@ -1005,7 +1072,7 @@ export function CollectionBrowser({
               >
                 {selectMode && canEdit && (
                   <span
-                    className={`absolute top-3 left-3 z-10 w-6 h-6 rounded-md border flex items-center justify-center shadow ${
+                    className={`absolute top-3 left-3 z-20 w-6 h-6 rounded-md border flex items-center justify-center shadow ${
                       isSelected
                         ? 'bg-[#D99B26] border-[#D99B26] text-[#0D0F12]'
                         : 'bg-[#0D0F12]/85 border-[#667085] text-transparent'
@@ -1014,12 +1081,11 @@ export function CollectionBrowser({
                     <Check className="w-4 h-4" />
                   </span>
                 )}
-                <CoverArtwork
-                  title={item.title}
-                  creator={item.creator}
-                  collectionType={item.collectionType}
-                  coverUrl={item.coverUrl}
+                <FlippableCardArtwork
+                  item={item}
                   aspect="portrait"
+                  flipped={isFlipped}
+                  onToggleFlip={() => toggleCardFlipped(item.id)}
                 />
                 <div className="p-4 border-t border-[#1E232C] flex-1 flex flex-col justify-between gap-1.5">
                   <div>
@@ -1039,7 +1105,7 @@ export function CollectionBrowser({
                     </span>
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>

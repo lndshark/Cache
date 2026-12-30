@@ -50,11 +50,16 @@ import {
   ImportedChecklistEntry,
   mergeChecklistEntries,
   parseBookmarkletJson,
-  parseTabularChecklistText,
+  parseTabularChecklistWithMetadata,
   parseTcdbChecklistHtmlClient,
 } from '../lib/cardImport';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
+import {
+  doesCardMatchChecklistEntry,
+  loadBrowserChecklistsStorage,
+  saveBrowserChecklistsStorage,
+} from '../lib/checklistMatch';
 
 interface CardChecklistsViewProps {
   items: CollectionItem[];
@@ -63,6 +68,7 @@ interface CardChecklistsViewProps {
   currency: CurrencyCode;
   canEdit: boolean;
   isSqlMode: boolean;
+  refreshRevision?: number;
   onSaveCardItem: (item: CollectionItem, isNew: boolean) => Promise<void>;
   onBulkSaveCardItems?: (items: CollectionItem[]) => Promise<void>;
   onSelectItem: (item: CollectionItem) => void;
@@ -72,32 +78,11 @@ interface CardChecklistsViewProps {
 
 type ImportMode = 'html' | 'bookmarklet' | 'table' | 'tcg' | 'tcdb_url';
 
-const LOCAL_STORAGE_KEY = 'cache_card_checklists_v1';
-
 const TCG_PROVIDER_META: Array<{ id: TcgProvider; label: string; placeholder: string }> = [
   { id: 'scryfall', label: 'Magic (Scryfall)', placeholder: 'Search Magic sets (e.g. Alpha, Foundations, MH3)…' },
   { id: 'pokemon', label: 'Pokémon TCG', placeholder: 'Search Pokémon sets (e.g. Base, 151, Surging Sparks)…' },
   { id: 'yugioh', label: 'Yu-Gi-Oh!', placeholder: 'Search Yu-Gi-Oh! sets (e.g. Legend of Blue Eyes, LOB)…' },
 ];
-
-function loadBrowserChecklists(): CardChecklist[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveBrowserChecklists(lists: CardChecklist[]): void {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(lists));
-  } catch {
-    // ignore storage quota failures
-  }
-}
 
 export function CardChecklistsView({
   items,
@@ -106,6 +91,7 @@ export function CardChecklistsView({
   currency,
   canEdit,
   isSqlMode,
+  refreshRevision = 0,
   onSaveCardItem,
   onBulkSaveCardItems,
   onSelectItem,
@@ -145,6 +131,14 @@ export function CardChecklistsView({
   // CSV / Browser table paste state
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
   const [tableText, setTableText] = useState('');
+  const [tableFilename, setTableFilename] = useState('');
+  const [metaAutoFilled, setMetaAutoFilled] = useState(false);
+  const metaEditedRef = useRef({
+    title: false,
+    publisher: false,
+    sport: false,
+    year: false,
+  });
 
   // Free public TCG API state (Scryfall, Pokémon TCG, YGOPRODeck)
   const [tcgProvider, setTcgProvider] = useState<TcgProvider>('scryfall');
@@ -168,7 +162,7 @@ export function CardChecklistsView({
         const lists = await fetchLocalChecklists();
         setChecklists(lists);
       } else {
-        setChecklists(loadBrowserChecklists());
+        setChecklists(loadBrowserChecklistsStorage());
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load checklists.');
@@ -179,7 +173,7 @@ export function CardChecklistsView({
 
   useEffect(() => {
     void loadLists();
-  }, [loadLists]);
+  }, [loadLists, refreshRevision]);
 
   const activeChecklist = useMemo(
     () => checklists.find((c) => c.id === activeId) || null,
@@ -201,10 +195,11 @@ export function CardChecklistsView({
     });
   }, [activeChecklist, entrySearch, entryFilter]);
 
-  const parsedTablePreview = useMemo(
-    () => (tableText.trim() ? parseTabularChecklistText(tableText) : []),
-    [tableText]
+  const parsedTableResult = useMemo(
+    () => (tableText.trim() ? parseTabularChecklistWithMetadata(tableText, tableFilename || undefined) : null),
+    [tableText, tableFilename]
   );
+  const parsedTablePreview = parsedTableResult?.cards || [];
 
   const resetCreateModal = () => {
     setImportMode('bookmarklet');
@@ -219,6 +214,9 @@ export function CardChecklistsView({
     setShowHtmlPaste(false);
     setBookmarkletJson('');
     setTableText('');
+    setTableFilename('');
+    setMetaAutoFilled(false);
+    metaEditedRef.current = { title: false, publisher: false, sport: false, year: false };
     setTcgQuery('');
     setTcgSets([]);
     setTcgLoadingSet(null);
@@ -239,20 +237,23 @@ export function CardChecklistsView({
     sourceLabel: string,
     append = false
   ) => {
-    if (!append || !draftTitle.trim()) {
-      if (imported.title) setDraftTitle(imported.title);
+    if (!append) {
+      metaEditedRef.current = { title: false, publisher: false, sport: false, year: false };
+      setDraftTitle(imported.title || '');
+      setDraftPublisher(imported.publisher || '');
+      setDraftSport(imported.sport || '');
+      setDraftYear(imported.releaseYear ? String(imported.releaseYear) : '');
+      setDraftSeriesUrl(imported.seriesUrl || '');
+    } else {
+      if (!draftTitle.trim() && imported.title) setDraftTitle(imported.title);
+      if (!draftPublisher.trim() && imported.publisher) setDraftPublisher(imported.publisher);
+      if (!draftSport.trim() && imported.sport) setDraftSport(imported.sport);
+      if (!draftYear.trim() && imported.releaseYear) setDraftYear(String(imported.releaseYear));
+      if (!draftSeriesUrl.trim() && imported.seriesUrl) setDraftSeriesUrl(imported.seriesUrl);
     }
-    if (!append || !draftPublisher.trim()) {
-      if (imported.publisher) setDraftPublisher(imported.publisher);
-    }
-    if (!append || !draftSport.trim()) {
-      if (imported.sport) setDraftSport(imported.sport);
-    }
-    if (!append || !draftYear.trim()) {
-      if (imported.releaseYear) setDraftYear(String(imported.releaseYear));
-    }
-    if (!append || !draftSeriesUrl.trim()) {
-      if (imported.seriesUrl) setDraftSeriesUrl(imported.seriesUrl);
+
+    if (imported.title || imported.publisher || imported.sport || imported.releaseYear) {
+      setMetaAutoFilled(true);
     }
 
     if (append && draftEntries.length > 0) {
@@ -365,6 +366,30 @@ export function CardChecklistsView({
   }, [incomingTcdbChecklist]);
 
   // ---- 3. CSV / Browser Table Paste ----
+  const applyTabularMetadata = (
+    parsed: { title: string; publisher: string; sport: string; releaseYear: number },
+    overwriteAll: boolean
+  ) => {
+    let filledAny = false;
+    if ((overwriteAll || !metaEditedRef.current.title) && parsed.title) {
+      setDraftTitle(parsed.title);
+      filledAny = true;
+    }
+    if ((overwriteAll || !metaEditedRef.current.publisher) && parsed.publisher) {
+      setDraftPublisher(parsed.publisher);
+      filledAny = true;
+    }
+    if ((overwriteAll || !metaEditedRef.current.sport) && parsed.sport) {
+      setDraftSport(parsed.sport);
+      filledAny = true;
+    }
+    if ((overwriteAll || !metaEditedRef.current.year) && parsed.releaseYear) {
+      setDraftYear(String(parsed.releaseYear));
+      filledAny = true;
+    }
+    if (filledAny) setMetaAutoFilled(true);
+  };
+
   const handleCsvFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -375,13 +400,14 @@ export function CardChecklistsView({
     }
     try {
       const text = await file.text();
+      setTableFilename(file.name);
       setTableText(text);
-      if (!draftTitle.trim()) {
-        setDraftTitle(file.name.replace(/\.(csv|tsv|txt)$/i, '').replace(/[_-]+/g, ' ').trim());
-      }
-      const parsed = parseTabularChecklistText(text);
-      if (parsed.length > 0) {
-        setCreateMsg(`Parsed ${parsed.length} cards from ${file.name}.`);
+      if (draftEntries.length > 0) setDraftEntries([]);
+      metaEditedRef.current = { title: false, publisher: false, sport: false, year: false };
+      const parsed = parseTabularChecklistWithMetadata(text, file.name);
+      applyTabularMetadata(parsed, true);
+      if (parsed.cards.length > 0) {
+        setCreateMsg(`Parsed ${parsed.cards.length} cards from ${file.name}. Review fields below and save.`);
         setCreateErr('');
       } else {
         setCreateErr('No card rows could be detected in that file.');
@@ -487,22 +513,46 @@ export function CardChecklistsView({
         setChecklists((prev) => [created, ...prev]);
       } else {
         const listId = makeSafeId('chk');
-        const entries: CardChecklistEntry[] = finalEntries.map((d, i) => ({
-          id: makeSafeId('che'),
-          checklistId: listId,
-          cardNumber: d.cardNumber,
-          title: d.title,
-          player: d.player,
-          team: d.team,
-          notes: d.notes,
-          tcdbUrl: d.tcdbUrl,
-          frontImageUrl: d.frontImageUrl,
-          backImageUrl: d.backImageUrl,
-          estimatedValue: d.estimatedValue,
-          owned: false,
-          itemId: '',
-          sortOrder: i,
-        }));
+        const ownedCards = items.filter((i) => i.collectionType === 'cards' && i.status === 'owned');
+        const entries: CardChecklistEntry[] = finalEntries.map((d, i) => {
+          const baseEntry: CardChecklistEntry = {
+            id: makeSafeId('che'),
+            checklistId: listId,
+            cardNumber: d.cardNumber,
+            title: d.title,
+            player: d.player,
+            team: d.team,
+            notes: d.notes,
+            tcdbUrl: d.tcdbUrl,
+            frontImageUrl: d.frontImageUrl,
+            backImageUrl: d.backImageUrl,
+            estimatedValue: d.estimatedValue,
+            owned: false,
+            itemId: '',
+            sortOrder: i,
+          };
+          const matched = ownedCards.find((card) =>
+            doesCardMatchChecklistEntry(card, { title, seriesUrl: safeSeriesUrl }, baseEntry)
+          );
+          if (matched) {
+            baseEntry.owned = true;
+            baseEntry.itemId = matched.id;
+            if (matched.coverUrl && (!baseEntry.frontImageUrl || /tcdb\.com/i.test(baseEntry.frontImageUrl))) {
+              baseEntry.frontImageUrl = matched.coverUrl;
+            }
+            const mBack =
+              typeof matched.customFields?.backCoverUrl === 'string'
+                ? matched.customFields.backCoverUrl.trim()
+                : '';
+            if (mBack && (!baseEntry.backImageUrl || /tcdb\.com/i.test(baseEntry.backImageUrl))) {
+              baseEntry.backImageUrl = mBack;
+            }
+            if (matched.currentValue > 0 && baseEntry.estimatedValue <= 0) {
+              baseEntry.estimatedValue = matched.currentValue;
+            }
+          }
+          return baseEntry;
+        });
 
         created = {
           id: listId,
@@ -514,14 +564,14 @@ export function CardChecklistsView({
           sport: draftSport.trim(),
           releaseYear: Number(draftYear) || 0,
           totalCards: entries.length,
-          ownedCount: 0,
+          ownedCount: entries.filter((e) => e.owned).length,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           entries,
         };
         const nextLists = [created, ...checklists];
         setChecklists(nextLists);
-        saveBrowserChecklists(nextLists);
+        saveBrowserChecklistsStorage(nextLists);
       }
 
       setCreateOpen(false);
@@ -539,16 +589,7 @@ export function CardChecklistsView({
       const byId = items.find((i) => i.id === entry.itemId);
       if (byId) return byId;
     }
-    return items.find((i) => {
-      if (i.collectionType !== 'cards') return false;
-      if (entry.tcdbUrl && i.customFields?.tcdbUrl === entry.tcdbUrl) return true;
-      const sameSeries =
-        String(i.customFields?.series || '').trim().toLowerCase() === list.title.trim().toLowerCase();
-      const sameNum =
-        entry.cardNumber &&
-        String(i.customFields?.cardNumber || '').trim().toLowerCase() === entry.cardNumber.trim().toLowerCase();
-      return Boolean(sameSeries && sameNum);
-    });
+    return items.find((i) => doesCardMatchChecklistEntry(i, list, entry));
   };
 
   const persistEntryPatch = async (
@@ -587,7 +628,7 @@ export function CardChecklistsView({
           updatedAt: new Date().toISOString(),
         };
       });
-      if (!isSqlMode) saveBrowserChecklists(next);
+      if (!isSqlMode) saveBrowserChecklistsStorage(next);
       return next;
     });
   };
@@ -718,7 +759,7 @@ export function CardChecklistsView({
             updatedAt: new Date().toISOString(),
           };
         });
-        if (!isSqlMode) saveBrowserChecklists(next);
+        if (!isSqlMode) saveBrowserChecklistsStorage(next);
         return next;
       });
     } catch (err) {
@@ -780,7 +821,7 @@ export function CardChecklistsView({
       }
       setChecklists((prev) => {
         const next = prev.filter((c) => c.id !== list.id);
-        if (!isSqlMode) saveBrowserChecklists(next);
+        if (!isSqlMode) saveBrowserChecklistsStorage(next);
         return next;
       });
       if (activeId === list.id) setActiveId(null);
@@ -1457,11 +1498,16 @@ export function CardChecklistsView({
                   rows={6}
                   value={tableText}
                   onChange={(e) => {
-                    setTableText(e.target.value);
+                    const nextVal = e.target.value;
+                    setTableText(nextVal);
                     if (draftEntries.length > 0) setDraftEntries([]);
+                    if (nextVal.trim()) {
+                      const parsed = parseTabularChecklistWithMetadata(nextVal, tableFilename || undefined);
+                      applyTabularMetadata(parsed, false);
+                    }
                   }}
                   placeholder={
-                    'Card #, Player, Team, Notes\n1, Ken Griffey Jr., Seattle Mariners, RC\n25, Randy Johnson, Montreal Expos, RC\n— or paste tab-separated rows directly from any website or spreadsheet'
+                    '1989 Upper Deck Baseball Checklist\nCard #, Player, Team, Notes\n1, Ken Griffey Jr., Seattle Mariners, RC\n25, Randy Johnson, Montreal Expos, RC\n— or paste tab-separated rows directly from any website or spreadsheet'
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
                 />
@@ -1594,50 +1640,69 @@ export function CardChecklistsView({
             )}
 
             {/* Metadata Fields */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#98A2B3] mb-1">Checklist Title *</label>
-                <input
-                  type="text"
-                  required
-                  value={draftTitle}
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  placeholder="e.g. 1989 Upper Deck Baseball"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#98A2B3] mb-1">Manufacturer</label>
-                <input
-                  type="text"
-                  value={draftPublisher}
-                  onChange={(e) => setDraftPublisher(e.target.value)}
-                  placeholder="Topps, Panini, Upper Deck, Wizards…"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Category</label>
+            <div className="space-y-2.5">
+              {metaAutoFilled && (
+                <p className="text-[11px] text-[#98A2B3]">
+                  Auto-filled from import — edit any field below before saving.
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Checklist Title *</label>
                   <input
                     type="text"
-                    value={draftSport}
-                    onChange={(e) => setDraftSport(e.target.value)}
-                    placeholder="Baseball"
-                    className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                    required
+                    value={draftTitle}
+                    onChange={(e) => {
+                      metaEditedRef.current.title = true;
+                      setDraftTitle(e.target.value);
+                    }}
+                    placeholder="e.g. 1989 Upper Deck Baseball"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Year</label>
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1">Manufacturer</label>
                   <input
-                    type="number"
-                    min={0}
-                    max={2100}
-                    value={draftYear}
-                    onChange={(e) => setDraftYear(e.target.value)}
-                    placeholder="1989"
-                    className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                    type="text"
+                    value={draftPublisher}
+                    onChange={(e) => {
+                      metaEditedRef.current.publisher = true;
+                      setDraftPublisher(e.target.value);
+                    }}
+                    placeholder="Topps, Panini, Upper Deck, Wizards…"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
                   />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#98A2B3] mb-1">Category</label>
+                    <input
+                      type="text"
+                      value={draftSport}
+                      onChange={(e) => {
+                        metaEditedRef.current.sport = true;
+                        setDraftSport(e.target.value);
+                      }}
+                      placeholder="Baseball"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#98A2B3] mb-1">Year</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2100}
+                      value={draftYear}
+                      onChange={(e) => {
+                        metaEditedRef.current.year = true;
+                        setDraftYear(e.target.value);
+                      }}
+                      placeholder="1989"
+                      className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

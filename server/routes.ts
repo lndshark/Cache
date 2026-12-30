@@ -36,7 +36,8 @@ import {
   TcgProvider,
 } from './tcgApis.ts';
 
-const VALID_TYPES = new Set(['books', 'movies', 'comics', 'cards', 'music', 'games']);
+const ORDERED_COLLECTION_TYPES = ['books', 'movies', 'comics', 'cards', 'music', 'games'] as const;
+const VALID_TYPES = new Set<string>(ORDERED_COLLECTION_TYPES);
 const VALID_CONDITIONS = new Set(['mint', 'near_mint', 'very_good', 'good', 'fair', 'poor']);
 const VALID_STATUSES = new Set(['owned', 'wishlist', 'ordered', 'sold']);
 const VALID_CURRENCIES = new Set(['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY']);
@@ -403,7 +404,7 @@ export function createLocalSqlRouter(): Router {
           1,
           'grid',
           JSON.stringify(['openlibrary', 'googlebooks', 'itunes', 'musicbrainz']),
-          JSON.stringify(['books', 'movies', 'comics', 'music', 'games']),
+          JSON.stringify(ORDERED_COLLECTION_TYPES),
           now,
           now,
         ]
@@ -525,7 +526,7 @@ export function createLocalSqlRouter(): Router {
           body.enabledCollections
             .filter((t: unknown): t is string => typeof t === 'string' && VALID_TYPES.has(t))
         );
-        const ordered = ['books', 'movies', 'comics', 'music', 'games'].filter((t) => picked.has(t));
+        const ordered = ORDERED_COLLECTION_TYPES.filter((t) => picked.has(t));
         if (ordered.length === 0) {
           res.status(400).json({ error: 'At least one collection module must remain enabled.' });
           return;
@@ -596,7 +597,7 @@ export function createLocalSqlRouter(): Router {
       const rows = await db.all(
         `SELECT uid, username, email, display_name, family_id, role,
                 currency, backup_schedule, last_backup_at, encryption_enabled,
-                default_view, preferred_providers_json, created_at, updated_at
+                default_view, preferred_providers_json, enabled_collections_json, created_at, updated_at
          FROM users WHERE family_id = ? ORDER BY created_at ASC`,
         [req.localUser!.familyId]
       );
@@ -657,7 +658,7 @@ export function createLocalSqlRouter(): Router {
           1,
           'grid',
           JSON.stringify(['openlibrary', 'googlebooks', 'itunes', 'musicbrainz']),
-          JSON.stringify(req.localUser!.enabledCollections || ['books', 'movies', 'comics', 'music', 'games']),
+          JSON.stringify(req.localUser!.enabledCollections || ORDERED_COLLECTION_TYPES),
           now,
           now,
         ]
@@ -761,7 +762,7 @@ export function createLocalSqlRouter(): Router {
         db.all(
           `SELECT uid, username, email, display_name, family_id, role,
                   currency, backup_schedule, last_backup_at, encryption_enabled,
-                  default_view, preferred_providers_json, created_at, updated_at
+                  default_view, preferred_providers_json, enabled_collections_json, created_at, updated_at
            FROM users WHERE family_id = ? ORDER BY created_at ASC`,
           [fid]
         ),
@@ -972,11 +973,216 @@ export function createLocalSqlRouter(): Router {
     return row ? mapItemRow(row) : null;
   }
 
+  function extractTcdbCid(rawUrl: string): string {
+    const m = String(rawUrl || '').match(/cid[\/=](\d+)/i);
+    return m ? m[1] : '';
+  }
+
+  function extractTcdbSid(rawUrl: string): string {
+    const m = String(rawUrl || '').match(/sid[\/=](\d+)/i);
+    return m ? m[1] : '';
+  }
+
+  function normCardNum(raw: unknown): string {
+    return String(raw || '')
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '')
+      .toLowerCase();
+  }
+
+  function normSeriesName(raw: unknown): string {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/\s*[-–—]\s*checklist\s*$/i, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function normPlayerTokens(raw: unknown): string[] {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+  }
+
+  function playersOverlap(a: unknown, b: unknown): boolean {
+    const ta = normPlayerTokens(a);
+    const tb = normPlayerTokens(b);
+    if (ta.length === 0 || tb.length === 0) return false;
+    const setB = new Set(tb);
+    return ta.some((t) => setB.has(t));
+  }
+
+  function doesCardMatchChecklistEntry(
+    card: {
+      id: string;
+      title: string;
+      creator: string;
+      customFields: Record<string, string | number | boolean>;
+    },
+    checklist: { title: string; seriesUrl: string },
+    entry: {
+      itemId: string;
+      tcdbUrl: string;
+      cardNumber: string;
+      player: string;
+      title: string;
+    }
+  ): boolean {
+    if (entry.itemId && entry.itemId === card.id) return true;
+
+    const cardTcdbUrl = String(card.customFields?.tcdbUrl || '').trim();
+    const entryTcdbUrl = String(entry.tcdbUrl || '').trim();
+
+    // Tier 1: Exact TCDB Card ID (cid) or normalized TCDB URL
+    const cardCid = extractTcdbCid(cardTcdbUrl);
+    const entryCid = extractTcdbCid(entryTcdbUrl);
+    if (cardCid && entryCid && cardCid === entryCid) return true;
+    if (cardTcdbUrl && entryTcdbUrl) {
+      const normA = cardTcdbUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+      const normB = entryTcdbUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+      if (normA === normB) return true;
+    }
+
+    const cardNum = normCardNum(card.customFields?.cardNumber);
+    const entryNum = normCardNum(entry.cardNumber);
+    if (!cardNum || !entryNum || cardNum !== entryNum) return false;
+
+    // Tier 2: Same TCDB Set ID (sid) + matching card number
+    const cardSid = extractTcdbSid(cardTcdbUrl);
+    const listSid = extractTcdbSid(checklist.seriesUrl) || extractTcdbSid(entryTcdbUrl);
+    if (cardSid && listSid && cardSid === listSid) return true;
+
+    // Tier 3: Matching set/series title + matching card number
+    const cardSeries = normSeriesName(card.customFields?.series);
+    const listTitle = normSeriesName(checklist.title);
+    if (!cardSeries || !listTitle) return false;
+    if (cardSeries === listTitle) return true;
+
+    if (
+      cardSeries.length >= 6 &&
+      listTitle.length >= 6 &&
+      (cardSeries.includes(listTitle) || listTitle.includes(cardSeries))
+    ) {
+      return playersOverlap(card.creator || card.title, entry.player || entry.title);
+    }
+    return false;
+  }
+
+  async function syncSavedCardToChecklists(
+    db: Awaited<ReturnType<typeof storageManager.getAdapter>>,
+    familyId: string,
+    savedItem: ReturnType<typeof mapItemRow> | null
+  ): Promise<Array<{ checklistId: string; checklistTitle: string; entryId: string }>> {
+    if (!savedItem || savedItem.collectionType !== 'cards' || savedItem.status !== 'owned') {
+      return [];
+    }
+    const lists = await db.all<{ id: string; title: string; series_url: string }>(
+      'SELECT id, title, series_url FROM card_checklists WHERE family_id = ?',
+      [familyId]
+    );
+    if (lists.length === 0) return [];
+    const listById = new Map(
+      lists.map((l) => [
+        String(l.id),
+        { id: String(l.id), title: String(l.title || ''), seriesUrl: String(l.series_url || '') },
+      ])
+    );
+    const entries = await db.all<{
+      id: string;
+      checklist_id: string;
+      card_number: string;
+      title: string;
+      player: string;
+      tcdb_url: string;
+      front_image_url: string;
+      back_image_url: string;
+      estimated_value: number;
+      owned: number;
+      item_id: string;
+    }>('SELECT * FROM card_checklist_entries WHERE family_id = ?', [familyId]);
+
+    const cardBackUrl =
+      typeof savedItem.customFields?.backCoverUrl === 'string'
+        ? cleanCoverUrl(savedItem.customFields.backCoverUrl)
+        : '';
+    const cardFrontUrl = cleanCoverUrl(savedItem.coverUrl);
+    const now = new Date().toISOString();
+    const matched: Array<{ checklistId: string; checklistTitle: string; entryId: string }> = [];
+    const touchedLists = new Set<string>();
+
+    for (const row of entries) {
+      const checklistId = String(row.checklist_id);
+      const list = listById.get(checklistId);
+      if (!list) continue;
+
+      const isMatch = doesCardMatchChecklistEntry(
+        {
+          id: savedItem.id,
+          title: savedItem.title,
+          creator: savedItem.creator,
+          customFields: savedItem.customFields || {},
+        },
+        list,
+        {
+          itemId: String(row.item_id || ''),
+          tcdbUrl: String(row.tcdb_url || ''),
+          cardNumber: String(row.card_number || ''),
+          player: String(row.player || ''),
+          title: String(row.title || ''),
+        }
+      );
+      if (!isMatch) continue;
+
+      const wasOwned = Number(row.owned) === 1;
+      const existingFront = String(row.front_image_url || '');
+      const existingBack = String(row.back_image_url || '');
+      const existingVal = Number(row.estimated_value || 0);
+      const nextFront =
+        cardFrontUrl && (!existingFront || /tcdb\.com/i.test(existingFront))
+          ? cardFrontUrl
+          : existingFront;
+      const nextBack =
+        cardBackUrl && (!existingBack || /tcdb\.com/i.test(existingBack))
+          ? cardBackUrl
+          : existingBack;
+      const nextVal = savedItem.currentValue > 0 ? savedItem.currentValue : existingVal;
+
+      await db.run(
+        `UPDATE card_checklist_entries
+         SET owned = 1, item_id = ?, front_image_url = ?, back_image_url = ?, estimated_value = ?
+         WHERE id = ? AND checklist_id = ? AND family_id = ?`,
+        [savedItem.id, nextFront, nextBack, nextVal, String(row.id), checklistId, familyId]
+      );
+      touchedLists.add(checklistId);
+      if (!wasOwned) {
+        matched.push({
+          checklistId,
+          checklistTitle: list.title,
+          entryId: String(row.id),
+        });
+      }
+    }
+
+    for (const cid of touchedLists) {
+      await db.run('UPDATE card_checklists SET updated_at = ? WHERE id = ? AND family_id = ?', [
+        now,
+        cid,
+        familyId,
+      ]);
+    }
+    return matched;
+  }
+
   router.post('/local/items', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
     try {
       const db = await storageManager.getAdapter();
       const saved = await insertOrUpdateItem(db, req.localUser!.familyId, req.localUser!.uid, req.body || {}, true);
-      res.status(201).json({ item: saved });
+      const matchedChecklists = await syncSavedCardToChecklists(db, req.localUser!.familyId, saved).catch(() => []);
+      res.status(201).json({ item: saved, matchedChecklists });
     } catch {
       res.status(500).json({ error: 'Unable to save item.' });
     }
@@ -1002,7 +1208,8 @@ export function createLocalSqlRouter(): Router {
         res.status(404).json({ error: 'Item not found.' });
         return;
       }
-      res.json({ item: saved });
+      const matchedChecklists = await syncSavedCardToChecklists(db, req.localUser!.familyId, saved).catch(() => []);
+      res.json({ item: saved, matchedChecklists });
     } catch {
       res.status(500).json({ error: 'Unable to update item.' });
     }
@@ -1789,6 +1996,13 @@ export function createLocalSqlRouter(): Router {
         [checklistId, familyId, ownerId, title, seriesUrl, publisher, sport, releaseYear, rawEntries.length, now, now]
       );
 
+      // Load existing owned cards so newly created checklists automatically check off already-owned cards
+      const existingCardRows = await db.all(
+        `SELECT * FROM items WHERE family_id = ? AND collection_type = 'cards' AND status = 'owned'`,
+        [familyId]
+      );
+      const existingOwnedCards = existingCardRows.map(mapItemRow);
+
       const savedEntries = [];
       for (let i = 0; i < rawEntries.length; i++) {
         const e = rawEntries[i] || {};
@@ -1806,11 +2020,43 @@ export function createLocalSqlRouter(): Router {
             tcdbUrl = '';
           }
         }
-        const frontImageUrl = cleanCoverUrl(e.frontImageUrl);
-        const backImageUrl = cleanCoverUrl(e.backImageUrl);
-        const estimatedValue = cleanNum(e.estimatedValue, 0, 10_000_000, 0);
-        const owned = e.owned === true ? 1 : 0;
-        const itemId = cleanId(e.itemId);
+        let frontImageUrl = cleanCoverUrl(e.frontImageUrl);
+        let backImageUrl = cleanCoverUrl(e.backImageUrl);
+        let estimatedValue = cleanNum(e.estimatedValue, 0, 10_000_000, 0);
+        let owned = e.owned === true ? 1 : 0;
+        let itemId = cleanId(e.itemId);
+
+        if (owned === 0 && existingOwnedCards.length > 0) {
+          const match = existingOwnedCards.find((card) =>
+            doesCardMatchChecklistEntry(
+              {
+                id: card.id,
+                title: card.title,
+                creator: card.creator,
+                customFields: card.customFields || {},
+              },
+              { title, seriesUrl },
+              { itemId, tcdbUrl, cardNumber, player, title: entryTitle }
+            )
+          );
+          if (match) {
+            owned = 1;
+            itemId = match.id;
+            if (match.coverUrl && (!frontImageUrl || /tcdb\.com/i.test(frontImageUrl))) {
+              frontImageUrl = cleanCoverUrl(match.coverUrl);
+            }
+            const matchBack =
+              typeof match.customFields?.backCoverUrl === 'string'
+                ? cleanCoverUrl(match.customFields.backCoverUrl)
+                : '';
+            if (matchBack && (!backImageUrl || /tcdb\.com/i.test(backImageUrl))) {
+              backImageUrl = matchBack;
+            }
+            if (match.currentValue > 0 && estimatedValue <= 0) {
+              estimatedValue = match.currentValue;
+            }
+          }
+        }
 
         await db.run(
           `INSERT INTO card_checklist_entries (

@@ -859,7 +859,7 @@ async function startServer() {
         {
           id: 'ebay_client_id',
           name: 'eBay Browse API (Client ID)',
-          collections: ['books', 'movies', 'comics', 'music', 'games'],
+          collections: ['books', 'movies', 'comics', 'cards', 'music', 'games'],
           requiresKey: true,
           configured: ebayClientId.configured,
           keySource: ebayClientId.source,
@@ -870,7 +870,7 @@ async function startServer() {
         {
           id: 'ebay_client_secret',
           name: 'eBay Browse API (Client Secret)',
-          collections: ['books', 'movies', 'comics', 'music', 'games'],
+          collections: ['books', 'movies', 'comics', 'cards', 'music', 'games'],
           requiresKey: true,
           configured: ebayClientSecret.configured,
           keySource: ebayClientSecret.source,

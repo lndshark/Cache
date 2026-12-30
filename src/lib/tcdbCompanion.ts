@@ -5,8 +5,9 @@
  *
  * The companion activates automatically on tcdb.com ViewCard.cfm and Checklist.cfm
  * pages, captures front & back card images locally via same-origin canvas, and pushes
- * the card or checklist straight into Cache with one click via an origin-locked
- * postMessage handshake (plus 1-click Copy and Save .json fallbacks).
+ * the card or checklist directly into your ALREADY-OPEN Cache tab (zero new window,
+ * zero re-login) via Tampermonkey GM storage or chrome.storage.local, with Copy JSON
+ * and Save .json fallbacks.
  */
 
 export function normalizeCacheAppUrl(raw?: string): string {
@@ -27,6 +28,80 @@ export function normalizeCacheAppUrl(raw?: string): string {
   }
 }
 
+/**
+ * Converts a normalized Cache URL into a valid Chrome MV3 / Tampermonkey match pattern.
+ * Ports must be stripped because browser match patterns do not allow explicit port numbers.
+ */
+export function toBrowserMatchPattern(cacheAppUrl: string): string {
+  const safe = normalizeCacheAppUrl(cacheAppUrl);
+  const u = new URL(safe);
+  return `${u.protocol}//${u.hostname}/*`;
+}
+
+/**
+ * Tiny bridge script that runs inside the already-open Cache tab (including inside iframes)
+ * to receive payloads sent from tcdb.com without opening a new window or forcing a re-login.
+ */
+export function buildChromeCacheBridgeScript(cacheAppUrl: string): string {
+  const safeOrigin = new URL(normalizeCacheAppUrl(cacheAppUrl)).origin;
+  const serializedOrigin = JSON.stringify(safeOrigin);
+
+  return `(function () {
+  'use strict';
+
+  var CACHE_ORIGIN = ${serializedOrigin};
+  if (location.origin !== CACHE_ORIGIN) return;
+  if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return;
+
+  var TRANSFER_KEY = 'cache_tcdb_transfer';
+  var ACK_KEY = 'cache_tcdb_ack';
+  var lastDeliveredId = null;
+
+  function deliverTransfer(transfer) {
+    if (!transfer || !transfer.id || !transfer.payload) return;
+    if (transfer.id === lastDeliveredId) return;
+    // Ignore stale transfers older than 60s
+    if (typeof transfer.ts === 'number' && Date.now() - transfer.ts > 60000) return;
+    lastDeliveredId = transfer.id;
+    window.postMessage(
+      {
+        type: 'CACHE_TCDB_PAYLOAD',
+        id: transfer.id,
+        payload: transfer.payload,
+        via: 'extension-bridge',
+      },
+      CACHE_ORIGIN
+    );
+  }
+
+  window.addEventListener('message', function (ev) {
+    if (ev.origin !== CACHE_ORIGIN || ev.source !== window) return;
+    if (!ev.data || ev.data.type !== 'CACHE_TCDB_BRIDGE_ACK' || !ev.data.id) return;
+    try {
+      chrome.storage.local.set({
+        [ACK_KEY]: { id: ev.data.id, ts: Date.now() },
+      });
+      chrome.storage.local.remove(TRANSFER_KEY);
+    } catch (e) {}
+  });
+
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== 'local' || !changes[TRANSFER_KEY]) return;
+    deliverTransfer(changes[TRANSFER_KEY].newValue);
+  });
+
+  // Also check once on boot in case a card was queued right before Cache opened
+  try {
+    chrome.storage.local.get(TRANSFER_KEY, function (res) {
+      if (res && res[TRANSFER_KEY]) {
+        deliverTransfer(res[TRANSFER_KEY]);
+      }
+    });
+  } catch (e) {}
+})();
+`;
+}
+
 export function buildTcdbCompanionScript(
   cacheAppUrl: string,
   mode: 'userscript' | 'extension'
@@ -37,11 +112,200 @@ export function buildTcdbCompanionScript(
   const serializedOrigin = JSON.stringify(safeOrigin);
   const isUserscript = mode === 'userscript';
 
+  const userscriptCacheBranch = isUserscript
+    ? `
+  // ---- Mode A (Userscript running inside your already-open Cache tab) ----
+  if (location.origin === CACHE_ORIGIN) {
+    var PAGE_WIN = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    var TRANSFER_KEY = 'cache_tcdb_transfer';
+    var ACK_KEY = 'cache_tcdb_ack';
+    var lastDeliveredId = null;
+
+    function parseStored(raw) {
+      if (!raw) return null;
+      if (typeof raw === 'object') return raw;
+      try { return JSON.parse(raw); } catch (e) { return null; }
+    }
+
+    function deliverTransfer(raw) {
+      var transfer = parseStored(raw);
+      if (!transfer || !transfer.id || !transfer.payload) return;
+      if (transfer.id === lastDeliveredId) return;
+      if (typeof transfer.ts === 'number' && Date.now() - transfer.ts > 60000) return;
+      lastDeliveredId = transfer.id;
+      PAGE_WIN.postMessage(
+        {
+          type: 'CACHE_TCDB_PAYLOAD',
+          id: transfer.id,
+          payload: transfer.payload,
+          via: 'userscript-bridge',
+        },
+        CACHE_ORIGIN
+      );
+    }
+
+    PAGE_WIN.addEventListener('message', function (ev) {
+      if (ev.origin !== CACHE_ORIGIN) return;
+      if (ev.source !== window && ev.source !== PAGE_WIN) return;
+      if (!ev.data || ev.data.type !== 'CACHE_TCDB_BRIDGE_ACK' || !ev.data.id) return;
+      try {
+        if (typeof GM_setValue === 'function') {
+          GM_setValue(ACK_KEY, JSON.stringify({ id: ev.data.id, ts: Date.now() }));
+          GM_setValue(TRANSFER_KEY, '');
+        }
+      } catch (e) {}
+    });
+
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(TRANSFER_KEY, function (_name, _oldVal, newVal) {
+        deliverTransfer(newVal);
+      });
+    } else if (typeof GM_getValue === 'function') {
+      setInterval(function () {
+        deliverTransfer(GM_getValue(TRANSFER_KEY, ''));
+      }, 600);
+    }
+
+    if (typeof GM_getValue === 'function') {
+      setTimeout(function () {
+        deliverTransfer(GM_getValue(TRANSFER_KEY, ''));
+      }, 250);
+    }
+    return;
+  }
+`
+    : '';
+
+  const directSendHelpers = isUserscript
+    ? `
+  var TRANSFER_KEY = 'cache_tcdb_transfer';
+  var ACK_KEY = 'cache_tcdb_ack';
+  var ackWaiters = {};
+
+  function handleAckRaw(raw) {
+    if (!raw) return;
+    var parsed = raw;
+    if (typeof raw === 'string') {
+      try { parsed = JSON.parse(raw); } catch (e) { return; }
+    }
+    if (parsed && parsed.id && ackWaiters[parsed.id]) {
+      var fn = ackWaiters[parsed.id];
+      delete ackWaiters[parsed.id];
+      fn();
+    }
+  }
+
+  if (typeof GM_addValueChangeListener === 'function') {
+    GM_addValueChangeListener(ACK_KEY, function (_name, _oldVal, newVal) {
+      handleAckRaw(newVal);
+    });
+  }
+
+  function pushToOpenCacheTab(payload, onAck, onNoOpenTab) {
+    if (typeof GM_setValue !== 'function') {
+      onNoOpenTab();
+      return;
+    }
+    var id = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
+    var settled = false;
+    var pollTimer = null;
+
+    function finishAck() {
+      if (settled) return;
+      settled = true;
+      delete ackWaiters[id];
+      if (pollTimer) clearInterval(pollTimer);
+      clearTimeout(timeoutId);
+      onAck();
+    }
+
+    ackWaiters[id] = finishAck;
+
+    var timeoutId = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      delete ackWaiters[id];
+      if (pollTimer) clearInterval(pollTimer);
+      onNoOpenTab();
+    }, 900);
+
+    if (typeof GM_addValueChangeListener !== 'function' && typeof GM_getValue === 'function') {
+      pollTimer = setInterval(function () {
+        handleAckRaw(GM_getValue(ACK_KEY, ''));
+      }, 150);
+    }
+
+    try {
+      GM_setValue(TRANSFER_KEY, JSON.stringify({ id: id, ts: Date.now(), payload: payload }));
+    } catch (e) {
+      clearTimeout(timeoutId);
+      if (pollTimer) clearInterval(pollTimer);
+      delete ackWaiters[id];
+      onNoOpenTab();
+    }
+  }
+`
+    : `
+  var TRANSFER_KEY = 'cache_tcdb_transfer';
+  var ACK_KEY = 'cache_tcdb_ack';
+  var ackWaiters = {};
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(function (changes, area) {
+      if (area !== 'local' || !changes[ACK_KEY]) return;
+      var val = changes[ACK_KEY].newValue;
+      if (val && val.id && ackWaiters[val.id]) {
+        var fn = ackWaiters[val.id];
+        delete ackWaiters[val.id];
+        fn();
+      }
+    });
+  }
+
+  function pushToOpenCacheTab(payload, onAck, onNoOpenTab) {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+      onNoOpenTab();
+      return;
+    }
+    var id = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
+    var settled = false;
+
+    function finishAck() {
+      if (settled) return;
+      settled = true;
+      delete ackWaiters[id];
+      clearTimeout(timeoutId);
+      onAck();
+    }
+
+    ackWaiters[id] = finishAck;
+
+    var timeoutId = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      delete ackWaiters[id];
+      onNoOpenTab();
+    }, 900);
+
+    try {
+      chrome.storage.local.set({
+        [TRANSFER_KEY]: { id: id, ts: Date.now(), payload: payload },
+      });
+    } catch (e) {
+      clearTimeout(timeoutId);
+      delete ackWaiters[id];
+      onNoOpenTab();
+    }
+  }
+`;
+
   return `(function () {
   'use strict';
 
   var CACHE_APP_URL = ${serializedAppUrl};
   var CACHE_ORIGIN = ${serializedOrigin};
+${userscriptCacheBranch}
+  // ---- Mode B (Running on tcdb.com card / checklist pages) ----
   var HOST = location.hostname.toLowerCase();
   if (HOST !== 'tcdb.com' && HOST !== 'www.tcdb.com') return;
 
@@ -58,7 +322,7 @@ export function buildTcdbCompanionScript(
   var bridgeTimers = [];
   var latestPayload = null;
   var latestFileName = 'cache-tcdb.json';
-
+${directSendHelpers}
   function txt(el) {
     return el ? (el.textContent || '').replace(/\\s+/g, ' ').trim() : '';
   }
@@ -414,10 +678,100 @@ ${
       });
     });
 
-    var title = (txt(document.querySelector('h1')) || document.title || 'TCDB Checklist')
-      .replace(/\\s*\\|\\s*Trading Card Database.*$/i, '')
-      .replace(/\\s*-?\\s*Checklist\\s*$/i, '')
-      .trim();
+    function cleanHeading(s) {
+      return (s || '')
+        .replace(/\\s*\\|\\s*Trading Card Database.*$/i, '')
+        .replace(/\\s*-\\s*TCDB.*$/i, '')
+        .replace(/\\s*[-\\u2013\\u2014|:]\\s*Checklist\\b.*$/i, '')
+        .replace(/\\s*\\bChecklist\\s*$/i, '')
+        .replace(/\\s*[-\\u2013\\u2014|]\\s*Page\\s+\\d+(?:\\s+of\\s+\\d+)?\\s*$/i, '')
+        .replace(/^[-\\u2013\\u2014|:\\s]+|[-\\u2013\\u2014|:\\s]+$/g, '')
+        .replace(/\\s+/g, ' ')
+        .trim();
+    }
+    function isGenericHeading(s) {
+      var low = (s || '').toLowerCase();
+      if (!low || low.length < 3) return true;
+      return /^(trading card database|tcdb|tcdb checklist|checklist|baseball|basketball|football|hockey|soccer|wrestling|mma|racing|tennis|golf|gaming|non-sport|multi-sport)$/.test(low);
+    }
+
+    var ogTitleEl = document.querySelector('meta[property="og:title"]');
+    var headingCandidates = [
+      txt(document.querySelector('h1')),
+      ogTitleEl ? ogTitleEl.getAttribute('content') || '' : '',
+      document.title || '',
+      txt(document.querySelector('h2')),
+    ];
+    var bc = document.querySelector('.breadcrumb, nav[aria-label*="breadcrumb" i]');
+    if (bc) {
+      var bcLinks = bc.querySelectorAll('a');
+      if (bcLinks.length > 0) {
+        headingCandidates.push(txt(bcLinks[bcLinks.length - 1]));
+      }
+    }
+    var title = '';
+    for (var hi = 0; hi < headingCandidates.length; hi++) {
+      var cand = cleanHeading(headingCandidates[hi]);
+      if (cand && !isGenericHeading(cand)) {
+        title = cand;
+        break;
+      }
+    }
+    if (!title) {
+      title = cleanHeading(headingCandidates[0] || document.title) || 'TCDB Checklist';
+    }
+
+    var sport = '';
+    var releaseYear = 0;
+    var publisher = '';
+
+    if (bc) {
+      var spAnchor = bc.querySelector('a[href*="/sp/"]');
+      if (spAnchor) {
+        var spM = (spAnchor.getAttribute('href') || '').match(/\\/sp\\/([^/?#]+)/i);
+        if (spM && spM[1]) {
+          try { sport = decodeURIComponent(spM[1]); } catch (e) { sport = spM[1]; }
+        }
+      }
+      var yrAnchor = bc.querySelector('a[href*="/Year/"]');
+      if (yrAnchor) {
+        var yrM = (yrAnchor.getAttribute('href') || '').match(/\\/Year\\/(18[6-9]\\d|19\\d{2}|20[0-3]\\d)\\b/i);
+        if (yrM && yrM[1]) releaseYear = parseInt(yrM[1], 10) || 0;
+      }
+    }
+
+    if (!sport) {
+      for (var ci = 0; ci < cards.length; ci++) {
+        var imUrl = cards[ci].frontImageUrl || cards[ci].backImageUrl || '';
+        var imM = imUrl.match(/\\/Images\\/Cards\\/([A-Za-z0-9\\-_]+)\\//i);
+        if (imM && imM[1]) {
+          sport = imM[1];
+          break;
+        }
+      }
+    }
+    if (!sport) {
+      Array.prototype.some.call(document.images || [], function (im) {
+        var src = im.currentSrc || im.src || '';
+        var m = src.match(/\\/Images\\/Cards\\/([A-Za-z0-9\\-_]+)\\//i);
+        if (m && m[1]) {
+          sport = m[1];
+          return true;
+        }
+        return false;
+      });
+    }
+
+    if (!releaseYear) {
+      var titleYr = title.match(/\\b(18[6-9]\\d|19\\d{2}|20[0-3]\\d)\\b/);
+      if (titleYr && titleYr[1]) releaseYear = parseInt(titleYr[1], 10) || 0;
+    }
+
+    var bodyHead = (document.body ? document.body.innerText : '').slice(0, 3500);
+    var pubMatch = bodyHead.match(/(?:Manufacturer|Company|Publisher|Brand)\\s*:\\s*([A-Za-z0-9&'.\\- ]{2,45})(?:\\n|$)/i);
+    if (pubMatch && pubMatch[1]) {
+      publisher = pubMatch[1].trim();
+    }
 
     return Promise.resolve({
       fileName: 'cache-tcdb-checklist.json',
@@ -429,6 +783,9 @@ ${
         checklist: {
           title: title || 'TCDB Checklist',
           seriesUrl: location.href,
+          publisher: publisher || undefined,
+          sport: sport || undefined,
+          releaseYear: releaseYear || undefined,
           cards: cards,
         },
       },
@@ -453,7 +810,7 @@ ${
 
     var box = document.createElement('div');
     box.style.cssText =
-      'width:290px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 13px;box-shadow:0 12px 32px rgba(0,0,0,0.55);';
+      'width:295px;background:#151920;color:#F1F3F5;border:1px solid #D99B26;border-radius:12px;padding:12px 13px;box-shadow:0 12px 32px rgba(0,0,0,0.55);';
 
     var header = document.createElement('div');
     header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;';
@@ -497,6 +854,12 @@ ${
     primaryBtn.style.cssText =
       'width:100%;padding:8px 12px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px/1.2 system-ui,sans-serif;cursor:pointer;margin-bottom:6px;';
 
+    var openTabBtn = document.createElement('button');
+    openTabBtn.type = 'button';
+    openTabBtn.textContent = 'Open Cache Tab';
+    openTabBtn.style.cssText =
+      'display:none;width:100%;padding:7px 10px;border-radius:8px;border:1px solid #D99B26;background:#1C212A;color:#F1F3F5;font:600 11px/1.2 system-ui,sans-serif;cursor:pointer;margin-bottom:6px;';
+
     var subRow = document.createElement('div');
     subRow.style.cssText = 'display:flex;gap:6px;';
 
@@ -519,6 +882,7 @@ ${
     box.appendChild(titleEl);
     box.appendChild(statusEl);
     box.appendChild(primaryBtn);
+    box.appendChild(openTabBtn);
     box.appendChild(subRow);
 
     function syncVisibility() {
@@ -533,6 +897,7 @@ ${
     function refreshData() {
       primaryBtn.disabled = true;
       primaryBtn.style.opacity = '0.6';
+      openTabBtn.style.display = 'none';
       statusEl.textContent = IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...';
       var runner = IS_CARD ? extractCardPayload() : extractChecklistPayload();
       return runner.then(function (res) {
@@ -567,46 +932,62 @@ ${
 
     rescanBtn.onclick = function () { refreshData(); };
 
+    function openCacheWindowFallback() {
+      if (!latestPayload) return;
+      clearBridgeTimers();
+      pendingSend = {
+        payload: latestPayload,
+        onAck: function () {
+          statusEl.textContent = 'Sent to Cache!';
+          statusEl.style.color = '#34D399';
+          primaryBtn.textContent = 'Sent ✓ (Send Again)';
+          openTabBtn.style.display = 'none';
+        },
+      };
+      var w = window.open(CACHE_APP_URL + '/?tcdb_import=1', 'cache_tcdb_bridge');
+      if (!w) {
+        pendingSend = null;
+        statusEl.textContent = 'Popup blocked — already copied! Switch to Cache & click Paste.';
+        statusEl.style.color = '#D99B26';
+        return;
+      }
+      bridgeWin = w;
+      try { bridgeWin.focus(); } catch (e) {}
+      statusEl.textContent = 'Opened Cache tab...';
+      statusEl.style.color = '#D99B26';
+      [250, 800, 1800, 3500].forEach(function (ms) {
+        bridgeTimers.push(setTimeout(postPayloadToCache, ms));
+      });
+    }
+
+    openTabBtn.onclick = openCacheWindowFallback;
+
     primaryBtn.onclick = function () {
       var ensure = latestPayload ? Promise.resolve() : refreshData();
       ensure.then(function () {
         if (!latestPayload) return;
         var jsonStr = JSON.stringify(latestPayload);
-        // Copy to clipboard in parallel as an effortless fallback
+        // Always copy to clipboard silently as a zero-effort backup
         copyString(jsonStr);
 
-        clearBridgeTimers();
-        pendingSend = {
-          payload: latestPayload,
-          onAck: function () {
-            statusEl.textContent = 'Sent to Cache!';
+        openTabBtn.style.display = 'none';
+        statusEl.textContent = 'Sending to your open Cache tab...';
+        statusEl.style.color = '#D99B26';
+
+        // Primary path: push straight into the already-open Cache tab (no new window, no re-login!)
+        pushToOpenCacheTab(
+          latestPayload,
+          function () {
+            statusEl.textContent = 'Sent to open Cache tab! Switch tabs to review & save.';
             statusEl.style.color = '#34D399';
             primaryBtn.textContent = 'Sent ✓ (Send Again)';
           },
-        };
-
-        var targetUrl = CACHE_APP_URL + '/?tcdb_import=1';
-        var w = window.open(targetUrl, 'cache_tcdb_bridge');
-        if (!w) {
-          pendingSend = null;
-          statusEl.textContent = 'Popup blocked — copied to clipboard! Click Paste in Cache.';
-          statusEl.style.color = '#D99B26';
-          return;
-        }
-        bridgeWin = w;
-        try { bridgeWin.focus(); } catch (e) {}
-        statusEl.textContent = 'Sending to Cache... (also copied to clipboard)';
-        statusEl.style.color = '#D99B26';
-
-        [250, 800, 1800, 3500].forEach(function (ms) {
-          bridgeTimers.push(setTimeout(postPayloadToCache, ms));
-        });
-        bridgeTimers.push(setTimeout(function () {
-          if (pendingSend) {
-            pendingSend = null;
-            statusEl.textContent = 'Opened Cache (copied to clipboard as backup).';
+          function () {
+            statusEl.textContent = 'No open Cache tab found — copied to clipboard (or open Cache below).';
+            statusEl.style.color = '#D99B26';
+            openTabBtn.style.display = 'block';
           }
-        }, 12000));
+        );
       });
     };
 
@@ -638,7 +1019,6 @@ ${
     document.body.appendChild(root);
     syncVisibility();
 
-    // Give TCDB images a moment if still finishing load, then scan automatically
     refreshData();
     if (IS_CARD) {
       window.addEventListener('load', function () { refreshData(); }, { once: true });
@@ -656,16 +1036,22 @@ ${
 
 export function buildTcdbUserscript(cacheAppUrl: string): string {
   const safeUrl = normalizeCacheAppUrl(cacheAppUrl);
+  const cacheMatch = toBrowserMatchPattern(safeUrl);
   const header = `// ==UserScript==
 // @name         Cache — TCDB Card & Checklist Importer
 // @namespace    cache-collection-manager
-// @version      1.0.0
-// @description  Opens a floating Cache bar on tcdb.com card and checklist pages for 1-click Send to Cache with local front & back scan capture.
+// @version      1.1.1
+// @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
 // @match        https://www.tcdb.com/ViewCard.cfm*
 // @match        https://tcdb.com/ViewCard.cfm*
 // @match        https://www.tcdb.com/Checklist.cfm*
 // @match        https://tcdb.com/Checklist.cfm*
+// @match        ${cacheMatch}
 // @grant        GM_setClipboard
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addValueChangeListener
+// @grant        unsafeWindow
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -676,13 +1062,15 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
 
 export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: string; content: string }> {
   const safeUrl = normalizeCacheAppUrl(cacheAppUrl);
+  const cacheMatch = toBrowserMatchPattern(safeUrl);
   const manifest = JSON.stringify(
     {
       manifest_version: 3,
       name: 'Cache TCDB Importer',
-      version: '1.0.0',
+      version: '1.1.1',
       description:
-        'Adds a floating Cache import panel to tcdb.com card and checklist pages for 1-click Send to Cache with front & back image capture.',
+        'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
+      permissions: ['storage'],
       content_scripts: [
         {
           matches: [
@@ -694,30 +1082,36 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
           js: ['content.js'],
           run_at: 'document_idle',
         },
+        {
+          matches: [cacheMatch],
+          js: ['cache-bridge.js'],
+          run_at: 'document_start',
+          all_frames: true,
+        },
       ],
     },
     null,
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer (Chrome / Edge / Brave Extension)
+  const readme = `Cache — TCDB Card & Checklist Importer v1.1.1 (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
-Quick 3-step install:
+Quick 3-step install (or update):
 1. Unzip this archive so you have the "cache-tcdb-extension" folder.
 2. Open chrome://extensions (or edge://extensions / brave://extensions) and turn ON "Developer mode" (top-right).
-3. Click "Load unpacked" and select the "cache-tcdb-extension" folder.
+3. Click "Load unpacked" and select the "cache-tcdb-extension" folder (if updating, remove the old version first or replace the files and click Reload).
 
 How to use:
+- Keep Cache open and signed in in one browser tab.
 - Visit any card (ViewCard.cfm) or set checklist (Checklist.cfm) on tcdb.com.
-- The floating Cache bar opens automatically in the bottom-right corner and captures front & back card scans.
-- Click "Send to Cache" to open/focus Cache with the card or checklist pre-filled automatically.
-- Or click "Copy JSON" / "Save .json" anytime.
+- Click "Send to Cache" on the floating Cache bar — it pushes the card (and front/back images) directly into your ALREADY-OPEN Cache tab without opening a new window or asking you to log in again.
 `;
 
   return [
     { name: 'cache-tcdb-extension/manifest.json', content: manifest },
     { name: 'cache-tcdb-extension/content.js', content: buildTcdbCompanionScript(safeUrl, 'extension') },
+    { name: 'cache-tcdb-extension/cache-bridge.js', content: buildChromeCacheBridgeScript(safeUrl) },
     { name: 'cache-tcdb-extension/README.txt', content: readme },
   ];
 }
@@ -756,44 +1150,42 @@ export function buildUncompressedZip(files: Array<{ name: string; content: strin
     const crc = crc32(dataBytes);
     const size = dataBytes.length;
 
-    // Local file header (30 bytes + name)
     const localHeader = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true); // Local header signature
-    lv.setUint16(4, 20, true); // Version needed (2.0)
-    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
-    lv.setUint16(8, 0, true); // Compression: 0 (STORE)
-    lv.setUint16(10, 0, true); // Mod time
-    lv.setUint16(12, 0x5421, true); // Mod date
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, size, true);
     lv.setUint32(22, size, true);
     lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true); // Extra length
+    lv.setUint16(28, 0, true);
     localHeader.set(nameBytes, 30);
 
     localParts.push(localHeader, dataBytes);
 
-    // Central directory header (46 bytes + name)
     const centralHeader = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(centralHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true); // Central dir signature
-    cv.setUint16(4, 20, true); // Version made by
-    cv.setUint16(6, 20, true); // Version needed
-    cv.setUint16(8, 0x0800, true); // UTF-8 flag
-    cv.setUint16(10, 0, true); // STORE
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
     cv.setUint16(12, 0, true);
     cv.setUint16(14, 0x5421, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, size, true);
     cv.setUint32(24, size, true);
     cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true); // Extra len
-    cv.setUint16(32, 0, true); // Comment len
-    cv.setUint16(34, 0, true); // Disk start
-    cv.setUint16(36, 0, true); // Internal attrs
-    cv.setUint32(38, 0, true); // External attrs
-    cv.setUint32(42, offset, true); // Relative offset of local header
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
     centralHeader.set(nameBytes, 46);
 
     centralParts.push(centralHeader);
@@ -802,7 +1194,6 @@ export function buildUncompressedZip(files: Array<{ name: string; content: strin
 
   const centralSize = centralParts.reduce((sum, p) => sum + p.length, 0);
 
-  // End of central directory record (22 bytes)
   const eocd = new Uint8Array(22);
   const ev = new DataView(eocd.buffer);
   ev.setUint32(0, 0x06054b50, true);

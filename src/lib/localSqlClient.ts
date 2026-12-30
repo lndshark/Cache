@@ -222,14 +222,23 @@ export async function deleteLocalUser(uid: string): Promise<void> {
 export async function saveLocalSqlItem(
   item: CollectionItem,
   isNew: boolean,
-  valuationSource?: string
+  valuationSource?: string,
+  onMatchedChecklists?: (
+    matches: Array<{ checklistId: string; checklistTitle: string; entryId: string }>
+  ) => void
 ): Promise<CollectionItem> {
   const url = isNew ? '/api/local/items' : `/api/local/items/${encodeURIComponent(item.id)}`;
   const body = valuationSource ? { ...item, valuationSource } : item;
-  const res = await apiJson<{ item: CollectionItem }>(url, {
+  const res = await apiJson<{
+    item: CollectionItem;
+    matchedChecklists?: Array<{ checklistId: string; checklistTitle: string; entryId: string }>;
+  }>(url, {
     method: isNew ? 'POST' : 'PUT',
     body: JSON.stringify(body),
   });
+  if (Array.isArray(res.matchedChecklists) && res.matchedChecklists.length > 0) {
+    onMatchedChecklists?.(res.matchedChecklists);
+  }
   return res.item;
 }
 

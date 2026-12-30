@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, LayoutGrid, List } from 'lucide-react';
 import { CollectionItem, CurrencyCode, formatMoney } from '../types';
-import { CoverArtwork } from './CoverArtwork';
+import { FlippableCardArtwork } from './FlippableCardArtwork';
 
 export type CardGroupMode = 'none' | 'set' | 'category' | 'publisher' | 'checklists';
 
@@ -137,26 +137,31 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
                 {isOpen && (
                   <div className="p-4 pt-1 border-t border-[#252B36]/60 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
                     {group.items.map((card) => (
-                      <button
+                      <div
                         key={card.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onSelectItem(card)}
-                        className="group text-left space-y-1.5 cursor-pointer"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectItem(card);
+                          }
+                        }}
+                        className="group text-left space-y-1.5 cursor-pointer focus:outline-none"
                       >
                         <div className="rounded-lg overflow-hidden border border-[#252B36] group-hover:border-[#D99B26] transition-colors">
-                          <CoverArtwork
-                            title={card.title}
-                            creator={card.creator}
-                            collectionType="cards"
-                            coverUrl={card.coverUrl}
+                          <FlippableCardArtwork
+                            item={card}
                             aspect="portrait"
+                            compactButton
                           />
                         </div>
                         <p className="text-xs font-medium text-[#F1F3F5] truncate">{card.title}</p>
                         <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">
                           {card.currentValue > 0 ? formatMoney(card.currentValue, currency) : '—'}
                         </p>
-                      </button>
+                      </div>
                     ))}
                   </div>
                 )}

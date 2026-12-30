@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
   BookOpen,
+  CheckCircle2,
   CreditCard,
   Disc3,
   Film,
@@ -80,6 +81,7 @@ import {
   ImportedChecklistData,
   parseBookmarkletJson,
 } from './lib/cardImport';
+import { ChecklistMatchNotice, markBrowserChecklistsForCard } from './lib/checklistMatch';
 import { buildSampleCustomFields, buildSampleItems } from './lib/seedData';
 import { useOnlineStatus } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
@@ -160,6 +162,8 @@ export default function App() {
     id: number;
     checklist: ImportedChecklistData;
   } | null>(null);
+  const [checklistRevision, setChecklistRevision] = useState(0);
+  const [checklistNotice, setChecklistNotice] = useState('');
 
   const isSqlMode = runtimeMode === 'sql' && Boolean(profile);
   const activeFamilyId = profile?.familyId || LOCAL_FAMILY_ID;
@@ -191,21 +195,87 @@ export default function App() {
       });
   }, []);
 
+  // Keep a ref to runtimeMode so cross-tab listeners always know if this tab is signed in / unlocked
+  const runtimeModeRef = useRef<RuntimeMode>(runtimeMode);
+  useEffect(() => {
+    runtimeModeRef.current = runtimeMode;
+  }, [runtimeMode]);
+
   // Origin-locked receiver for 1-click "Send to Cache" from TCDB Tampermonkey / Chrome Extension
   useEffect(() => {
     const ALLOWED_TCDB_ORIGINS = new Set(['https://www.tcdb.com', 'https://tcdb.com']);
+    const tabId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cache_tcdb_relay_v1') : null;
+
+    const handleRelayMessage = (ev: MessageEvent) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== 'object' || msg.sender === tabId) return;
+      if (msg.type === 'CACHE_TCDB_RELAY' && runtimeModeRef.current !== 'none') {
+        try {
+          const raw = typeof msg.payload === 'string' ? msg.payload : JSON.stringify(msg.payload);
+          const parsed = parseBookmarkletJson(raw);
+          setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
+          channel?.postMessage({ type: 'CACHE_TCDB_RELAY_ACK', sender: tabId, relayId: msg.relayId });
+        } catch {
+          // ignore malformed
+        }
+      }
+    };
+    channel?.addEventListener('message', handleRelayMessage);
 
     const handleMessage = (event: MessageEvent) => {
-      if (!ALLOWED_TCDB_ORIGINS.has(event.origin)) return;
+      const isDirectTcdb = ALLOWED_TCDB_ORIGINS.has(event.origin);
+      const isLocalBridge = event.origin === window.location.origin && event.source === window;
+      if (!isDirectTcdb && !isLocalBridge) return;
+
       const data = event.data;
       if (!data || typeof data !== 'object' || data.type !== 'CACHE_TCDB_PAYLOAD') return;
       try {
         const raw = typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload);
         const parsed = parseBookmarkletJson(raw);
-        setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
+
+        if (isLocalBridge) {
+          // Delivered directly into this already-open Cache tab by Tampermonkey or Chrome Extension
+          setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
+          if (data.id) {
+            window.postMessage({ type: 'CACHE_TCDB_BRIDGE_ACK', id: data.id }, window.location.origin);
+          }
+          return;
+        }
+
+        // Direct window.open handshake from tcdb.com: acknowledge TCDB immediately
         if (event.source && 'postMessage' in event.source) {
           (event.source as Window).postMessage({ type: 'CACHE_TCDB_ACK' }, event.origin);
         }
+
+        // If this tab is NOT signed in yet, try relaying to an already-signed-in Cache tab first
+        if (runtimeModeRef.current === 'none' && channel) {
+          const relayId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          let relayed = false;
+          const onAck = (ackEv: MessageEvent) => {
+            if (ackEv.data?.type === 'CACHE_TCDB_RELAY_ACK' && ackEv.data?.relayId === relayId) {
+              relayed = true;
+              channel.removeEventListener('message', onAck);
+              try {
+                window.close();
+              } catch {
+                // ignore if browser blocks window.close
+              }
+            }
+          };
+          channel.addEventListener('message', onAck);
+          channel.postMessage({ type: 'CACHE_TCDB_RELAY', sender: tabId, relayId, payload: data.payload });
+          setTimeout(() => {
+            channel.removeEventListener('message', onAck);
+            if (!relayed) {
+              setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
+            }
+          }, 300);
+          return;
+        }
+
+        setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
       } catch {
         // Ignore malformed payloads
       }
@@ -236,6 +306,8 @@ export default function App() {
 
     return () => {
       window.removeEventListener('message', handleMessage);
+      channel?.removeEventListener('message', handleRelayMessage);
+      channel?.close();
     };
   }, []);
 
@@ -389,6 +461,20 @@ export default function App() {
     void loadSelectedItemHistory(selectedItem);
   }, [selectedItem?.id, selectedItem?.currentValue, loadSelectedItemHistory]);
 
+  const notifyChecklistMatches = useCallback((matches: ChecklistMatchNotice[]) => {
+    if (!matches || matches.length === 0) return;
+    setChecklistRevision((r) => r + 1);
+    const uniqueTitles = Array.from(new Set(matches.map((m) => m.checklistTitle).filter(Boolean)));
+    const label =
+      uniqueTitles.length === 1
+        ? `Marked card off checklist "${uniqueTitles[0]}".`
+        : `Marked card off ${uniqueTitles.length} checklists (${uniqueTitles.slice(0, 2).join(', ')}).`;
+    setChecklistNotice(label);
+    setTimeout(() => {
+      setChecklistNotice((cur) => (cur === label ? '' : cur));
+    }, 5500);
+  }, []);
+
   const handleSaveItem = async (
     item: CollectionItem,
     isNew: boolean,
@@ -396,7 +482,10 @@ export default function App() {
   ) => {
     const previous = isNew ? null : items.find((x) => x.id === item.id) || null;
     if (isSqlMode) {
-      const saved = await saveLocalSqlItem(item, isNew, valuationSource);
+      const saved = await saveLocalSqlItem(item, isNew, valuationSource, notifyChecklistMatches);
+      if (saved.collectionType === 'cards') {
+        setChecklistRevision((r) => r + 1);
+      }
       setItems((prev) => (isNew ? [saved, ...prev] : prev.map((x) => (x.id === saved.id ? saved : x))));
       if (selectedItem?.id === saved.id) {
         setSelectedItem(saved);
@@ -413,6 +502,14 @@ export default function App() {
       valuationSource || (isNew ? item.metadataSource || 'Initial Entry' : 'Manual Edit')
     );
     setItems((prev) => (isNew ? [item, ...prev] : prev.map((x) => (x.id === item.id ? item : x))));
+    if (item.collectionType === 'cards' && item.status === 'owned') {
+      const matched = markBrowserChecklistsForCard(item);
+      if (matched.length > 0) {
+        notifyChecklistMatches(matched);
+      } else {
+        setChecklistRevision((r) => r + 1);
+      }
+    }
     if (selectedItem?.id === item.id) {
       setSelectedItem(item);
       setSelectedItemHistory(getLocalValuationHistory(item.id));
@@ -627,17 +724,51 @@ export default function App() {
     const normalizedUpdates = updates.enabledCollections
       ? { ...updates, enabledCollections: normalizeEnabledCollections(updates.enabledCollections) }
       : updates;
+    const prevProfile = profile;
+    const nextProfile = prevProfile ? { ...prevProfile, ...normalizedUpdates } : prevProfile;
     if (normalizedUpdates.defaultView) setViewLayout(normalizedUpdates.defaultView);
-    setProfile((prev) => (prev ? { ...prev, ...normalizedUpdates } : prev));
+    setProfile(nextProfile);
+
     if (isSqlMode) {
-      await updateLocalProfile(normalizedUpdates);
-      setSqlUsers((prev) =>
-        prev.map((u) =>
-          u.uid === activeUid && normalizedUpdates.displayName
-            ? { ...u, displayName: normalizedUpdates.displayName }
-            : u
-        )
+      try {
+        const updatedUser = await updateLocalProfile(normalizedUpdates);
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: updatedUser.displayName,
+                currency: (updatedUser.currency as CurrencyCode) || prev.currency,
+                backupSchedule: (updatedUser.backupSchedule as BackupSchedule) || prev.backupSchedule,
+                defaultView: (updatedUser.defaultView as ViewLayout) || prev.defaultView,
+                encryptionEnabled: updatedUser.encryptionEnabled,
+                enabledCollections: normalizeEnabledCollections(updatedUser.enabledCollections),
+              }
+            : prev
+        );
+        setSqlUsers((prev) =>
+          prev.map((u) => (u.uid === activeUid ? { ...u, ...updatedUser } : u))
+        );
+      } catch (err) {
+        setProfile(prevProfile);
+        throw err;
+      }
+    } else if (nextProfile && nextProfile.encryptionEnabled) {
+      // Flush immediately in Browser Offline mode so rapid refresh/logout never drops a toggle
+      const nowIso = new Date().toISOString();
+      await saveEncryptedSnapshot(
+        cacheScope,
+        {
+          familyId: activeFamilyId,
+          items,
+          customFieldDefs,
+          loans,
+          profile: nextProfile,
+          savedAt: nowIso,
+        },
+        sessionPassphrase || undefined
       );
+      saveLastBackupTimestamp(cacheScope, nowIso);
+      setLastBackupAt(nowIso);
     }
   };
 
@@ -1050,6 +1181,23 @@ export default function App() {
             </div>
           )}
 
+          {checklistNotice && (
+            <div className="mb-5 flex items-center justify-between gap-3 rounded-lg bg-emerald-500/10 border border-emerald-500/35 px-4 py-2.5 text-xs text-emerald-300">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {checklistNotice}
+              </span>
+              <button
+                type="button"
+                onClick={() => setChecklistNotice('')}
+                aria-label="Dismiss checklist notice"
+                className="text-emerald-300/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <BackgroundSyncBar
             visible={activeSection !== 'settings'}
             onOpenSettings={() => setActiveSection('settings')}
@@ -1191,6 +1339,7 @@ export default function App() {
               onLoadSamples={handleLoadSamples}
               onBulkDeleteItems={handleBulkDeleteItems}
               onClearCollection={handleClearCollection}
+              checklistRevision={checklistRevision}
               incomingTcdbChecklist={incomingTcdbChecklist}
               onConsumedIncomingChecklist={() => setIncomingTcdbChecklist(null)}
             />

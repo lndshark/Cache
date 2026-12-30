@@ -75,9 +75,10 @@ export function TcdbCompanionSetup({
             TCDB Auto-Importer (Tampermonkey or Chrome Extension)
           </p>
           <p className="text-[11px] text-[#98A2B3] leading-relaxed">
-            Automatically opens a floating <strong className="text-[#F1F3F5]">Cache</strong> bar whenever you visit a{' '}
-            <span className="font-mono text-[#D0D5DD]">tcdb.com</span> card or checklist page — captures front &amp; back
-            scans locally and sends them straight to Cache in one click.
+            Automatically opens a floating <strong className="text-[#F1F3F5]">Cache</strong> bar on{' '}
+            <span className="font-mono text-[#D0D5DD]">tcdb.com</span> card and checklist pages — captures front &amp; back
+            scans locally and sends them straight into your <strong className="text-[#F1F3F5]">already-open Cache tab</strong>{' '}
+            (no new window or re-login).
           </p>
         </div>
         {onClose && (
