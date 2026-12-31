@@ -32,6 +32,7 @@ import {
 } from '../types';
 import { CsvImportModal } from './CsvImportModal';
 import { MetadataSyncPanel } from './MetadataSyncPanel';
+import { TcdbCompanionSetup } from './TcdbCompanionPanel';
 import { useMetadataSync } from './MetadataSyncContext';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { deleteProviderApiKey, saveProviderApiKey } from '../lib/localSqlClient';
@@ -739,6 +740,21 @@ export function SettingsView({
 
       {/* Metadata & Cover Sync */}
       <MetadataSyncPanel canEdit={canEdit} enabledCollections={enabledCollections} />
+
+      {/* Universal Browser Auto-Importer */}
+      {canEdit && (
+        <section className="rounded-xl bg-[#151920] border border-[#252B36] p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-base font-semibold text-[#F1F3F5]">
+              Browser Auto-Importer
+            </h2>
+            <p className="text-xs text-[#98A2B3] leading-relaxed">
+              Install once to send items directly into Cache from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB. Amazon and IMDb work best via this browser companion because they restrict automated server lookups.
+            </p>
+          </div>
+          <TcdbCompanionSetup onStatusMessage={flash} />
+        </section>
+      )}
 
       {/* Collection Management & Reset */}
       {canEdit && onClearCollection && (

@@ -35,6 +35,7 @@ import {
   TcgApiError,
   TcgProvider,
 } from './tcgApis.ts';
+import { AutoImportError, importItemFromUrl } from './autoImport.ts';
 
 const ORDERED_COLLECTION_TYPES = ['books', 'movies', 'comics', 'cards', 'music', 'games'] as const;
 const VALID_TYPES = new Set<string>(ORDERED_COLLECTION_TYPES);
@@ -2079,6 +2080,21 @@ export function createLocalSqlRouter(): Router {
         return;
       }
       res.status(502).json({ error: 'Unable to retrieve checklist from tcdb.com.' });
+    }
+  });
+
+  // ---- Universal Auto-Importer URL Lookup (Authenticated, strict host allowlist & canonical APIs) ----
+  router.post('/auto-import/url', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url.slice(0, 600) : '';
+    try {
+      const item = await importItemFromUrl(url);
+      res.json({ item });
+    } catch (err) {
+      if (err instanceof AutoImportError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to import item details from that URL right now.' });
     }
   });
 

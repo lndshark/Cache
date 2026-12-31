@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Check, Code2, Copy, Download, Puzzle, Terminal, X } from 'lucide-react';
-import { CACHE_TCDB_BOOKMARKLET_JS } from '../lib/cardImport';
+import { Check, Code2, Copy, Download, Globe, Puzzle, Terminal, X } from 'lucide-react';
+import { AUTO_IMPORT_PROVIDERS } from '../lib/autoImporter';
+import { AUTO_IMPORTER_VERSION } from '../lib/universalExtractors';
 import {
   buildTcdbUserscript,
+  buildUniversalConsoleScript,
   downloadTcdbChromeExtensionZip,
   downloadTcdbUserscript,
   normalizeCacheAppUrl,
@@ -29,7 +31,7 @@ export function TcdbCompanionSetup({
   const handleDownloadUserscript = () => {
     downloadTcdbUserscript(safeUrl);
     onStatusMessage?.(
-      'Downloaded cache-tcdb-importer.user.js — drag it onto your browser or paste into Tampermonkey / Violentmonkey.'
+      'Downloaded cache-auto-importer.user.js — drag it onto your browser or paste into Tampermonkey / Violentmonkey.'
     );
   };
 
@@ -39,7 +41,7 @@ export function TcdbCompanionSetup({
       setCopiedUserScript(true);
       setTimeout(() => setCopiedUserScript(false), 3000);
       onStatusMessage?.(
-        'Copied Tampermonkey userscript! Open Tampermonkey → Create a new script → paste & save.'
+        'Copied Universal Auto-Importer userscript! Open Tampermonkey → Create a new script → paste & save.'
       );
     } catch {
       onStatusMessage?.('Clipboard blocked — click Download .user.js instead.');
@@ -49,17 +51,17 @@ export function TcdbCompanionSetup({
   const handleDownloadExtension = () => {
     downloadTcdbChromeExtensionZip(safeUrl);
     onStatusMessage?.(
-      'Downloaded cache-tcdb-extension.zip — unzip it, open chrome://extensions, enable Developer mode, and click Load unpacked.'
+      'Downloaded cache-auto-importer-extension.zip — unzip it, open chrome://extensions, enable Developer mode, and click Load unpacked.'
     );
   };
 
   const handleCopyConsole = async () => {
     try {
-      await navigator.clipboard.writeText(CACHE_TCDB_BOOKMARKLET_JS);
+      await navigator.clipboard.writeText(buildUniversalConsoleScript(safeUrl));
       setCopiedConsole(true);
       setTimeout(() => setCopiedConsole(false), 3000);
       onStatusMessage?.(
-        'Copied Console script! On tcdb.com, press F12 (or Cmd+Opt+J), paste into Console, and press Enter.'
+        'Copied Console script! On any supported site, press F12 (or Cmd+Opt+J), paste into Console, and press Enter.'
       );
     } catch {
       onStatusMessage?.('Clipboard blocked — please allow clipboard access and try again.');
@@ -72,13 +74,12 @@ export function TcdbCompanionSetup({
         <div className="space-y-0.5">
           <p className="text-xs font-semibold text-[#F1F3F5] flex items-center gap-1.5">
             <Puzzle className="w-3.5 h-3.5 text-[#D99B26]" />
-            TCDB Auto-Importer (Tampermonkey or Chrome Extension)
+            Universal Auto-Importer v{AUTO_IMPORTER_VERSION}
           </p>
           <p className="text-[11px] text-[#98A2B3] leading-relaxed">
-            Automatically opens a floating <strong className="text-[#F1F3F5]">Cache</strong> bar on{' '}
-            <span className="font-mono text-[#D0D5DD]">tcdb.com</span> card and checklist pages — captures front &amp; back
-            scans locally and sends them straight into your <strong className="text-[#F1F3F5]">already-open Cache tab</strong>{' '}
-            (no new window or re-login).
+            Opens a floating <strong className="text-[#F1F3F5]">Cache</strong> bar automatically on all supported catalog
+            pages — captures metadata, cover artwork, barcodes, and source links locally and pushes them straight into
+            your <strong className="text-[#F1F3F5]">already-open Cache tab</strong> (no new window or re-login).
           </p>
         </div>
         {onClose && (
@@ -93,6 +94,27 @@ export function TcdbCompanionSetup({
         )}
       </div>
 
+      {/* Supported Sites Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {AUTO_IMPORT_PROVIDERS.map((site) => (
+          <div
+            key={site.id}
+            title={site.hint}
+            className="rounded-lg bg-[#151920] border border-[#252B36] px-2.5 py-1.5 flex items-center gap-1.5 min-w-0"
+          >
+            <Globe className="w-3 h-3 text-[#D99B26] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-[#F1F3F5] truncate leading-tight">
+                {site.label}
+              </p>
+              <p className="text-[10px] text-[#667085] truncate leading-tight">
+                {site.collectionLabel}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         {/* Option 1: Tampermonkey / Violentmonkey */}
         <div className="rounded-lg bg-[#151920] border border-[#252B36] p-3 flex flex-col justify-between gap-2.5">
@@ -105,9 +127,9 @@ export function TcdbCompanionSetup({
               <span className="text-[10px] font-medium text-[#D99B26]">Fastest</span>
             </div>
             <ol className="text-[11px] text-[#98A2B3] space-y-0.5 list-decimal list-inside leading-relaxed">
-              <li>Download or copy the userscript below.</li>
+              <li>Download or copy the universal userscript below.</li>
               <li>Install in Tampermonkey or Violentmonkey &amp; save.</li>
-              <li>Open any <span className="font-mono text-[#D0D5DD]">tcdb.com</span> card or checklist → click <strong className="text-[#F1F3F5]">Send to Cache</strong>.</li>
+              <li>Open any supported site → click <strong className="text-[#F1F3F5]">Send to Cache</strong>.</li>
             </ol>
           </div>
           <div className="flex flex-wrap gap-1.5">

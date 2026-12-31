@@ -7,6 +7,7 @@ import {
   FileCode2,
   Heart,
   ImageDown,
+  Link2,
   Loader2,
   Lock,
   LockOpen,
@@ -46,12 +47,21 @@ import {
   parseComicVineIdInput,
 } from '../lib/metadataSync';
 import { prepareCoverDataUrl } from '../lib/imageUpload';
-import { scrapeTcdbCardClient, uploadCoverImage } from '../lib/localSqlClient';
+import {
+  importItemFromUrlClient,
+  scrapeTcdbCardClient,
+  uploadCoverImage,
+} from '../lib/localSqlClient';
 import {
   ImportedCardData,
   parseBookmarkletJson,
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
+import {
+  ImportedUniversalItem,
+  findMatchingVaultItemForImport,
+  parseAutoImportJson,
+} from '../lib/autoImporter';
 import { findMatchingVaultCard } from '../lib/checklistMatch';
 import { getAutocompleteOptions, getUserStorageLocations } from '../lib/autocompleteOptions';
 import { dedupeTags, getVaultTagStats } from '../lib/tags';
@@ -83,6 +93,8 @@ interface ItemFormModalProps {
   onSave: (item: CollectionItem, isNew: boolean, valuationSource?: string) => Promise<void>;
   incomingTcdbCard?: { id: number; card: ImportedCardData } | null;
   onConsumedIncomingCard?: () => void;
+  incomingImportedItem?: { id: number; item: ImportedUniversalItem } | null;
+  onConsumedIncomingImportedItem?: () => void;
 }
 
 export function ItemFormModal({
@@ -102,6 +114,8 @@ export function ItemFormModal({
   onSave,
   incomingTcdbCard,
   onConsumedIncomingCard,
+  incomingImportedItem,
+  onConsumedIncomingImportedItem,
 }: ItemFormModalProps) {
   const [matchedExistingCard, setMatchedExistingCard] = useState<CollectionItem | null>(null);
   const [forceCreateNew, setForceCreateNew] = useState(false);
@@ -115,6 +129,7 @@ export function ItemFormModal({
   const backCoverFileInputRef = useRef<HTMLInputElement | null>(null);
   const tcdbHtmlInputRef = useRef<HTMLInputElement | null>(null);
   const lastIncomingTcdbIdRef = useRef<number | null>(null);
+  const lastIncomingUniversalIdRef = useRef<number | null>(null);
 
   const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
   const [title, setTitle] = useState('');
@@ -158,6 +173,10 @@ export function ItemFormModal({
   const [showCardBookmarkletPaste, setShowCardBookmarkletPaste] = useState(false);
   const [cardBookmarkletText, setCardBookmarkletText] = useState('');
   const [showCompanionSetup, setShowCompanionSetup] = useState(false);
+  const [autoImportUrl, setAutoImportUrl] = useState('');
+  const [fetchingAutoImportUrl, setFetchingAutoImportUrl] = useState(false);
+  const [showUniversalPaste, setShowUniversalPaste] = useState(false);
+  const [universalPasteText, setUniversalPasteText] = useState('');
   const [cardSeries, setCardSeries] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
@@ -266,6 +285,10 @@ export function ItemFormModal({
     setShowCardBookmarkletPaste(false);
     setCardBookmarkletText('');
     setShowCompanionSetup(false);
+    setAutoImportUrl('');
+    setFetchingAutoImportUrl(false);
+    setShowUniversalPaste(false);
+    setUniversalPasteText('');
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
@@ -671,6 +694,160 @@ export function ItemFormModal({
     void applyImportedCard(incomingTcdbCard.card, 'TCDB Auto-Importer');
     onConsumedIncomingCard?.();
   }, [open, incomingTcdbCard]);
+
+  const applyImportedUniversalItem = async (
+    imported: ImportedUniversalItem,
+    sourceLabel?: string
+  ) => {
+    // Switch collection type when adding a brand new item from a specific catalog
+    if (isNew && imported.collectionType && imported.collectionType !== collectionType) {
+      setCollectionType(imported.collectionType);
+    }
+    const existingMatch = !initialItem?.id && !forceCreateNew
+      ? findMatchingVaultItemForImport(existingItems, imported)
+      : null;
+    if (existingMatch && !matchedExistingCard) {
+      setMatchedExistingCard(existingMatch);
+    }
+
+    if (imported.title) setTitle(imported.title);
+    if (imported.subtitle) setSubtitle(imported.subtitle);
+    if (imported.creator) setCreator(imported.creator);
+    if (imported.publisher) setPublisher(imported.publisher);
+    if (imported.releaseYear) setReleaseYear(String(imported.releaseYear));
+    if (imported.genre) setGenre(imported.genre);
+    if (imported.style && imported.collectionType === 'music') setMusicStyle(imported.style);
+    if (imported.series) {
+      if (imported.collectionType === 'cards') setCardSeries(imported.series);
+      else setGameSeries(imported.series);
+    }
+    if (imported.platform && imported.collectionType === 'games') {
+      const normalized = matchGamePlatform(imported.platform);
+      if (normalized && (!lockedEditionFields.platform || !platform.trim())) {
+        setPlatform(normalized);
+      }
+    }
+    let nextBarcode = barcode;
+    if (imported.barcode && (!lockedEditionFields.barcode || !barcode.trim())) {
+      setBarcode(imported.barcode);
+      nextBarcode = imported.barcode;
+    }
+    if (imported.format && (!lockedEditionFields.format || !format.trim())) {
+      setFormat(imported.format);
+    }
+    if (nextBarcode.trim()) {
+      setLockedEditionFields((prev) => ({
+        barcode: prev.barcode || Boolean(imported.barcode?.trim()),
+        format: prev.format || Boolean(imported.format?.trim()),
+        platform:
+          prev.platform ||
+          (imported.collectionType === 'games' && Boolean(imported.platform?.trim())),
+      }));
+    }
+    if (imported.rating) setRating(String(imported.rating));
+    if (imported.estimatedValue && Number(currentValue) === 0) {
+      setCurrentValue(String(imported.estimatedValue));
+    }
+    if (imported.notes && !notes.trim()) setNotes(imported.notes);
+    if (imported.coverUrl) {
+      if (imported.coverUrl.startsWith('data:image/') && isSqlMode) {
+        try {
+          const uploadedUrl = await uploadCoverImage(imported.coverUrl);
+          setCoverUrl(uploadedUrl);
+        } catch {
+          setCoverUrl(imported.coverUrl);
+        }
+      } else {
+        setCoverUrl(imported.coverUrl);
+      }
+    }
+    setMetadataSource(sourceLabel || imported.metadataSource);
+    setCustomFields((prev) => {
+      const next: Record<string, string | number | boolean> = { ...prev };
+      if (imported.sourceUrl) next[SOURCE_URL_KEY] = imported.sourceUrl;
+      if (imported.series) next.series = imported.series;
+      if (imported.style) next.style = imported.style;
+      if (imported.issueNumber) next.issueNumber = imported.issueNumber;
+      if (imported.volume) next.volume = imported.volume;
+      if (imported.asin) next.asin = imported.asin;
+      if (imported.externalId) {
+        next.externalId = imported.externalId;
+        next.externalIdSource = imported.externalIdSource || imported.provider;
+        if (
+          imported.provider === 'comicvine' &&
+          /^(4000|4050)-\d+$/.test(imported.externalId)
+        ) {
+          next[COMIC_VINE_ID_KEY] = imported.externalId;
+          setComicVineInput(imported.externalId);
+        }
+      }
+      return next;
+    });
+    setFeedback(
+      existingMatch
+        ? `Matched existing item "${existingMatch.title}" and updated details from ${sourceLabel || imported.metadataSource}.`
+        : `Imported "${imported.title}" from ${sourceLabel || imported.metadataSource}.`
+    );
+  };
+
+  useEffect(() => {
+    if (!open || !incomingImportedItem) return;
+    if (lastIncomingUniversalIdRef.current === incomingImportedItem.id) return;
+    lastIncomingUniversalIdRef.current = incomingImportedItem.id;
+    void applyImportedUniversalItem(incomingImportedItem.item, incomingImportedItem.item.metadataSource);
+    onConsumedIncomingImportedItem?.();
+  }, [open, incomingImportedItem]);
+
+  const handleImportUniversalUrl = async () => {
+    const trimmed = autoImportUrl.trim();
+    if (!trimmed) {
+      setFeedback('Paste a URL from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, or IGDB.');
+      return;
+    }
+    setFetchingAutoImportUrl(true);
+    setFeedback('');
+    try {
+      const imported = await importItemFromUrlClient(trimmed);
+      await applyImportedUniversalItem(imported, imported.metadataSource);
+      setAutoImportUrl('');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Unable to import from that URL.');
+    } finally {
+      setFetchingAutoImportUrl(false);
+    }
+  };
+
+  const handleImportUniversalJson = async (rawJson: string) => {
+    try {
+      const parsed = parseAutoImportJson(rawJson);
+      if (parsed.kind === 'card') {
+        await applyImportedCard(parsed.card, 'TCDB Auto-Importer');
+      } else if (parsed.kind === 'item') {
+        await applyImportedUniversalItem(parsed.item, parsed.item.metadataSource);
+      } else {
+        setFeedback('That clipboard JSON is a card checklist — import it under Cards → Checklists.');
+        return;
+      }
+      setUniversalPasteText('');
+      setShowUniversalPaste(false);
+    } catch (err) {
+      setShowUniversalPaste(true);
+      setFeedback(err instanceof Error ? err.message : 'Invalid Auto-Importer JSON.');
+    }
+  };
+
+  const handlePasteUniversalAutoImport = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip.trim()) {
+        await handleImportUniversalJson(clip);
+        return;
+      }
+    } catch {
+      // fall through to manual paste box
+    }
+    setShowUniversalPaste(true);
+  };
 
   const handleFetchComicVineId = async () => {
     const normalized = parseComicVineIdInput(comicVineInput);
@@ -1344,6 +1521,89 @@ export function ItemFormModal({
           </div>
 
           <div className={`${collectionType === 'cards' ? 'md:col-span-8' : 'md:col-span-9'} grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+            {collectionType !== 'cards' && (
+              <div className="sm:col-span-2 rounded-xl bg-[#10141B] border border-[#252B36] p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#E6AC3C]">
+                    <Link2 className="w-3.5 h-3.5" />
+                    Auto-Import from URL or Browser
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteUniversalAutoImport()}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#D0D5DD] hover:border-[#D99B26] cursor-pointer"
+                    >
+                      <ClipboardPaste className="w-3 h-3 text-[#D99B26]" />
+                      Paste JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCompanionSetup((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                        showCompanionSetup
+                          ? 'bg-[#D99B26]/15 border-[#D99B26] text-[#F1F3F5]'
+                          : 'bg-[#1C212A] border-[#2C3340] text-[#D0D5DD] hover:border-[#D99B26]'
+                      }`}
+                    >
+                      <Puzzle className="w-3 h-3 text-[#D99B26]" />
+                      {showCompanionSetup ? 'Hide Setup' : 'Install Auto-Importer'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    value={autoImportUrl}
+                    onChange={(e) => setAutoImportUrl(e.target.value)}
+                    placeholder="Paste TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, or IGDB URL…"
+                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingAutoImportUrl || !autoImportUrl.trim()}
+                    onClick={() => void handleImportUniversalUrl()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#D99B26]/70 text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {fetchingAutoImportUrl ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-[#D99B26]" />
+                    )}
+                    Import URL
+                  </button>
+                </div>
+                {showUniversalPaste && (
+                  <div className="flex gap-2 items-start pt-0.5">
+                    <textarea
+                      rows={2}
+                      value={universalPasteText}
+                      onChange={(e) => setUniversalPasteText(e.target.value)}
+                      placeholder="Paste JSON copied by the Cache Auto-Importer…"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26] resize-y"
+                    />
+                    <button
+                      type="button"
+                      disabled={!universalPasteText.trim()}
+                      onClick={() => void handleImportUniversalJson(universalPasteText)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-40 cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+                {showCompanionSetup && (
+                  <div className="pt-1">
+                    <TcdbCompanionSetup
+                      compact
+                      onClose={() => setShowCompanionSetup(false)}
+                      onStatusMessage={setFeedback}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Title *</label>
               <div className="flex flex-wrap gap-2">

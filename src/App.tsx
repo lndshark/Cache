@@ -84,8 +84,15 @@ import { exportCollectionClzCsv, exportItemsToCsv, exportVaultToJson } from './l
 import {
   ImportedCardData,
   ImportedChecklistData,
-  parseBookmarkletJson,
 } from './lib/cardImport';
+import {
+  ImportedUniversalItem,
+  ParsedAutoImportPayload,
+  buildPartialItemFromImport,
+  findMatchingVaultItemForImport,
+  isAllowedImporterOrigin,
+  parseAutoImportJson,
+} from './lib/autoImporter';
 import {
   ChecklistMatchNotice,
   findMatchingVaultCard,
@@ -172,11 +179,15 @@ export default function App() {
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
   const [pendingTcdbImport, setPendingTcdbImport] = useState<{
     id: number;
-    data: ReturnType<typeof parseBookmarkletJson>;
+    data: ParsedAutoImportPayload;
   } | null>(null);
   const [incomingTcdbCard, setIncomingTcdbCard] = useState<{
     id: number;
     card: ImportedCardData;
+  } | null>(null);
+  const [incomingImportedItem, setIncomingImportedItem] = useState<{
+    id: number;
+    item: ImportedUniversalItem;
   } | null>(null);
   const [incomingTcdbChecklist, setIncomingTcdbChecklist] = useState<{
     id: number;
@@ -239,9 +250,20 @@ export default function App() {
     runtimeModeRef.current = runtimeMode;
   }, [runtimeMode]);
 
-  // Origin-locked receiver for 1-click "Send to Cache" from TCDB Tampermonkey / Chrome Extension
+  // Origin-locked receiver for 1-click "Send to Cache" from Universal Auto-Importer (Tampermonkey / Chrome Extension)
   useEffect(() => {
-    const ALLOWED_TCDB_ORIGINS = new Set(['https://www.tcdb.com', 'https://tcdb.com']);
+    const ALLOWED_HANDSHAKE_ORIGINS = [
+      'https://www.tcdb.com',
+      'https://tcdb.com',
+      'https://www.themoviedb.org',
+      'https://www.imdb.com',
+      'https://www.amazon.com',
+      'https://www.discogs.com',
+      'https://books.google.com',
+      'https://comicvine.gamespot.com',
+      'https://openlibrary.org',
+      'https://www.igdb.com',
+    ];
     const tabId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const channel =
       typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cache_tcdb_relay_v1') : null;
@@ -252,7 +274,7 @@ export default function App() {
       if (msg.type === 'CACHE_TCDB_RELAY' && runtimeModeRef.current !== 'none') {
         try {
           const raw = typeof msg.payload === 'string' ? msg.payload : JSON.stringify(msg.payload);
-          const parsed = parseBookmarkletJson(raw);
+          const parsed = parseAutoImportJson(raw);
           setPendingTcdbImport({ id: Date.now() + Math.random(), data: parsed });
           channel?.postMessage({ type: 'CACHE_TCDB_RELAY_ACK', sender: tabId, relayId: msg.relayId });
         } catch {
@@ -263,15 +285,15 @@ export default function App() {
     channel?.addEventListener('message', handleRelayMessage);
 
     const handleMessage = (event: MessageEvent) => {
-      const isDirectTcdb = ALLOWED_TCDB_ORIGINS.has(event.origin);
+      const isAllowedExternal = isAllowedImporterOrigin(event.origin);
       const isLocalBridge = event.origin === window.location.origin && event.source === window;
-      if (!isDirectTcdb && !isLocalBridge) return;
+      if (!isAllowedExternal && !isLocalBridge) return;
 
       const data = event.data;
       if (!data || typeof data !== 'object' || data.type !== 'CACHE_TCDB_PAYLOAD') return;
       try {
         const raw = typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload);
-        const parsed = parseBookmarkletJson(raw);
+        const parsed = parseAutoImportJson(raw);
 
         if (isLocalBridge) {
           // Delivered directly into this already-open Cache tab by Tampermonkey or Chrome Extension
@@ -324,7 +346,7 @@ export default function App() {
     // If opened by the TCDB companion script, notify opener that Cache is ready
     const params = new URLSearchParams(window.location.search);
     if (window.opener && (params.get('tcdb_import') === '1' || window.location.hash === '#tcdb-import')) {
-      for (const origin of ALLOWED_TCDB_ORIGINS) {
+      for (const origin of ALLOWED_HANDSHAKE_ORIGINS) {
         try {
           (window.opener as Window).postMessage({ type: 'CACHE_TCDB_READY' }, origin);
         } catch {
@@ -349,22 +371,31 @@ export default function App() {
     };
   }, []);
 
-  // Route queued TCDB imports into Cards modal or Checklists once unlocked/signed in
+  // Route queued Auto-Importer payloads into the matching collection modal or Checklists once unlocked/signed in
   useEffect(() => {
     if (!authReady || runtimeMode === 'none' || !pendingTcdbImport) return;
     const queued = pendingTcdbImport;
     setPendingTcdbImport(null);
-    setActiveSection('cards');
     setSelectedItem(null);
 
     if (queued.data.kind === 'card') {
+      setActiveSection('cards');
       const matchedExisting = findMatchingVaultCard(itemsRef.current, queued.data.card);
       setMatchedExistingOnOpen(Boolean(matchedExisting));
       setEditingItem(matchedExisting || { collectionType: 'cards', status: 'owned' });
       setFormOpen(true);
       setIncomingTcdbCard({ id: queued.id, card: queued.data.card });
     } else if (queued.data.kind === 'checklist') {
+      setActiveSection('cards');
       setIncomingTcdbChecklist({ id: queued.id, checklist: queued.data.checklist });
+    } else if (queued.data.kind === 'item') {
+      const incoming = queued.data.item;
+      setActiveSection(incoming.collectionType);
+      const matchedExisting = findMatchingVaultItemForImport(itemsRef.current, incoming);
+      setMatchedExistingOnOpen(Boolean(matchedExisting));
+      setEditingItem(buildPartialItemFromImport(incoming, matchedExisting));
+      setFormOpen(true);
+      setIncomingImportedItem({ id: queued.id, item: incoming });
     }
   }, [authReady, runtimeMode, pendingTcdbImport]);
 
@@ -1100,7 +1131,11 @@ export default function App() {
       <>
         {pendingTcdbImport && (
           <div className="fixed top-0 inset-x-0 z-50 bg-[#151920] border-b border-[#D99B26] px-4 py-2 text-center text-xs text-[#F1F3F5]">
-            Incoming TCDB {pendingTcdbImport.data.kind === 'card' ? 'card' : 'checklist'} ready — sign in or unlock your vault to apply it automatically.
+            Incoming{' '}
+            {pendingTcdbImport.data.kind === 'item'
+              ? `${pendingTcdbImport.data.item.externalIdSource || 'Auto-Importer'} item`
+              : `TCDB ${pendingTcdbImport.data.kind === 'card' ? 'card' : 'checklist'}`}{' '}
+            ready — sign in or unlock your vault to apply it automatically.
           </div>
         )}
         <AuthGate
@@ -1581,6 +1616,8 @@ export default function App() {
         onSave={handleSaveItem}
         incomingTcdbCard={incomingTcdbCard}
         onConsumedIncomingCard={() => setIncomingTcdbCard(null)}
+        incomingImportedItem={incomingImportedItem}
+        onConsumedIncomingImportedItem={() => setIncomingImportedItem(null)}
       />
 
       <ItemDetailDrawer

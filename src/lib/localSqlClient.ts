@@ -539,6 +539,19 @@ export async function scrapeTcdbChecklistClient(url: string): Promise<ScrapedTcd
   return res.checklist;
 }
 
+export async function importItemFromUrlClient(
+  url: string
+): Promise<import('./autoImporter').ImportedUniversalItem> {
+  const res = await apiJson<{ item: import('./autoImporter').ImportedUniversalItem }>(
+    '/api/auto-import/url',
+    {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }
+  );
+  return res.item;
+}
+
 export async function fetchLocalChecklists(): Promise<CardChecklist[]> {
   const res = await apiJson<{ checklists: CardChecklist[] }>('/api/local/checklists');
   return res.checklists || [];

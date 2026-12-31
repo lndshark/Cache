@@ -314,3 +314,78 @@ export async function searchIgdbGames(
   }
   return out.slice(0, 8);
 }
+
+const SAFE_IGDB_SLUG_RE = /^[a-z0-9-]{1,160}$/i;
+
+async function queryIgdbBySlugOnce(
+  slug: string,
+  clientId: string,
+  accessToken: string,
+  timeoutMs = 8000
+): Promise<{ status: number; data: any }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const apicalypse =
+      `where slug = "${slug}"; ` +
+      'fields name,slug,url,summary,first_release_date,cover.image_id,platforms.name,genres.name,' +
+      'collections.name,franchises.name,franchise.name,total_rating,' +
+      'involved_companies.developer,involved_companies.publisher,involved_companies.company.name; ' +
+      'limit 1;';
+
+    const res = await fetch('https://api.igdb.com/v4/games', {
+      method: 'POST',
+      headers: {
+        'Client-ID': clientId,
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'text/plain',
+      },
+      body: apicalypse,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { status: res.status, data: null };
+    }
+    const data = await res.json();
+    return { status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchIgdbGameBySlug(
+  rawSlug: string,
+  clientId: string,
+  clientSecret: string
+): Promise<(IgdbCandidate & { rating?: number }) | null> {
+  const slug = String(rawSlug || '').trim().toLowerCase();
+  if (!SAFE_IGDB_SLUG_RE.test(slug) || !clientId.trim() || !clientSecret.trim()) {
+    return null;
+  }
+
+  const cid = clientId.trim();
+  const secret = clientSecret.trim();
+
+  let token = await fetchTwitchAppToken(cid, secret);
+  let response = await queryIgdbBySlugOnce(slug, cid, token);
+  if (response.status === 401) {
+    clearTwitchTokenCache(cid, secret);
+    token = await fetchTwitchAppToken(cid, secret);
+    response = await queryIgdbBySlugOnce(slug, cid, token);
+  }
+  if (response.status < 200 || response.status >= 300 || !Array.isArray(response.data)) {
+    return null;
+  }
+  const row = response.data[0];
+  if (!row) return null;
+  const candidate = mapIgdbGameToCandidate(row);
+  if (!candidate) return null;
+  const totalRating = Number(row.total_rating);
+  const rating =
+    Number.isFinite(totalRating) && totalRating > 0
+      ? Math.min(5, Math.max(0.5, Math.round((totalRating / 20) * 2) / 2))
+      : undefined;
+  return { ...candidate, rating };
+}
+

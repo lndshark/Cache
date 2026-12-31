@@ -1,14 +1,18 @@
 /**
- * Generates an auto-loading TCDB browser companion packaged as either:
+ * Generates an auto-loading universal Cache browser companion packaged as either:
  *  1) A Tampermonkey / Violentmonkey userscript (.user.js)
  *  2) A Manifest V3 Chrome / Edge / Brave extension (.zip)
  *
- * The companion activates automatically on tcdb.com ViewCard.cfm and Checklist.cfm
- * pages, captures front & back card images locally via same-origin canvas, and pushes
- * the card or checklist directly into your ALREADY-OPEN Cache tab (zero new window,
+ * Supports: TCDB, TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, and IGDB.
+ * Pushes captured items straight into your ALREADY-OPEN Cache tab (zero new window,
  * zero re-login) via Tampermonkey GM storage or chrome.storage.local, with Copy JSON
  * and Save .json fallbacks.
  */
+import {
+  AUTO_IMPORTER_VERSION,
+  UNIVERSAL_EXTRACTORS_JS,
+  UNIVERSAL_SITE_MATCH_PATTERNS,
+} from './universalExtractors';
 
 export function normalizeCacheAppUrl(raw?: string): string {
   const fallback =
@@ -305,14 +309,23 @@ export function buildTcdbCompanionScript(
   var CACHE_APP_URL = ${serializedAppUrl};
   var CACHE_ORIGIN = ${serializedOrigin};
 ${userscriptCacheBranch}
-  // ---- Mode B (Running on tcdb.com card / checklist pages) ----
-  var HOST = location.hostname.toLowerCase();
-  if (HOST !== 'tcdb.com' && HOST !== 'www.tcdb.com') return;
+  // ---- Mode B (Running on supported catalog pages) ----
+  function txt(el) {
+    return el ? (el.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+  }
 
+  function parsePrice(str) {
+    var m = (str || '').match(/\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/);
+    return m ? parseFloat(m[1].replace(/,/g, '')) || 0 : 0;
+  }
+${UNIVERSAL_EXTRACTORS_JS}
+  var HOST = location.hostname.toLowerCase();
   var PATH = location.pathname;
-  var IS_CARD = /\\/ViewCard\\.cfm/i.test(PATH);
-  var IS_CHECKLIST = /\\/Checklist\\.cfm/i.test(PATH);
-  if (!IS_CARD && !IS_CHECKLIST) return;
+  var IS_TCDB = HOST === 'tcdb.com' || HOST === 'www.tcdb.com';
+  var IS_CARD = IS_TCDB && /\\/ViewCard\\.cfm/i.test(PATH);
+  var IS_CHECKLIST = IS_TCDB && /\\/Checklist\\.cfm/i.test(PATH);
+  var UNIVERSAL_SITE = IS_TCDB ? null : detectUniversalSite();
+  if (!IS_CARD && !IS_CHECKLIST && !UNIVERSAL_SITE) return;
   if (document.getElementById('cache-tcdb-companion')) return;
 
   var PANEL_ID = 'cache-tcdb-companion';
@@ -321,11 +334,9 @@ ${userscriptCacheBranch}
   var bridgeWin = null;
   var bridgeTimers = [];
   var latestPayload = null;
-  var latestFileName = 'cache-tcdb.json';
+  var latestFileName = 'cache-import.json';
+  var overrideCollectionType = '';
 ${directSendHelpers}
-  function txt(el) {
-    return el ? (el.textContent || '').replace(/\\s+/g, ' ').trim() : '';
-  }
 
   function cleanImageUrl(raw) {
     if (!raw) return '';
@@ -353,11 +364,6 @@ ${directSendHelpers}
     } catch (e) {
       return '';
     }
-  }
-
-  function parsePrice(str) {
-    var m = (str || '').match(/\\$\\s*([\\d,]+(?:\\.\\d{1,2})?)/);
-    return m ? parseFloat(m[1].replace(/,/g, '')) || 0 : 0;
   }
 
   function grabCanvas(imgEl) {
@@ -955,14 +961,16 @@ ${
     header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;';
     var brand = document.createElement('div');
     brand.style.cssText = 'display:flex;align-items:center;gap:6px;font:700 12px/1 system-ui,sans-serif;color:#D99B26;letter-spacing:0.04em;text-transform:uppercase;';
-    brand.textContent = IS_CARD ? 'Cache · Card' : 'Cache · Checklist';
+    brand.textContent = UNIVERSAL_SITE
+      ? 'Cache · ' + UNIVERSAL_SITE.label
+      : (IS_CARD ? 'Cache · Card' : 'Cache · Checklist');
     var headerRight = document.createElement('div');
     headerRight.style.cssText = 'display:flex;align-items:center;gap:4px;';
 
     var rescanBtn = document.createElement('button');
     rescanBtn.type = 'button';
     rescanBtn.textContent = 'Rescan';
-    rescanBtn.title = 'Re-read card details & images';
+    rescanBtn.title = 'Re-read page details & artwork';
     rescanBtn.style.cssText =
       'padding:3px 7px;border-radius:6px;border:1px solid #2C3340;background:#1C212A;color:#98A2B3;font:600 10px/1.2 system-ui,sans-serif;cursor:pointer;';
 
@@ -981,15 +989,47 @@ ${
     var titleEl = document.createElement('div');
     titleEl.style.cssText =
       'font:600 13px/1.35 system-ui,sans-serif;color:#F1F3F5;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-    titleEl.textContent = 'Reading TCDB page...';
+    titleEl.textContent = UNIVERSAL_SITE ? ('Reading ' + UNIVERSAL_SITE.label + ' page...') : 'Reading TCDB page...';
 
     var statusEl = document.createElement('div');
-    statusEl.style.cssText = 'font:500 11px/1.4 system-ui,sans-serif;color:#98A2B3;margin-bottom:10px;';
-    statusEl.textContent = IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...';
+    statusEl.style.cssText = 'font:500 11px/1.4 system-ui,sans-serif;color:#98A2B3;margin-bottom:8px;';
+    statusEl.textContent = UNIVERSAL_SITE
+      ? 'Extracting metadata...'
+      : (IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...');
+
+    var colRow = document.createElement('div');
+    colRow.style.cssText = UNIVERSAL_SITE ? 'display:flex;align-items:center;gap:6px;margin-bottom:8px;' : 'display:none;';
+    var colLabel = document.createElement('span');
+    colLabel.textContent = 'Save to:';
+    colLabel.style.cssText = 'font:500 10px/1 system-ui,sans-serif;color:#98A2B3;text-transform:uppercase;letter-spacing:0.04em;flex-shrink:0;';
+    var colSelect = document.createElement('select');
+    colSelect.style.cssText =
+      'flex:1;padding:4px 6px;border-radius:6px;border:1px solid #2C3340;background:#0D0F12;color:#F1F3F5;font:500 11px/1.2 system-ui,sans-serif;';
+    [
+      ['books', 'Books'],
+      ['movies', 'Movies'],
+      ['comics', 'Comics'],
+      ['music', 'Music'],
+      ['games', 'Video Games'],
+      ['cards', 'Trading Cards'],
+    ].forEach(function (pair) {
+      var opt = document.createElement('option');
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      colSelect.appendChild(opt);
+    });
+    colSelect.onchange = function () {
+      overrideCollectionType = colSelect.value;
+      if (latestPayload && latestPayload.kind === 'item' && latestPayload.item) {
+        latestPayload.item.collectionType = overrideCollectionType;
+      }
+    };
+    colRow.appendChild(colLabel);
+    colRow.appendChild(colSelect);
 
     var primaryBtn = document.createElement('button');
     primaryBtn.type = 'button';
-    primaryBtn.textContent = IS_CARD ? 'Send to Cache' : 'Send Page to Cache';
+    primaryBtn.textContent = UNIVERSAL_SITE ? 'Send to Cache' : (IS_CARD ? 'Send to Cache' : 'Send Page to Cache');
     primaryBtn.style.cssText =
       'width:100%;padding:8px 12px;border-radius:8px;border:0;background:#D99B26;color:#0D0F12;font:700 12px/1.2 system-ui,sans-serif;cursor:pointer;margin-bottom:6px;';
 
@@ -1020,6 +1060,7 @@ ${
     box.appendChild(header);
     box.appendChild(titleEl);
     box.appendChild(statusEl);
+    box.appendChild(colRow);
     box.appendChild(primaryBtn);
     box.appendChild(openTabBtn);
     box.appendChild(subRow);
@@ -1037,13 +1078,30 @@ ${
       primaryBtn.disabled = true;
       primaryBtn.style.opacity = '0.6';
       openTabBtn.style.display = 'none';
-      statusEl.textContent = IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...';
-      var runner = IS_CARD ? extractCardPayload() : extractChecklistPayload();
+      statusEl.textContent = UNIVERSAL_SITE
+        ? 'Extracting metadata...'
+        : (IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...');
+      var runner = UNIVERSAL_SITE
+        ? extractUniversalSitePayload(UNIVERSAL_SITE, overrideCollectionType)
+        : (IS_CARD ? extractCardPayload() : extractChecklistPayload());
       return runner.then(function (res) {
         latestPayload = res.payload;
         latestFileName = res.fileName;
         titleEl.textContent = res.summaryTitle;
-        if (IS_CARD) {
+        if (UNIVERSAL_SITE) {
+          var it = res.item || {};
+          colSelect.value = overrideCollectionType || it.collectionType || UNIVERSAL_SITE.defaultCollection;
+          var bits = [];
+          if (it.releaseYear) bits.push(String(it.releaseYear));
+          if (it.format) bits.push(it.format);
+          if (it.barcode) bits.push(it.barcode);
+          else if (it.externalId) bits.push(it.externalId);
+          if (it.coverUrl) bits.push('Cover ready');
+          statusEl.textContent = bits.length > 0 ? bits.join(' · ') : 'Ready to send to Cache';
+          statusEl.style.color = '#34D399';
+          primaryBtn.disabled = false;
+          primaryBtn.style.opacity = '1';
+        } else if (IS_CARD) {
           var badges = [];
           badges.push(res.frontCaptured ? 'Front ready' : 'Front URL only');
           if (res.backCaptured) badges.push('Back ready');
@@ -1173,19 +1231,22 @@ ${
 `;
 }
 
+export function buildUniversalConsoleScript(cacheAppUrl: string): string {
+  return buildTcdbCompanionScript(normalizeCacheAppUrl(cacheAppUrl), 'extension');
+}
+
 export function buildTcdbUserscript(cacheAppUrl: string): string {
   const safeUrl = normalizeCacheAppUrl(cacheAppUrl);
   const cacheMatch = toBrowserMatchPattern(safeUrl);
+  const matchLines = [...UNIVERSAL_SITE_MATCH_PATTERNS, cacheMatch]
+    .map((p) => `// @match        ${p}`)
+    .join('\n');
   const header = `// ==UserScript==
-// @name         Cache — TCDB Card & Checklist Importer
+// @name         Cache — Universal Auto-Importer
 // @namespace    cache-collection-manager
-// @version      1.1.5
-// @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
-// @match        https://www.tcdb.com/ViewCard.cfm*
-// @match        https://tcdb.com/ViewCard.cfm*
-// @match        https://www.tcdb.com/Checklist.cfm*
-// @match        https://tcdb.com/Checklist.cfm*
-// @match        ${cacheMatch}
+// @version      ${AUTO_IMPORTER_VERSION}
+// @description  Opens a floating Cache bar on TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB pages and sends items directly into your already-open Cache tab.
+${matchLines}
 // @grant        GM_setClipboard
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -1205,19 +1266,14 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
   const manifest = JSON.stringify(
     {
       manifest_version: 3,
-      name: 'Cache TCDB Importer',
-      version: '1.1.5',
+      name: 'Cache Universal Auto-Importer',
+      version: AUTO_IMPORTER_VERSION,
       description:
-        'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
+        'Adds a floating Cache bar to TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB pages and sends items straight into your already-open Cache tab.',
       permissions: ['storage'],
       content_scripts: [
         {
-          matches: [
-            'https://www.tcdb.com/ViewCard.cfm*',
-            'https://tcdb.com/ViewCard.cfm*',
-            'https://www.tcdb.com/Checklist.cfm*',
-            'https://tcdb.com/Checklist.cfm*',
-          ],
+          matches: [...UNIVERSAL_SITE_MATCH_PATTERNS],
           js: ['content.js'],
           run_at: 'document_idle',
         },
@@ -1233,25 +1289,36 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer v1.1.5 (Chrome / Edge / Brave Extension)
+  const readme = `Cache — Universal Auto-Importer v${AUTO_IMPORTER_VERSION} (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
+Supported Sites:
+- TMDB (themoviedb.org/movie/*, /tv/*)
+- IMDb (imdb.com/title/tt*)
+- Amazon (amazon.*/dp/*, /gp/product/*)
+- Discogs (discogs.com/release/*, /master/*)
+- Google Books & Google Play Books
+- Comic Vine (issue 4000-* & volume 4050-* pages)
+- Open Library (openlibrary.org/books/*, /works/*, /isbn/*)
+- IGDB (igdb.com/games/*)
+- TCDB (tcdb.com/ViewCard.cfm*, Checklist.cfm*)
+
 Quick 3-step install (or update):
-1. Unzip this archive so you have the "cache-tcdb-extension" folder.
+1. Unzip this archive so you have the "cache-auto-importer-extension" folder.
 2. Open chrome://extensions (or edge://extensions / brave://extensions) and turn ON "Developer mode" (top-right).
-3. Click "Load unpacked" and select the "cache-tcdb-extension" folder (if updating, remove the old version first or replace the files and click Reload).
+3. Click "Load unpacked" and select the "cache-auto-importer-extension" folder (if updating, remove the old version first or replace the files and click Reload).
 
 How to use:
 - Keep Cache open and signed in in one browser tab.
-- Visit any card (ViewCard.cfm) or set checklist (Checklist.cfm) on tcdb.com.
-- Click "Send to Cache" on the floating Cache bar — it pushes the card (and front/back images) directly into your ALREADY-OPEN Cache tab without opening a new window or asking you to log in again.
+- Visit any supported item page.
+- Click "Send to Cache" on the floating Cache bar — it pushes the item (cover, details, barcode/ID, and source URL) straight into your ALREADY-OPEN Cache tab without opening a new window or asking you to log in again.
 `;
 
   return [
-    { name: 'cache-tcdb-extension/manifest.json', content: manifest },
-    { name: 'cache-tcdb-extension/content.js', content: buildTcdbCompanionScript(safeUrl, 'extension') },
-    { name: 'cache-tcdb-extension/cache-bridge.js', content: buildChromeCacheBridgeScript(safeUrl) },
-    { name: 'cache-tcdb-extension/README.txt', content: readme },
+    { name: 'cache-auto-importer-extension/manifest.json', content: manifest },
+    { name: 'cache-auto-importer-extension/content.js', content: buildTcdbCompanionScript(safeUrl, 'extension') },
+    { name: 'cache-auto-importer-extension/cache-bridge.js', content: buildChromeCacheBridgeScript(safeUrl) },
+    { name: 'cache-auto-importer-extension/README.txt', content: readme },
   ];
 }
 
@@ -1367,12 +1434,12 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 
 export function downloadTcdbUserscript(cacheAppUrl: string) {
   const script = buildTcdbUserscript(cacheAppUrl);
-  triggerBlobDownload(new Blob([script], { type: 'text/javascript;charset=utf-8' }), 'cache-tcdb-importer.user.js');
+  triggerBlobDownload(new Blob([script], { type: 'text/javascript;charset=utf-8' }), 'cache-auto-importer.user.js');
 }
 
 export function downloadTcdbChromeExtensionZip(cacheAppUrl: string) {
   const files = buildTcdbExtensionFiles(cacheAppUrl);
   const zipBytes = buildUncompressedZip(files);
   const arrayBuf = zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength) as ArrayBuffer;
-  triggerBlobDownload(new Blob([arrayBuf], { type: 'application/zip' }), 'cache-tcdb-extension.zip');
+  triggerBlobDownload(new Blob([arrayBuf], { type: 'application/zip' }), 'cache-auto-importer-extension.zip');
 }
