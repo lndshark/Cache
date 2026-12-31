@@ -180,14 +180,16 @@ export function CollectionBrowser({
     let wishlist = 0;
     let ordered = 0;
     let sold = 0;
+    let nonWishlistAll = 0;
     for (const item of scopedItems) {
+      if (item.status !== 'wishlist') nonWishlistAll++;
       if (item.loanedTo) loaned++;
       else if (item.status === 'owned') owned++;
       if (item.status === 'wishlist') wishlist++;
       else if (item.status === 'ordered') ordered++;
       else if (item.status === 'sold') sold++;
     }
-    return { all: scopedItems.length, owned, loaned, wishlist, ordered, sold };
+    return { all: nonWishlistAll, owned, loaned, wishlist, ordered, sold };
   }, [scopedItems]);
 
   const locations = useMemo(() => {
@@ -202,6 +204,7 @@ export function CollectionBrowser({
     const q = search.trim().toLowerCase();
     const list = scopedItems.filter((item) => {
       if (!wishlistOnly) {
+        if (statusFilter === 'all' && item.status === 'wishlist') return false;
         if (statusFilter === 'loaned' && !item.loanedTo) return false;
         if (statusFilter === 'owned' && (item.status !== 'owned' || Boolean(item.loanedTo))) return false;
         if (
@@ -689,7 +692,7 @@ export function CollectionBrowser({
               aria-label="Filter by status"
               className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
             >
-              <option value="all">All Statuses</option>
+              <option value="all">All (Excl. Wishlist)</option>
               <option value="owned">Owned (In Vault)</option>
               <option value="wishlist">Wishlist</option>
               <option value="ordered">Ordered</option>
@@ -951,11 +954,23 @@ export function CollectionBrowser({
           )}
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="rounded-xl border border-[#252B36] bg-[#151920] py-12 px-6 text-center space-y-2">
+        <div className="rounded-xl border border-[#252B36] bg-[#151920] py-12 px-6 text-center space-y-3">
           <p className="text-sm font-medium text-[#F1F3F5]">No matching items</p>
           <p className="text-xs text-[#98A2B3]">
-            Adjust your search terms or clear active status, condition, and location filters.
+            {!wishlistOnly && statusFilter === 'all' && statusCounts.wishlist > 0
+              ? `No owned items here yet — ${statusCounts.wishlist} item${statusCounts.wishlist === 1 ? ' is' : 's are'} currently on your wishlist.`
+              : 'Adjust your search terms or clear active status, condition, and location filters.'}
           </p>
+          {!wishlistOnly && statusFilter === 'all' && statusCounts.wishlist > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('wishlist')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#E6AC3C] hover:border-[#D99B26] transition-colors cursor-pointer"
+            >
+              <Heart className="w-3.5 h-3.5" />
+              View Wishlist ({statusCounts.wishlist})
+            </button>
+          )}
         </div>
       ) : isComicsGrouped ? (
         <ComicsGroupedView

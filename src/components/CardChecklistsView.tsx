@@ -9,6 +9,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   Globe,
+  Heart,
   ListChecks,
   Loader2,
   MinusSquare,
@@ -154,7 +155,7 @@ export function CardChecklistsView({
 
   // Checklist detail filters & busy rows
   const [entrySearch, setEntrySearch] = useState('');
-  const [entryFilter, setEntryFilter] = useState<'all' | 'owned' | 'missing'>('all');
+  const [entryFilter, setEntryFilter] = useState<'all' | 'owned' | 'missing' | 'wishlist'>('all');
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CardChecklist | null>(null);
@@ -195,12 +196,24 @@ export function CardChecklistsView({
     [checklists, activeId]
   );
 
+  const findMatchingWishlistCard = useCallback(
+    (list: CardChecklist, entry: CardChecklistEntry): CollectionItem | undefined =>
+      items.find(
+        (i) =>
+          i.collectionType === 'cards' &&
+          i.status === 'wishlist' &&
+          doesCardMatchChecklistEntry(i, list, entry)
+      ),
+    [items]
+  );
+
   const filteredEntries = useMemo(() => {
     if (!activeChecklist) return [];
     const q = entrySearch.trim().toLowerCase();
     return activeChecklist.entries.filter((e) => {
       if (entryFilter === 'owned' && !e.owned) return false;
       if (entryFilter === 'missing' && e.owned) return false;
+      if (entryFilter === 'wishlist' && (e.owned || !findMatchingWishlistCard(activeChecklist, e))) return false;
       if (!q) return true;
       return [e.cardNumber, e.title, e.player, e.team, e.notes]
         .filter(Boolean)
@@ -208,7 +221,7 @@ export function CardChecklistsView({
         .toLowerCase()
         .includes(q);
     });
-  }, [activeChecklist, entrySearch, entryFilter]);
+  }, [activeChecklist, entrySearch, entryFilter, findMatchingWishlistCard]);
 
   const parsedTableResult = useMemo(
     () => (tableText.trim() ? parseTabularChecklistWithMetadata(tableText, tableFilename || undefined) : null),
@@ -604,7 +617,7 @@ export function CardChecklistsView({
       const byId = items.find((i) => i.id === entry.itemId);
       if (byId) return byId;
     }
-    return items.find((i) => doesCardMatchChecklistEntry(i, list, entry));
+    return items.find((i) => i.status !== 'wishlist' && doesCardMatchChecklistEntry(i, list, entry));
   };
 
   const persistEntryPatch = async (
@@ -648,7 +661,11 @@ export function CardChecklistsView({
     });
   };
 
-  const buildCardItemFromEntry = (list: CardChecklist, entry: CardChecklistEntry): CollectionItem => {
+  const buildCardItemFromEntry = (
+    list: CardChecklist,
+    entry: CardChecklistEntry,
+    status: 'owned' | 'wishlist' = 'owned'
+  ): CollectionItem => {
     const newId = makeSafeId('item');
     const customFields: Record<string, string | number | boolean> = {
       series: list.title,
@@ -677,7 +694,7 @@ export function CardChecklistsView({
             : 'Base Card',
       genre: list.sport || '',
       condition: 'near_mint',
-      status: 'owned',
+      status,
       purchasePrice: 0,
       currentValue: entry.estimatedValue || 0,
       rating: 0,
@@ -700,11 +717,18 @@ export function CardChecklistsView({
       let linkedItemId = entry.itemId || '';
 
       if (nextOwned) {
-        const existing = findExistingCardItem(list, entry);
-        if (existing) {
-          linkedItemId = existing.id;
+        const existingOwned = findExistingCardItem(list, entry);
+        const existingWish = findMatchingWishlistCard(list, entry);
+        if (existingOwned) {
+          linkedItemId = existingOwned.id;
+        } else if (existingWish) {
+          await onSaveCardItem(
+            { ...existingWish, status: 'owned', updatedAt: new Date().toISOString() },
+            false
+          );
+          linkedItemId = existingWish.id;
         } else {
-          const newItem = buildCardItemFromEntry(list, entry);
+          const newItem = buildCardItemFromEntry(list, entry, 'owned');
           await onSaveCardItem(newItem, true);
           linkedItemId = newItem.id;
         }
@@ -724,6 +748,29 @@ export function CardChecklistsView({
     }
   };
 
+  const handleToggleWishlist = async (list: CardChecklist, entry: CardChecklistEntry) => {
+    if (!canEdit || busyEntryId || bulkBusy || entry.owned) return;
+    setBusyEntryId(entry.id);
+    setErrorMsg('');
+    try {
+      const existingWish = findMatchingWishlistCard(list, entry);
+      if (existingWish) {
+        if (onDeleteCardItems) {
+          await onDeleteCardItems([existingWish.id]);
+        } else {
+          setErrorMsg('Unable to remove wishlist item right now.');
+        }
+      } else {
+        const wishItem = buildCardItemFromEntry(list, entry, 'wishlist');
+        await onSaveCardItem(wishItem, true);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update wishlist.');
+    } finally {
+      setBusyEntryId(null);
+    }
+  };
+
   const handleSelectAllVisible = async (list: CardChecklist, targetEntries: CardChecklistEntry[]) => {
     if (!canEdit || bulkBusy || busyEntryId || targetEntries.length === 0) return;
     const markOwned = targetEntries.some((e) => !e.owned);
@@ -734,16 +781,21 @@ export function CardChecklistsView({
     setErrorMsg('');
     try {
       const newItems: CollectionItem[] = [];
+      const promotedItems: CollectionItem[] = [];
       const idsToDelete = new Set<string>();
       const updates: Array<{ entryId: string; owned: boolean; itemId: string }> = [];
 
       for (const entry of toChange) {
         if (markOwned) {
-          const existing = findExistingCardItem(list, entry);
-          if (existing) {
-            updates.push({ entryId: entry.id, owned: true, itemId: existing.id });
+          const existingOwned = findExistingCardItem(list, entry);
+          const existingWish = !existingOwned ? findMatchingWishlistCard(list, entry) : undefined;
+          if (existingOwned) {
+            updates.push({ entryId: entry.id, owned: true, itemId: existingOwned.id });
+          } else if (existingWish) {
+            promotedItems.push({ ...existingWish, status: 'owned', updatedAt: new Date().toISOString() });
+            updates.push({ entryId: entry.id, owned: true, itemId: existingWish.id });
           } else {
-            const newItem = buildCardItemFromEntry(list, entry);
+            const newItem = buildCardItemFromEntry(list, entry, 'owned');
             newItems.push(newItem);
             updates.push({ entryId: entry.id, owned: true, itemId: newItem.id });
           }
@@ -754,6 +806,10 @@ export function CardChecklistsView({
           }
           updates.push({ entryId: entry.id, owned: false, itemId: '' });
         }
+      }
+
+      for (const promoted of promotedItems) {
+        await onSaveCardItem(promoted, false);
       }
 
       if (newItems.length > 0) {
@@ -1227,17 +1283,20 @@ export function CardChecklistsView({
                       </button>
                     )}
                     <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
-                      {(['all', 'owned', 'missing'] as const).map((tab) => (
+                      {(['all', 'owned', 'missing', 'wishlist'] as const).map((tab) => (
                         <button
                           key={tab}
                           type="button"
                           onClick={() => setEntryFilter(tab)}
-                          className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
+                          className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
                             entryFilter === tab
                               ? 'bg-[#D99B26] text-[#0D0F12]'
                               : 'text-[#98A2B3] hover:text-[#F1F3F5]'
                           }`}
                         >
+                          {tab === 'wishlist' && (
+                            <Heart className={`w-3 h-3 ${entryFilter === 'wishlist' ? 'fill-[#0D0F12]' : ''}`} />
+                          )}
                           {tab}
                         </button>
                       ))}
@@ -1286,6 +1345,8 @@ export function CardChecklistsView({
                       {filteredEntries.map((entry, idx) => {
                         const busy = busyEntryId === entry.id;
                         const linked = findExistingCardItem(activeChecklist, entry);
+                        const wishItem = !entry.owned ? findMatchingWishlistCard(activeChecklist, entry) : undefined;
+                        const displayItem = linked || wishItem;
                         const entryHref = getSafeTcdbHref(entry.tcdbUrl);
                         return (
                           <tr
@@ -1308,7 +1369,9 @@ export function CardChecklistsView({
                                 title={
                                   entry.owned
                                     ? 'Uncheck and remove from vault'
-                                    : 'Check off and add to vault'
+                                    : wishItem
+                                      ? 'Check off and move from wishlist to vault'
+                                      : 'Check off and add to vault'
                                 }
                                 className="text-[#D99B26] disabled:opacity-50 cursor-pointer"
                               >
@@ -1326,10 +1389,10 @@ export function CardChecklistsView({
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-2 min-w-0">
-                          {linked ? (
+                          {displayItem ? (
                             <button
                               type="button"
-                              onClick={() => onSelectItem(linked)}
+                              onClick={() => onSelectItem(displayItem)}
                               className="font-medium text-[#F1F3F5] hover:text-[#E6AC3C] text-left cursor-pointer"
                             >
                               {entry.player || entry.title}
@@ -1342,6 +1405,11 @@ export function CardChecklistsView({
                           {entry.owned && linked && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 shrink-0">
                               <Check className="w-3 h-3" /> In Vault
+                            </span>
+                          )}
+                          {!entry.owned && wishItem && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] text-[#D99B26] shrink-0">
+                              <Heart className="w-2.5 h-2.5 fill-[#D99B26]" /> Wishlist
                             </span>
                           )}
                         </div>
@@ -1357,6 +1425,26 @@ export function CardChecklistsView({
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="inline-flex items-center gap-2">
+                          {canEdit && !entry.owned && (
+                            <button
+                              type="button"
+                              disabled={busy || bulkBusy}
+                              onClick={() => void handleToggleWishlist(activeChecklist, entry)}
+                              aria-label={
+                                wishItem
+                                  ? `Remove ${entry.title} from wishlist`
+                                  : `Add ${entry.title} to wishlist`
+                              }
+                              title={wishItem ? 'Remove from wishlist' : 'Add to wishlist'}
+                              className={`disabled:opacity-40 transition-colors cursor-pointer ${
+                                wishItem
+                                  ? 'text-[#D99B26] hover:text-[#E6AC3C]'
+                                  : 'text-[#667085] hover:text-[#D99B26]'
+                              }`}
+                            >
+                              <Heart className={`w-3.5 h-3.5 ${wishItem ? 'fill-[#D99B26]' : ''}`} />
+                            </button>
+                          )}
                           {entryHref && (
                             <button
                               type="button"
