@@ -3,6 +3,7 @@ import {
   Bookmark,
   Calculator,
   ClipboardPaste,
+  ExternalLink,
   FileCode2,
   Heart,
   ImageDown,
@@ -141,6 +142,8 @@ export function ItemFormModal({
   const [bookSource, setBookSource] = useState<BookCoverSource>('auto');
   const [pullingCover, setPullingCover] = useState<BookCoverSource | null>(null);
   const [coverCandidates, setCoverCandidates] = useState<MetadataCandidate[]>([]);
+  const [lookupCandidates, setLookupCandidates] = useState<MetadataCandidate[]>([]);
+  const [lookupQueryLabel, setLookupQueryLabel] = useState('');
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadingBackCover, setUploadingBackCover] = useState(false);
   const [backCoverUrl, setBackCoverUrl] = useState('');
@@ -212,6 +215,8 @@ export function ItemFormModal({
     setValuationSourceOverride(undefined);
     setPullingCover(null);
     setCoverCandidates([]);
+    setLookupCandidates([]);
+    setLookupQueryLabel('');
     setFeedback('');
     setPrivateNote('');
 
@@ -221,6 +226,18 @@ export function ItemFormModal({
         .catch(() => setPrivateNote(''));
     }
   }, [open, initialItem, defaultType, encryptionPassphrase]);
+
+  useEffect(() => {
+    if (lookupCandidates.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setLookupCandidates([]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [lookupCandidates.length]);
 
   const relevantCustomFields = customFieldDefs.filter(
     (d) => d.collectionType === 'all' || d.collectionType === collectionType
@@ -635,20 +652,35 @@ export function ItemFormModal({
         setFeedback(data?.error || 'Unable to reach metadata catalog right now.');
         return;
       }
-      const first = data?.results?.[0];
-      if (!first) {
+      const results: MetadataCandidate[] = Array.isArray(data?.results) ? data.results : [];
+      if (results.length === 0) {
         setFeedback('No catalog match found.');
         return;
       }
-      applyCandidateFields(first, {
-        preserveTitle: true,
-        message: `Loaded details from ${first.metadataSource}.`,
-      });
+      if (results.length === 1) {
+        const first = results[0];
+        applyCandidateFields(first, {
+          preserveTitle: !isNew,
+          message: `Loaded details from ${first.metadataSource}.`,
+        });
+        return;
+      }
+      setLookupQueryLabel(title.trim() || barcode.trim() || parsedCvId);
+      setLookupCandidates(results);
     } catch {
       setFeedback('Unable to reach metadata catalog right now.');
     } finally {
       setLookingUp(false);
     }
+  };
+
+  const handleSelectLookupCandidate = (cand: MetadataCandidate) => {
+    applyCandidateFields(cand, {
+      preserveTitle: !isNew,
+      message: `Loaded ${cand.title} from ${cand.metadataSource || 'catalog'}.`,
+    });
+    setLookupCandidates([]);
+    setLookupQueryLabel('');
   };
 
   const handlePullBookCover = async (source: BookCoverSource) => {
@@ -929,6 +961,8 @@ export function ItemFormModal({
               type="button"
               onClick={() => {
                 setCollectionType(t);
+                setLookupCandidates([]);
+                setLookupQueryLabel('');
                 if (isNew && !format) setFormat(COLLECTION_META[t].defaultFormat);
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1794,6 +1828,147 @@ export function ItemFormModal({
           </button>
         </div>
       </form>
+
+      {lookupCandidates.length > 0 && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            setLookupCandidates([]);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Select autofill match"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-2xl bg-[#111419] border border-[#252B36] shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#252B36]">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-semibold text-[#F1F3F5]">
+                  Select a Match
+                </h3>
+                <p className="text-xs text-[#98A2B3] mt-0.5 truncate">
+                  {lookupCandidates.length} results found
+                  {lookupQueryLabel ? ` for “${lookupQueryLabel}”` : ''} — pick the exact {meta.singular.toLowerCase()} to auto-fill.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLookupCandidates([])}
+                aria-label="Close selection screen"
+                className="p-1.5 rounded-lg text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] transition-colors shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[#252B36]/80">
+              {lookupCandidates.map((cand, idx) => {
+                const sourceHref = getSafeExternalSourceHref(cand.sourceUrl);
+                const detailsLine = [
+                  cand.creator,
+                  cand.publisher,
+                  cand.releaseYear || '',
+                  cand.platform,
+                  cand.format,
+                  cand.barcode,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <div
+                    key={`${cand.metadataSource}-${cand.externalId || cand.barcode || cand.title}-${idx}`}
+                    onClick={() => handleSelectLookupCandidate(cand)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectLookupCandidate(cand);
+                      }
+                    }}
+                    className="group flex items-start gap-4 px-5 py-3.5 hover:bg-[#151920] transition-colors cursor-pointer"
+                  >
+                    <div
+                      className={`w-12 ${
+                        collectionType === 'music' ? 'h-12' : 'h-[72px]'
+                      } rounded-lg overflow-hidden shrink-0 border border-[#252B36] bg-[#0D0F12]`}
+                    >
+                      <CoverArtwork
+                        title={cand.title}
+                        creator={cand.creator}
+                        collectionType={collectionType}
+                        coverUrl={cand.coverUrl}
+                        aspect={collectionType === 'music' ? 'square' : 'portrait'}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#F1F3F5] group-hover:text-[#E6AC3C] transition-colors leading-snug">
+                            {cand.title}
+                          </p>
+                          {cand.subtitle && (
+                            <p className="text-xs text-[#98A2B3] truncate">{cand.subtitle}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectLookupCandidate(cand);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Select
+                        </button>
+                      </div>
+                      {detailsLine && (
+                        <p className="text-xs text-[#98A2B3] line-clamp-1">{detailsLine}</p>
+                      )}
+                      {cand.notes && (
+                        <p className="text-[11px] text-[#667085] line-clamp-2 leading-relaxed">
+                          {cand.notes}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-3 pt-0.5 text-[11px] text-[#98A2B3]">
+                        <span>{cand.metadataSource || 'Catalog'}</span>
+                        {cand.externalId && (
+                          <span className="font-mono text-[#667085]">{cand.externalId}</span>
+                        )}
+                        {sourceHref && (
+                          <a
+                            href={sourceHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors"
+                          >
+                            View Source
+                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[#252B36] bg-[#0D0F12]/60">
+              <button
+                type="button"
+                onClick={() => setLookupCandidates([])}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
