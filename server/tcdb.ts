@@ -519,6 +519,20 @@ function detectSportFromPath(text: string): string {
   return '';
 }
 
+function extractBreadcrumbGenre(html: string): string {
+  const navMatch =
+    html.match(/<nav\b[^>]*aria-label=["']breadcrumb["'][^>]*>([\s\S]*?)<\/nav>/i) ||
+    html.match(/<(?:ol|ul)\b[^>]*class=["'][^"']*breadcrumb[^"']*["'][^>]*>([\s\S]*?)<\/(?:ol|ul)>/i);
+  if (!navMatch) return '';
+  const liMatches = Array.from(navMatch[1].matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi));
+  if (liMatches.length < 2) return '';
+  const secondLi = liMatches[1][1];
+  const anchorMatch = secondLi.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+  const raw = stripTags(anchorMatch ? anchorMatch[1] : secondLi);
+  if (!raw || /^(home|cards?|tcdb)$/i.test(raw)) return '';
+  return normalizeSportLabel(raw);
+}
+
 function parsePrice(text: string): number {
   const patterns = [
     /(?:median|avg|average|estimated?|est\.?|guide|value|price)\s*[:\-]?\s*\$\s*([\d,]+(?:\.\d{1,2})?)/i,
@@ -635,7 +649,9 @@ export function parseTcdbCardHtml(html: string, canonicalUrl: string): ScrapedTc
   const plain = stripTags(html).slice(0, 12000);
   const releaseYear = extractYear(series || cleanTitleRaw || plain);
   const publisher = detectPublisher(series || cleanTitleRaw);
-  const sport = detectSportFromPath(allImgs.join(' ') + ' ' + plain.slice(0, 2000));
+  const sport =
+    extractBreadcrumbGenre(html) ||
+    detectSportFromPath(allImgs.join(' ') + ' ' + plain.slice(0, 2000));
 
   // Extract team / note markers (RC, AU, MEM, etc.)
   const notesMarkers: string[] = [];
@@ -763,6 +779,7 @@ export function parseTcdbChecklistHtml(
     detectPublisher(cleanTitle || setNameH1 || urlSlugTitle || ogTitle || rawTitle) ||
     validCompanyAnchor;
   let sport =
+    extractBreadcrumbGenre(html) ||
     detectSportFromPath(breadcrumbHtml) ||
     detectSportFromPath(canonicalUrl) ||
     detectSportFromPath(cleanTitle || urlSlugTitle || ogTitle || rawTitle);

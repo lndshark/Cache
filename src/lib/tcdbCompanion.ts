@@ -506,6 +506,17 @@ ${
     }
   });
 
+  function extractBreadcrumbGenre() {
+    var bcEl = document.querySelector('nav[aria-label="breadcrumb" i]') || document.querySelector('.breadcrumb');
+    if (!bcEl) return '';
+    var lis = bcEl.querySelectorAll('li');
+    if (lis.length < 2) return '';
+    var anchor = lis[1].querySelector('a');
+    var label = txt(anchor || lis[1]);
+    if (!label || /^(home|cards?|tcdb)$/i.test(label)) return '';
+    return label;
+  }
+
   function extractCardPayload() {
     var og = document.querySelector('meta[property="og:title"]');
     var rawTitle = ((og ? og.getAttribute('content') : '') || document.title || '')
@@ -622,6 +633,7 @@ ${
             player: player,
             series: series,
             cardNumber: num,
+            sport: extractBreadcrumbGenre() || undefined,
             frontImageUrl: fd || frUrl || (frObj ? frObj.src : ''),
             backImageUrl: bd || bkUrl || (bkObj ? bkObj.src : ''),
             estimatedValue: estimatedValue,
@@ -772,7 +784,7 @@ ${
       var t = txt(el);
       if (t) headingCandidates.push(t);
     });
-    var bc = document.querySelector('.breadcrumb, nav[aria-label*="breadcrumb" i]');
+    var bc = document.querySelector('nav[aria-label="breadcrumb" i], .breadcrumb');
     if (bc) {
       var bcLinks = bc.querySelectorAll('a');
       if (bcLinks.length > 0) {
@@ -794,7 +806,7 @@ ${
       title = urlSlugTitle || cleanHeading(headingCandidates[0] || document.title) || 'TCDB Checklist';
     }
 
-    var sport = '';
+    var sport = extractBreadcrumbGenre();
     var releaseYear = 0;
     var publisher = '';
 
@@ -805,11 +817,13 @@ ${
     }
 
     if (bc) {
-      var spAnchor = bc.querySelector('a[href*="/sp/"]');
-      if (spAnchor) {
-        var spM = (spAnchor.getAttribute('href') || '').match(/\\/sp\\/([^/?#]+)/i);
-        if (spM && spM[1]) {
-          try { sport = decodeURIComponent(spM[1]); } catch (e) { sport = spM[1]; }
+      if (!sport) {
+        var spAnchor = bc.querySelector('a[href*="/sp/"]');
+        if (spAnchor) {
+          var spM = (spAnchor.getAttribute('href') || '').match(/\\/sp\\/([^/?#]+)/i);
+          if (spM && spM[1]) {
+            try { sport = decodeURIComponent(spM[1]); } catch (e) { sport = spM[1]; }
+          }
         }
       }
       if (!releaseYear) {
@@ -1165,7 +1179,7 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
   const header = `// ==UserScript==
 // @name         Cache — TCDB Card & Checklist Importer
 // @namespace    cache-collection-manager
-// @version      1.1.4
+// @version      1.1.5
 // @description  Opens a floating Cache bar on tcdb.com card and checklist pages and sends cards (with front & back scans) directly into your already-open Cache tab.
 // @match        https://www.tcdb.com/ViewCard.cfm*
 // @match        https://tcdb.com/ViewCard.cfm*
@@ -1192,7 +1206,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     {
       manifest_version: 3,
       name: 'Cache TCDB Importer',
-      version: '1.1.4',
+      version: '1.1.5',
       description:
         'Adds a floating Cache bar to tcdb.com card and checklist pages and sends cards & scans directly into your already-open Cache tab.',
       permissions: ['storage'],
@@ -1219,7 +1233,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
     2
   );
 
-  const readme = `Cache — TCDB Card & Checklist Importer v1.1.4 (Chrome / Edge / Brave Extension)
+  const readme = `Cache — TCDB Card & Checklist Importer v1.1.5 (Chrome / Edge / Brave Extension)
 Target Cache URL: ${safeUrl}
 
 Quick 3-step install (or update):

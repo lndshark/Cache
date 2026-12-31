@@ -627,6 +627,20 @@ function detectSport(text: string): string {
   return '';
 }
 
+function extractBreadcrumbGenre(html: string): string {
+  const navMatch =
+    html.match(/<nav\b[^>]*aria-label=["']breadcrumb["'][^>]*>([\s\S]*?)<\/nav>/i) ||
+    html.match(/<(?:ol|ul)\b[^>]*class=["'][^"']*breadcrumb[^"']*["'][^>]*>([\s\S]*?)<\/(?:ol|ul)>/i);
+  if (!navMatch) return '';
+  const liMatches = Array.from(navMatch[1].matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi));
+  if (liMatches.length < 2) return '';
+  const secondLi = liMatches[1][1];
+  const anchorMatch = secondLi.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i);
+  const raw = stripTags(anchorMatch ? anchorMatch[1] : secondLi);
+  if (!raw || /^(home|cards?|tcdb)$/i.test(raw)) return '';
+  return normalizeSportLabel(raw);
+}
+
 function cleanChecklistTitle(raw: string): string {
   return decodeHtmlEntities(String(raw || ''))
     .replace(/\s*\|\s*Trading Card Database.*$/i, '')
@@ -946,7 +960,9 @@ export function parseTcdbCardHtmlClient(html: string, fallbackUrl?: string): Imp
   const plain = stripTags(html).slice(0, 12000);
   const releaseYear = extractYear(series || cleanTitleRaw || plain);
   const publisher = detectPublisher(series || cleanTitleRaw);
-  const sport = detectSport(allImgs.join(' ') + ' ' + plain.slice(0, 2000));
+  const sport =
+    extractBreadcrumbGenre(html) ||
+    detectSport(allImgs.join(' ') + ' ' + plain.slice(0, 2000));
 
   const notesMarkers: string[] = [];
   if (/\bRC\b|\bRookie Card\b/i.test(cleanTitleRaw + ' ' + h4Text)) notesMarkers.push('Rookie Card');
@@ -1146,10 +1162,11 @@ export function parseTcdbChecklistHtmlClient(html: string, fallbackUrl?: string)
     );
   }
 
+  const breadcrumbGenre = extractBreadcrumbGenre(html);
   const meta = inferChecklistMetadata({
     title: bestTitle,
     publisher: detectedCompany,
-    sport: spLinkMatch?.[1] ? detectSport(`/sp/${spLinkMatch[1]}`) : '',
+    sport: breadcrumbGenre || (spLinkMatch?.[1] ? detectSport(`/sp/${spLinkMatch[1]}`) : ''),
     releaseYear: leadingTitleYearMatch?.[1] || yearLinkMatch?.[1] || '',
     seriesUrl,
     extraText: `${setNameH1} ${rawTitle} ${ogTitle} ${h1Text} ${h2Text} ${stripTags(breadcrumbHtml)}`,
@@ -1699,9 +1716,10 @@ export const CACHE_TCDB_BOOKMARKLET_JS =
   `function UI(m,s,n){var o=d.getElementById('cc-p');if(o)o.remove();var w=E('div');w.id='cc-p';w.style.cssText='position:fixed;bottom:16px;right:16px;z-index:2147483647;max-width:320px;background:rgb(21,25,32);color:rgb(241,243,245);border:1px solid rgb(217,155,38);border-radius:10px;padding:10px 12px;font:12px sans-serif';var tx=E('div');tx.textContent=m;tx.style.marginBottom='6px';w.appendChild(tx);if(s){var b=E('button');b.textContent='Copy';b.style.cssText='margin-right:6px;padding:5px 10px;border:0;border-radius:6px;background:rgb(217,155,38);color:rgb(13,15,18);font-weight:700;cursor:pointer';b.onclick=function(){W(s,function(){tx.textContent='Copied! Paste in Cache.';},function(){var x=E('textarea');x.value=s;x.style.cssText='display:block;width:280px;height:60px;margin-top:6px';w.appendChild(x);x.select();});};w.appendChild(b);var j=E('button');j.textContent='Save .json';j.style.cssText='margin-right:6px;padding:5px 10px;border:1px solid rgb(44,51,64);border-radius:6px;background:rgb(28,33,42);color:rgb(241,243,245);cursor:pointer';j.onclick=function(){S(s,n);tx.textContent='Saved '+n;};w.appendChild(j);}var k=E('button');k.textContent='X';k.style.cssText='padding:5px 8px;border:1px solid rgb(44,51,64);border-radius:6px;background:rgb(28,33,42);color:rgb(152,162,179);cursor:pointer';k.onclick=function(){w.remove();};w.appendChild(k);d.body.appendChild(w);}` +
   `function G(im){try{if(!im||!im.complete||!im.naturalWidth)return '';var r=im.naturalWidth>480?480/im.naturalWidth:1,c=E('canvas');c.width=Math.max(1,Math.round(im.naturalWidth*r));c.height=Math.max(1,Math.round(im.naturalHeight*r));var g=c.getContext('2d');if(!g)return '';g.fillStyle='rgb(13,15,18)';g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);var u=c.toDataURL('image/jpeg',.78);return u.length<9e5?u:'';}catch(e){return '';}}` +
   `function L(u){return new Promise(function(res){if(!u){res('');return;}try{var a=new URL(u,l.origin);if(!/tcdb\\.com$/i.test(a.hostname)){res('');return;}a.protocol=l.protocol;a.host=l.host;var i=new Image(),dn=0,tm=setTimeout(function(){if(!dn){dn=1;res('');}},3e3);i.onload=function(){if(!dn){dn=1;clearTimeout(tm);res(G(i));}};i.onerror=function(){if(!dn){dn=1;clearTimeout(tm);res('');}};i.src=a.href;}catch(e){res('');}});}` +
+  `function BC(){var n=d.querySelector('nav[aria-label="breadcrumb" i]')||d.querySelector('.breadcrumb');if(!n)return '';var ls=n.querySelectorAll('li');if(ls.length<2)return '';var a=ls[1].querySelector('a'),v=T(a||ls[1]);return /^(home|cards?|tcdb)$/i.test(v)?'':v;}` +
   `UI('Cache: Reading page...','','');` +
   `if(/\\/viewcard\\.cfm/i.test(l.pathname)){` +
-  `var og=d.querySelector('meta[property="og:title"]'),rt=((og?og.content:'')||d.title||'').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').trim(),h1=T(d.querySelector('h1')),h4=T(d.querySelector('h4')),sr='',nm='',pl='',tt=rt;` +
+  `var og=d.querySelector('meta[property="og:title"]'),rt=((og?og.content:'')||d.title||'').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').trim(),h1=T(d.querySelector('h1')),h4=T(d.querySelector('h4')),sr='',nm='',pl='',tt=rt,csp=BC();` +
   `var m=rt.match(/^(.+?)\\s+#([A-Za-z0-9\\-./]+)\\s*[\\-\\u2013\\u2014]\\s*(.+)$/)||rt.match(/^(.+?)\\s+#([A-Za-z0-9\\-./]+)\\s+(.+)$/);` +
   `if(m){sr=m[1].trim();nm=m[2].trim();pl=m[3].trim();tt=pl+' #'+nm;}else if(h4){var hm=h4.match(/^#?([A-Za-z0-9\\-./]+)\\s+(.+)$/);if(hm){nm=hm[1];pl=hm[2];sr=h1;tt=pl+' #'+nm;}}` +
   `var cm=l.href.match(/cid[\\/=](\\d+)/i),cid=cm?cm[1]:'',ci=[],us=[];` +
@@ -1713,15 +1731,15 @@ export const CACHE_TCDB_BOOKMARKLET_JS =
   `var fo=ci.find(function(x){return F(x.s);})||ci[0],bo=ci.find(function(x){return x!==fo&&B(x.s);}),fu=us.find(F)||(fo?U(fo.s):'')||us[0]||'',bu=us.find(function(u){return u!==fu&&B(u);})||(bo?U(bo.s):'')||'';` +
   `var pm=(d.body.innerText||'').match(/(?:Median(?:\\s+Price)?|Average(?:\\s+Price)?|Avg\\.?(?:\\s+Price)?|Est\\.?\\s*Value|Price\\s+Guide|Price|Value)[^$]{0,50}\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/i),vl=pm?P(pm[0]):0;` +
   `var fd=fo?G(fo.e):'',bd=bo?G(bo.e):'',fn='cache-card-'+(cid||'tcdb')+'.json';` +
-  `function send(a,b){var o={source:'cache-tcdb-bookmarklet',kind:'card',card:{title:tt,player:pl,series:sr,cardNumber:nm,frontImageUrl:a||fu,backImageUrl:b||bu,estimatedValue:vl,tcdbUrl:l.href}},js=JSON.stringify(o),lb=(a&&b)?'front & back saved':a?'front saved':b?'back saved':'URLs only';W(js,function(){UI('Copied '+tt+' ('+lb+')',js,fn);},function(){UI('Ready: '+tt+' ('+lb+') - click Copy or Save .json',js,fn);});}` +
+  `function send(a,b){var o={source:'cache-tcdb-bookmarklet',kind:'card',card:{title:tt,player:pl,series:sr,cardNumber:nm,sport:csp||undefined,frontImageUrl:a||fu,backImageUrl:b||bu,estimatedValue:vl,tcdbUrl:l.href}},js=JSON.stringify(o),lb=(a&&b)?'front & back saved':a?'front saved':b?'back saved':'URLs only';W(js,function(){UI('Copied '+tt+' ('+lb+')',js,fn);},function(){UI('Ready: '+tt+' ('+lb+') - click Copy or Save .json',js,fn);});}` +
   `if((fd||!fu)&&(bd||!bu)){send(fd,bd);return;}` +
   `Promise.all([fd?Promise.resolve(fd):L(fu),bd?Promise.resolve(bd):L(bu)]).then(function(r){send(r[0]||fd,r[1]||bd);});return;}` +
   `var cs=[],sn={};` +
   `Array.prototype.forEach.call(d.querySelectorAll('tr'),function(tr){var a=tr.querySelector('a[href*="ViewCard.cfm"]');if(!a)return;var u='';try{u=new URL(a.getAttribute('href'),l.origin).href;}catch(e){return;}if(sn[u])return;sn[u]=1;var td=Array.prototype.map.call(tr.querySelectorAll('td'),T).filter(Boolean),lt=T(a),ni=td.findIndex(function(c){return /^[A-Za-z]{0,4}[-#]?\\d{1,5}[A-Za-z]?$/.test(c)&&c.length<13;}),nm=ni>=0?td[ni].replace(/^#/,''):'',pl=lt&&lt!=nm&&lt.length>1?lt:(ni>=0&&td[ni+1]?td[ni+1]:td[0]||''),pi=td.indexOf(pl),tm=pi>=0&&td[pi+1]&&!/^\\$/.test(td[pi+1])?td[pi+1]:'',nt=td.filter(function(c){return /\\b(RC|AU|MEM|SP|SSP|VAR|ERR|SN\\d+)\\b/i.test(c)&&c.length<41;}).join(', '),pc=td.find(function(c){return /\\$\\s*[\\d,]+(?:\\.\\d{1,2})?/.test(c);}),fr='',bk='';Array.prototype.forEach.call(tr.querySelectorAll('img'),function(i){var q=U(i.currentSrc||i.src||'');if(!q)return;if(!fr&&/fr\\./i.test(q))fr=q;else if(!bk&&/bk\\./i.test(q))bk=q;else if(!fr)fr=q;});cs.push({cardNumber:nm,title:nm?(pl||'Card')+' #'+nm:pl,player:pl,team:tm,notes:nt,tcdbUrl:u,frontImageUrl:fr,backImageUrl:bk,estimatedValue:pc?P(pc):0});});` +
   `if(!cs.length){UI('No cards found. Open a ViewCard.cfm or Checklist.cfm page.','','');return;}` +
-  `var og2=d.querySelector('meta[property="og:title"]'),ct=(T(d.querySelector('#setname-content h1'))||T(d.querySelector('h1'))||(og2?og2.content:'')||d.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist.*$/i,'').trim(),sp='',yr=0;` +
+  `var og2=d.querySelector('meta[property="og:title"]'),ct=(T(d.querySelector('#setname-content h1'))||T(d.querySelector('h1'))||(og2?og2.content:'')||d.title||'TCDB Checklist').replace(/\\s*\\|\\s*Trading Card Database.*$/i,'').replace(/\\s*-?\\s*Checklist.*$/i,'').trim(),sp=BC(),yr=0;` +
   `var ym0=ct.match(/^(18[6-9]\\d|19\\d{2}|20[0-3]\\d)(?:[-/]\\d{2,4})?\\b/);if(ym0)yr=+ym0[1]||0;` +
-  `var bc=d.querySelector('.breadcrumb,nav[aria-label*="breadcrumb" i]');if(bc){var spa=bc.querySelector('a[href*="/sp/"]');if(spa){var sm=(spa.getAttribute('href')||'').match(/\\/sp\\/([^/?#]+)/i);if(sm)sp=decodeURIComponent(sm[1]);}if(!yr){var yra=bc.querySelector('a[href*="/Year/"]');if(yra){var ym=(yra.getAttribute('href')||'').match(/\\/Year\\/(\\d{4})/i);if(ym)yr=+ym[1]||0;}}}` +
+  `var bc=d.querySelector('nav[aria-label="breadcrumb" i],.breadcrumb');if(bc){if(!sp){var spa=bc.querySelector('a[href*="/sp/"]');if(spa){var sm=(spa.getAttribute('href')||'').match(/\\/sp\\/([^/?#]+)/i);if(sm)sp=decodeURIComponent(sm[1]);}}if(!yr){var yra=bc.querySelector('a[href*="/Year/"]');if(yra){var ym=(yra.getAttribute('href')||'').match(/\\/Year\\/(\\d{4})/i);if(ym)yr=+ym[1]||0;}}}` +
   `var js=JSON.stringify({source:'cache-tcdb-bookmarklet',kind:'checklist',checklist:{title:ct,seriesUrl:l.href,sport:sp,releaseYear:yr||undefined,cards:cs}});` +
   `W(js,function(){UI('Copied '+cs.length+' cards from '+ct,js,'cache-checklist.json');},function(){UI('Found '+cs.length+' cards - click Copy or Save .json',js,'cache-checklist.json');});` +
   `}catch(e){alert('Cache bookmarklet error: '+(e&&e.message||e));}})();`;
