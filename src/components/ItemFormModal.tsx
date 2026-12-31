@@ -136,6 +136,7 @@ export function ItemFormModal({
 
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
+  const [bookSource, setBookSource] = useState<BookCoverSource>('auto');
   const [pullingCover, setPullingCover] = useState<BookCoverSource | null>(null);
   const [coverCandidates, setCoverCandidates] = useState<MetadataCandidate[]>([]);
   const [uploadingCover, setUploadingCover] = useState(false);
@@ -616,6 +617,8 @@ export function ItemFormModal({
         }
       } else if (collectionType === 'games' && platform.trim()) {
         params.set('platform', platform.trim());
+      } else if (collectionType === 'books' && bookSource !== 'auto') {
+        params.set('source', bookSource);
       }
       const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
       const data = await res.json();
@@ -668,11 +671,12 @@ export function ItemFormModal({
       }
       if (hits.length === 1 && hits[0].coverUrl) {
         setCoverUrl(hits[0].coverUrl);
+        setCoverCandidates(hits);
         setFeedback(`Applied cover from ${hits[0].metadataSource || BOOK_COVER_SOURCE_LABELS[source]}.`);
         return;
       }
       setCoverCandidates(hits.slice(0, 6));
-      setFeedback(`Found ${hits.length} covers on ${BOOK_COVER_SOURCE_LABELS[source]} — click one to apply.`);
+      setFeedback(`Found ${hits.length} matches on ${BOOK_COVER_SOURCE_LABELS[source]} — click a cover or fill all details.`);
     } catch {
       setFeedback(`Unable to pull covers from ${BOOK_COVER_SOURCE_LABELS[source]} right now.`);
     } finally {
@@ -1120,33 +1124,52 @@ export function ItemFormModal({
                       </button>
                     </div>
                     {coverCandidates.length > 0 && (
-                      <div className="grid grid-cols-3 gap-1.5 pt-1">
-                        {coverCandidates.map((cand, idx) => (
-                          <button
-                            key={`${cand.barcode || cand.title}-${idx}`}
-                            type="button"
-                            onClick={() => {
-                              if (cand.coverUrl) {
-                                setCoverUrl(cand.coverUrl);
-                                setCoverCandidates([]);
-                                setFeedback(`Applied cover from ${cand.metadataSource || 'catalog'}.`);
-                              }
-                            }}
-                            title={[cand.title, cand.releaseYear, cand.barcode].filter(Boolean).join(' · ')}
-                            className={`rounded-md overflow-hidden border transition-colors cursor-pointer ${
-                              coverUrl === cand.coverUrl
-                                ? 'border-[#D99B26]'
-                                : 'border-[#252B36] hover:border-[#D99B26]'
-                            }`}
-                          >
-                            <CoverArtwork
-                              title={cand.title}
-                              collectionType="books"
-                              coverUrl={cand.coverUrl}
-                              aspect="portrait"
-                            />
-                          </button>
-                        ))}
+                      <div className="space-y-1.5 pt-1">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {coverCandidates.map((cand, idx) => (
+                            <button
+                              key={`${cand.barcode || cand.title}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                if (cand.coverUrl) {
+                                  setCoverUrl(cand.coverUrl);
+                                  setFeedback(`Applied cover from ${cand.metadataSource || 'catalog'}.`);
+                                }
+                              }}
+                              title={[cand.title, cand.releaseYear, cand.barcode].filter(Boolean).join(' · ')}
+                              className={`rounded-md overflow-hidden border transition-colors cursor-pointer ${
+                                coverUrl === cand.coverUrl
+                                  ? 'border-[#D99B26]'
+                                  : 'border-[#252B36] hover:border-[#D99B26]'
+                              }`}
+                            >
+                              <CoverArtwork
+                                title={cand.title}
+                                collectionType="books"
+                                coverUrl={cand.coverUrl}
+                                aspect="portrait"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const selected =
+                              coverCandidates.find((c) => c.coverUrl && c.coverUrl === coverUrl) ||
+                              coverCandidates[0];
+                            if (selected) {
+                              applyCandidateFields(selected, {
+                                preserveTitle: true,
+                                message: `Filled metadata & cover from ${selected.metadataSource || 'catalog'}.`,
+                              });
+                              setCoverCandidates([]);
+                            }
+                          }}
+                          className="w-full px-2 py-1 rounded-md bg-[#1C212A] border border-[#2C3340] text-[10px] font-medium text-[#E6AC3C] hover:border-[#D99B26] transition-colors cursor-pointer"
+                        >
+                          Fill metadata from selected match
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1167,6 +1190,19 @@ export function ItemFormModal({
                   placeholder="Enter title"
                   className="flex-1 min-w-[160px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
                 />
+                {collectionType === 'books' && (
+                  <select
+                    value={bookSource}
+                    onChange={(e) => setBookSource(e.target.value as BookCoverSource)}
+                    aria-label="Book metadata source"
+                    className="px-2.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] focus:outline-none focus:border-[#D99B26] shrink-0"
+                  >
+                    <option value="auto">All Sources</option>
+                    <option value="amazon">Amazon</option>
+                    <option value="googlebooks">Google Books</option>
+                    <option value="openlibrary">Open Library</option>
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={handleQuickLookup}

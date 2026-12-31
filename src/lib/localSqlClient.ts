@@ -427,6 +427,7 @@ export async function startBackgroundSync(payload: {
   pacing: string;
   batchCap: number | null;
   excludeSynced: boolean;
+  bookSource?: string;
   onlyIds?: string[];
 }): Promise<{ started: boolean; queued: number; snapshot: ServerSyncSnapshot }> {
   return apiJson('/api/metadata/sync/start', {

@@ -269,6 +269,154 @@ async function verifyRemoteCoverUrl(url: string, minBytes = 2500, timeoutMs = 35
   }
 }
 
+function decodeHtmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/&rlm;|&lrm;|&#x200[ef];|&#820[67];/gi, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 65536 ? String.fromCharCode(code) : ' ';
+    });
+}
+
+function stripTagsClean(raw: string): string {
+  return decodeHtmlEntities(
+    String(raw || '')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[\u200E\u200F\u00A0]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchAmazonBookMetadata(
+  isbn10: string,
+  timeoutMs = 5500
+): Promise<Partial<MetadataCandidate> | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://www.amazon.com/dp/${encodeURIComponent(isbn10)}`, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (!html || /validateCaptcha|Enter the characters you see below/i.test(html)) {
+      return null;
+    }
+
+    const rawTitle = html.match(/id="productTitle"[^>]*>([\s\S]*?)<\/span>/i)?.[1];
+    const title = sanitizeText(stripTagsClean(rawTitle || ''), 200);
+
+    // Extract authors cleanly from author span / byline
+    const bylineMatch = html.match(/id="bylineInfo"[^>]*>([\s\S]{0,4000}?)<\/div>/i)?.[1] || '';
+    const authorNames: string[] = [];
+    const authorRegex = /class="author[^"]*"[\s\S]{0,400}?<a[^>]*>([^<]+)<\/a>/gi;
+    let am: RegExpExecArray | null;
+    while ((am = authorRegex.exec(bylineMatch)) !== null) {
+      const name = sanitizeText(stripTagsClean(am[1]), 80);
+      if (name && !authorNames.includes(name)) authorNames.push(name);
+    }
+    const creator = authorNames.slice(0, 3).join(', ');
+
+    // Detail bullets (strip <style>/<script> first)
+    const bulletsRaw = html.match(/id="detailBullets_feature_div"[^>]*>([\s\S]{0,12000}?)<\/div>\s*<\/div>/i)?.[1]
+      || html.match(/id="detailBullets_feature_div"[^>]*>([\s\S]{0,8000})/i)?.[1]
+      || '';
+    const detailText = stripTagsClean(bulletsRaw);
+
+    const publisherRaw = detailText.match(/Publisher\s*:\s*([^;\n(]+?)(?:\s*\([^)]+\)|\s*;|Language|Publication date|$)/i)?.[1];
+    const publisher = sanitizeText((publisherRaw || '').trim(), 140);
+
+    const pubDateRaw = detailText.match(/Publication date\s*:\s*([A-Za-z]+\s+\d{1,2},\s+\d{4}|\d{4})/i)?.[1];
+    const releaseYear = parseYear(pubDateRaw);
+
+    const isbn13Raw = detailText.match(/ISBN-13\s*:\s*([0-9\-]{13,17})/i)?.[1];
+    const isbn13 = isbn13Raw ? isbn13Raw.replace(/[^0-9]/g, '') : '';
+
+    // Format / binding from active swatch or subtitle
+    const subtitleText = stripTagsClean(html.match(/id="productSubtitle"[^>]*>([\s\S]*?)<\/span>/i)?.[1] || '');
+    const selectedSwatch = stripTagsClean(
+      html.match(/class="swatchElement\s+selected"[\s\S]{0,500}?<span[^>]*>([^<]+)<\/span>/i)?.[1] || ''
+    );
+    const bindingHint = `${selectedSwatch} ${subtitleText}`;
+    let format = '';
+    if (/mass\s*market/i.test(bindingHint)) format = 'Mass Market Paperback';
+    else if (/hardcover|hardback/i.test(bindingHint)) format = 'Hardcover';
+    else if (/paperback|softcover/i.test(bindingHint)) format = 'Paperback';
+    else if (/board\s*book/i.test(bindingHint)) format = 'Board Book';
+    else if (/spiral/i.test(bindingHint)) format = 'Spiral-bound';
+    else if (/kindle/i.test(bindingHint)) format = 'Kindle eBook';
+    else if (/audiobook|audible/i.test(bindingHint)) format = 'Audiobook';
+
+    // Genre from breadcrumbs (skip "Books")
+    const crumbBlock = html.match(/id="wayfinding-breadcrumbs_feature_div"[^>]*>([\s\S]{0,3500}?)<\/div>/i)?.[1] || '';
+    const crumbs: string[] = [];
+    const crumbRe = /class="a-link-normal[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+    let cm: RegExpExecArray | null;
+    while ((cm = crumbRe.exec(crumbBlock)) !== null) {
+      const label = sanitizeText(stripTagsClean(cm[1]), 60);
+      if (label && label.toLowerCase() !== 'books' && !crumbs.includes(label)) {
+        crumbs.push(label);
+      }
+    }
+    const genre = sanitizeText(crumbs.slice(0, 2).join(', '), 90);
+
+    // Description
+    const descBlock = html.match(/id="bookDescription_feature_div"[^>]*>([\s\S]{0,5000}?)<\/div>\s*<\/div>/i)?.[1]
+      || html.match(/id="bookDescription_feature_div"[^>]*>([\s\S]{0,2500})/i)?.[1]
+      || '';
+    const notes = sanitizeText(
+      stripTagsClean(descBlock).replace(/\bRead more\b|\bRead less\b/gi, '').trim(),
+      320
+    );
+
+    // Price
+    const priceMatch = html.match(/class="a-price[^"]*"[\s\S]{0,160}?class="a-offscreen">\$?([\d,]+\.\d{2})/i)?.[1];
+    const parsedPrice = priceMatch ? Number(priceMatch.replace(/,/g, '')) : NaN;
+    const estimatedValue =
+      Number.isFinite(parsedPrice) && parsedPrice >= 0.5 && parsedPrice <= 2000
+        ? Math.round(parsedPrice * 100) / 100
+        : undefined;
+
+    // Hi-res cover URL if available
+    const hiRes =
+      html.match(/data-old-hires="(https:\/\/m\.media-amazon\.com\/images\/I\/[^"]+)"/i)?.[1] ||
+      html.match(/"hiRes"\s*:\s*"(https:\/\/m\.media-amazon\.com\/images\/I\/[^"]+)"/i)?.[1];
+    const coverUrl = hiRes ? sanitizeImageUrl(hiRes) : '';
+
+    return {
+      ...(title ? { title } : {}),
+      ...(creator ? { creator } : {}),
+      ...(publisher ? { publisher } : {}),
+      ...(releaseYear ? { releaseYear } : {}),
+      ...(isbn13 ? { barcode: isbn13 } : {}),
+      ...(format ? { format } : {}),
+      ...(genre ? { genre } : {}),
+      ...(notes ? { notes } : {}),
+      ...(estimatedValue !== undefined ? { estimatedValue } : {}),
+      ...(coverUrl ? { coverUrl } : {}),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface BookSeed {
   title: string;
   subtitle: string;
@@ -390,26 +538,40 @@ async function lookupBooks(
       probes.map(async (p) => ((await verifyRemoteCoverUrl(p.url, 2500)) ? p : null))
     );
     const seenTitleIsbn = new Set<string>();
+    const rawHits: Array<{ seed: BookSeed; isbn10: string; isbn13: string; url: string }> = [];
     for (const hit of checks) {
       if (!hit) continue;
       const key = `${hit.seed.title.toLowerCase()}::${hit.isbn10}`;
       if (seenTitleIsbn.has(key)) continue;
       seenTitleIsbn.add(key);
+      rawHits.push(hit);
+    }
+
+    // Enrich top hit(s) with full Amazon product metadata (publisher, year, format, genre, price, synopsis, hi-res cover)
+    const enrichCount = Math.min(rawHits.length, barcode ? 1 : 2);
+    const enrichedList = await Promise.all(
+      rawHits.slice(0, enrichCount).map((h) => fetchAmazonBookMetadata(h.isbn10))
+    );
+
+    for (let i = 0; i < Math.min(rawHits.length, 8); i++) {
+      const hit = rawHits[i];
+      const amz = i < enrichedList.length ? enrichedList[i] : null;
       results.push({
-        title: hit.seed.title,
+        title: amz?.title || hit.seed.title,
         subtitle: hit.seed.subtitle,
-        creator: hit.seed.creator,
-        publisher: hit.seed.publisher,
-        releaseYear: hit.seed.releaseYear,
-        barcode: hit.isbn13 || hit.isbn10,
-        format: hit.seed.format,
-        genre: hit.seed.genre,
-        coverUrl: hit.url,
-        estimatedValue: 24,
+        creator: amz?.creator || hit.seed.creator,
+        publisher: amz?.publisher || hit.seed.publisher,
+        releaseYear: amz?.releaseYear ?? hit.seed.releaseYear,
+        barcode: amz?.barcode || hit.isbn13 || hit.isbn10,
+        format: amz?.format || hit.seed.format,
+        genre: amz?.genre || hit.seed.genre,
+        coverUrl: amz?.coverUrl || hit.url,
+        estimatedValue: amz?.estimatedValue ?? 24,
+        notes: amz?.notes,
         metadataSource: 'Amazon',
       });
     }
-    return results.slice(0, 8);
+    return results;
   }
 
   // Google Books dedicated lookup (JSON API + key-free direct ISBN cover probe fallback)
@@ -1214,13 +1376,15 @@ async function startServer() {
 
   // Persistent server-side background metadata sync (runs independently of browser tabs/focus)
   const backgroundSyncManager = new BackgroundSyncManager(
-    async (item) => {
+    async (item, opts) => {
       const spec = buildSyncQuery(item);
       if (!spec.query && !spec.barcode && !spec.series && !spec.comicVineId) {
         return { candidates: [] };
       }
       if (item.collectionType === 'books') {
-        return { candidates: await lookupBooks(spec.query, spec.barcode) };
+        const src: BookCoverSource =
+          opts?.bookSource && ALLOWED_BOOK_SOURCES.has(opts.bookSource) ? opts.bookSource : 'auto';
+        return { candidates: await lookupBooks(spec.query, spec.barcode, src) };
       }
       if (item.collectionType === 'movies') {
         return { candidates: await lookupMovies(spec.query, spec.barcode) };
@@ -1286,6 +1450,9 @@ async function startServer() {
               .slice(0, 25000)
           : null;
 
+      const rawBookSource = sanitizeText(body.bookSource, 20).toLowerCase() as BookCoverSource;
+      const bookSource: BookCoverSource = ALLOWED_BOOK_SOURCES.has(rawBookSource) ? rawBookSource : 'auto';
+
       const result = await backgroundSyncManager.start({
         familyId: req.localUser!.familyId,
         collectionFilter,
@@ -1294,6 +1461,7 @@ async function startServer() {
         pacing,
         batchCap,
         excludeSynced,
+        bookSource,
         onlyIds: onlyIds && onlyIds.length > 0 ? onlyIds : null,
       });
       res.json(result);

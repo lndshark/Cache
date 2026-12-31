@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { ALL_COLLECTION_TYPES, COLLECTION_META, CollectionType } from '../types';
 import {
+  BookCoverSource,
   formatWaitDuration,
   SYNC_PACING_LABELS,
   SYNC_PACING_MS,
@@ -41,6 +42,8 @@ export function MetadataSyncPanel({
     setBatchCap,
     excludeSynced,
     setExcludeSynced,
+    bookSource,
+    setBookSource,
     partition,
     coverage,
     comicVineQuota,
@@ -181,21 +184,39 @@ export function MetadataSyncPanel({
         </div>
       </div>
 
-      {/* Sync Flag Filter */}
+      {/* Sync Flag Filter & Book Source */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-        <label className="inline-flex items-center gap-2.5 text-xs text-[#F1F3F5] cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={excludeSynced}
-            disabled={running}
-            onChange={(e) => setExcludeSynced(e.target.checked)}
-            className="w-3.5 h-3.5 rounded accent-[#D99B26] disabled:opacity-50"
-          />
-          <span>Exclude already synced items</span>
-          <span className="text-[11px] text-[#667085]">
-            (manual sync and Refresh All still run)
-          </span>
-        </label>
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="inline-flex items-center gap-2.5 text-xs text-[#F1F3F5] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={excludeSynced}
+              disabled={running}
+              onChange={(e) => setExcludeSynced(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-[#D99B26] disabled:opacity-50"
+            />
+            <span>Exclude already synced items</span>
+            <span className="text-[11px] text-[#667085]">
+              (manual sync and Refresh All still run)
+            </span>
+          </label>
+          {(collectionFilter === 'all' || collectionFilter === 'books') && (
+            <label className="inline-flex items-center gap-2 text-xs text-[#98A2B3]">
+              <span>Book Source</span>
+              <select
+                value={bookSource}
+                disabled={running}
+                onChange={(e) => setBookSource(e.target.value as BookCoverSource)}
+                className="px-2.5 py-1 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5]"
+              >
+                <option value="auto">All Sources</option>
+                <option value="amazon">Amazon</option>
+                <option value="googlebooks">Google Books</option>
+                <option value="openlibrary">Open Library</option>
+              </select>
+            </label>
+          )}
+        </div>
 
         {comicVineQuota?.configured && (collectionFilter === 'all' || collectionFilter === 'comics') && (
           <p className="text-[11px] font-mono tabular-nums text-[#98A2B3]">

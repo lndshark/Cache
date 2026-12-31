@@ -12,6 +12,7 @@ import {
   SYNC_PACING_MS,
   SyncMergeMode,
   SyncPacing,
+  BookCoverSource,
   SyncScope,
 } from '../src/lib/metadataSync.ts';
 import { storageManager } from './db.ts';
@@ -42,6 +43,7 @@ export interface BackgroundSyncStartOptions {
   pacing: SyncPacing;
   batchCap: number | null;
   excludeSynced: boolean;
+  bookSource?: BookCoverSource;
   onlyIds?: string[] | null;
 }
 
@@ -70,7 +72,10 @@ export interface LookupHandlerResult {
   error?: string;
 }
 
-export type ServerItemLookupFn = (item: CollectionItem) => Promise<LookupHandlerResult>;
+export type ServerItemLookupFn = (
+  item: CollectionItem,
+  options?: { bookSource?: BookCoverSource }
+) => Promise<LookupHandlerResult>;
 
 interface FamilySyncState {
   running: boolean;
@@ -511,13 +516,14 @@ export class BackgroundSyncManager {
 
   private async runLookupWithRetry(
     state: FamilySyncState,
-    item: CollectionItem
+    item: CollectionItem,
+    bookSource?: BookCoverSource
   ): Promise<LookupHandlerResult> {
     let attempt = 0;
     while (!state.stopRequested) {
       attempt += 1;
       try {
-        return await this.lookupFn(item);
+        return await this.lookupFn(item, { bookSource });
       } catch (err) {
         if (err instanceof ComicVineRateLimitError) {
           return {
@@ -634,7 +640,7 @@ export class BackgroundSyncManager {
       state.waitUntilMs = null;
       state.version += 1;
 
-      let lookupRes = await this.runLookupWithRetry(state, liveItem);
+      let lookupRes = await this.runLookupWithRetry(state, liveItem, options.bookSource);
 
       while (lookupRes.rateLimited && !state.stopRequested) {
         consecutiveRateLimits += 1;
@@ -649,7 +655,7 @@ export class BackgroundSyncManager {
         await this.waitWhilePaused(state);
         if (state.stopRequested) break;
 
-        lookupRes = await this.runLookupWithRetry(state, liveItem);
+        lookupRes = await this.runLookupWithRetry(state, liveItem, options.bookSource);
       }
 
       state.waitReasonPrefix = null;

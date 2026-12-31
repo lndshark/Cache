@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { CollectionItem, CollectionType } from '../types';
 import {
+  BookCoverSource,
   ComicVineQuotaSnapshot,
   formatWaitDuration,
   isItemMetadataSynced,
@@ -66,6 +67,8 @@ interface MetadataSyncContextValue {
   setBatchCap: (val: number) => void;
   excludeSynced: boolean;
   setExcludeSynced: (val: boolean) => void;
+  bookSource: BookCoverSource;
+  setBookSource: (val: BookCoverSource) => void;
 
   partition: SyncCandidatePartition;
   coverage: { missingCover: number; missingAny: number; synced: number; total: number };
@@ -212,6 +215,7 @@ export function MetadataSyncProvider({
   const [pacing, setPacing] = useState<SyncPacing>('balanced');
   const [batchCap, setBatchCap] = useState<number>(50);
   const [excludeSynced, setExcludeSynced] = useState<boolean>(true);
+  const [bookSource, setBookSource] = useState<BookCoverSource>('auto');
 
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -451,7 +455,8 @@ export function MetadataSyncProvider({
       limitCount: number | null,
       initialPreSkipped: number,
       activeScope: SyncScope,
-      activeExcludeSynced: boolean
+      activeExcludeSynced: boolean,
+      activeBookSource: BookCoverSource = 'auto'
     ) => {
       if (eligiblePool.length === 0 || runningRef.current) return;
 
@@ -516,7 +521,8 @@ export function MetadataSyncProvider({
         let lookupRes = await lookupMetadataWithBackoff(
           liveItem,
           controller.signal,
-          (_secs, reason) => setWaitBanner(reason)
+          (_secs, reason) => setWaitBanner(reason),
+          liveItem.collectionType === 'books' ? { source: activeBookSource } : undefined
         );
         if (lookupRes.comicVineQuota) {
           setComicVineQuota((prev) => ({
@@ -564,7 +570,8 @@ export function MetadataSyncProvider({
           lookupRes = await lookupMetadataWithBackoff(
             liveItem,
             controller.signal,
-            (_secs, reason) => setWaitBanner(reason)
+            (_secs, reason) => setWaitBanner(reason),
+            liveItem.collectionType === 'books' ? { source: activeBookSource } : undefined
           );
           if (lookupRes.comicVineQuota) {
             setComicVineQuota((prev) => ({
@@ -700,6 +707,7 @@ export function MetadataSyncProvider({
           pacing,
           batchCap: batchCap === 0 ? null : batchCap,
           excludeSynced,
+          bookSource,
         });
         applyServerSnapshot(res.snapshot);
       } catch {
@@ -714,7 +722,8 @@ export function MetadataSyncProvider({
       batchCap === 0 ? null : batchCap,
       partition.skipped.length,
       scope,
-      excludeSynced
+      excludeSynced,
+      bookSource
     );
   }, [
     canEdit,
@@ -725,6 +734,7 @@ export function MetadataSyncProvider({
     pacing,
     batchCap,
     excludeSynced,
+    bookSource,
     partition,
     applyServerSnapshot,
     runBrowserSyncPool,
@@ -745,6 +755,7 @@ export function MetadataSyncProvider({
           pacing,
           batchCap: null,
           excludeSynced: false,
+          bookSource,
         });
         applyServerSnapshot(res.snapshot);
       } catch {
@@ -773,9 +784,10 @@ export function MetadataSyncProvider({
       null,
       refreshPart.skipped.length,
       'all',
-      false
+      false,
+      bookSource
     );
-  }, [canEdit, isSqlMode, collectionFilter, pacing, applyServerSnapshot, runBrowserSyncPool]);
+  }, [canEdit, isSqlMode, collectionFilter, pacing, bookSource, applyServerSnapshot, runBrowserSyncPool]);
 
   const startAutoSync = useCallback(
     (itemIds: string[]) => {
@@ -881,6 +893,8 @@ export function MetadataSyncProvider({
       setBatchCap,
       excludeSynced,
       setExcludeSynced,
+      bookSource,
+      setBookSource,
       partition,
       coverage,
       comicVineQuota,
@@ -907,6 +921,7 @@ export function MetadataSyncProvider({
       pacing,
       batchCap,
       excludeSynced,
+      bookSource,
       partition,
       coverage,
       comicVineQuota,
