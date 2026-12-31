@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -36,6 +36,8 @@ interface ComicsGroupedViewProps {
   selectMode: boolean;
   canEdit: boolean;
   selectedIds: Set<string>;
+  initialGroupRequest?: { id: number; key: string } | null;
+  onConsumedGroupRequest?: () => void;
   onSelectItem: (item: CollectionItem) => void;
   onToggleSelectItem: (id: string) => void;
   onToggleSelectMany: (ids: string[], select: boolean) => void;
@@ -78,6 +80,8 @@ export function ComicsGroupedView({
   selectMode,
   canEdit,
   selectedIds,
+  initialGroupRequest,
+  onConsumedGroupRequest,
   onSelectItem,
   onToggleSelectItem,
   onToggleSelectMany,
@@ -90,6 +94,8 @@ export function ComicsGroupedView({
   const [visibleGroupCount, setVisibleGroupCount] = useState(GROUPS_PAGE_SIZE);
   const [visibleIssueCount, setVisibleIssueCount] = useState(ISSUES_PAGE_SIZE);
   const [showUnassigned, setShowUnassigned] = useState(false);
+  const lastConsumedId = useRef<number | null>(null);
+  const prevModeRef = useRef(mode);
 
   const grouped = useMemo(() => groupComics(items, mode, groupSort), [items, mode, groupSort]);
 
@@ -107,14 +113,34 @@ export function ComicsGroupedView({
   );
 
   useEffect(() => {
-    setExpandedGroups(new Set());
-    setExpandedSeries(new Set());
-    setActiveGroupKey(null);
-    setActiveSeriesKey(null);
-    setVisibleGroupCount(GROUPS_PAGE_SIZE);
-    setVisibleIssueCount(ISSUES_PAGE_SIZE);
-    setShowUnassigned(false);
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      setExpandedGroups(new Set());
+      setExpandedSeries(new Set());
+      setActiveGroupKey(null);
+      setActiveSeriesKey(null);
+      setVisibleGroupCount(GROUPS_PAGE_SIZE);
+      setVisibleIssueCount(ISSUES_PAGE_SIZE);
+      setShowUnassigned(false);
+    }
   }, [mode]);
+
+  useEffect(() => {
+    if (initialGroupRequest && initialGroupRequest.id !== lastConsumedId.current) {
+      const targetIndex = grouped.groups.findIndex((g) => g.key === initialGroupRequest.key);
+      if (targetIndex >= 0) {
+        const target = grouped.groups[targetIndex];
+        lastConsumedId.current = initialGroupRequest.id;
+        if (targetIndex >= visibleGroupCount) {
+          setVisibleGroupCount(Math.ceil((targetIndex + 1) / GROUPS_PAGE_SIZE) * GROUPS_PAGE_SIZE);
+        }
+        setActiveGroupKey(target.key);
+        setActiveSeriesKey(null);
+        setExpandedGroups(new Set([target.key]));
+        onConsumedGroupRequest?.();
+      }
+    }
+  }, [initialGroupRequest, grouped.groups, visibleGroupCount, onConsumedGroupRequest]);
 
   useEffect(() => {
     setVisibleIssueCount(ISSUES_PAGE_SIZE);

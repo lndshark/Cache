@@ -42,6 +42,7 @@ import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { GameGroupMode, GamesGroupedView } from './GamesGroupedView';
+import { SeriesGroupedView } from './SeriesGroupedView';
 import { CardChecklistsView } from './CardChecklistsView';
 import { ImportedChecklistData } from '../lib/cardImport';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
@@ -70,6 +71,13 @@ interface CollectionBrowserProps {
   checklistRevision?: number;
   incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
   onConsumedIncomingChecklist?: () => void;
+  incomingSeriesNav?: {
+    id: number;
+    collectionType: CollectionType;
+    series: string;
+    fromWishlist?: boolean;
+  } | null;
+  onConsumedSeriesNav?: () => void;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -98,6 +106,8 @@ export function CollectionBrowser({
   checklistRevision = 0,
   incomingTcdbChecklist,
   onConsumedIncomingChecklist,
+  incomingSeriesNav,
+  onConsumedSeriesNav,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
@@ -108,6 +118,12 @@ export function CollectionBrowser({
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
+  const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series'>('none');
+  const [pendingGroupRequest, setPendingGroupRequest] = useState<{
+    id: number;
+    collectionType: CollectionType;
+    key: string;
+  } | null>(null);
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [flippedCardIds, setFlippedCardIds] = useState<Set<string>>(new Set());
@@ -125,7 +141,11 @@ export function CollectionBrowser({
   const isCardsGrouped = showCardGrouping && cardGroupMode !== 'none' && cardGroupMode !== 'checklists';
   const showGameGrouping = activeCollection === 'games' && !wishlistOnly;
   const isGamesGrouped = showGameGrouping && gameGroupMode !== 'none';
-  const isAnyGroupedView = isComicsGrouped || isCardsGrouped || isGamesGrouped;
+  const showBookMovieGrouping =
+    (activeCollection === 'books' || activeCollection === 'movies') && !wishlistOnly;
+  const isBookMovieGrouped = showBookMovieGrouping && seriesGroupMode === 'series';
+  const isAnyGroupedView =
+    isComicsGrouped || isCardsGrouped || isGamesGrouped || isBookMovieGrouped;
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -144,6 +164,9 @@ export function CollectionBrowser({
     if (activeCollection !== 'games' || wishlistOnly) {
       setGameGroupMode('none');
     }
+    if ((activeCollection !== 'books' && activeCollection !== 'movies') || wishlistOnly) {
+      setSeriesGroupMode('none');
+    }
   }, [activeCollection, wishlistOnly]);
 
   useEffect(() => {
@@ -151,6 +174,35 @@ export function CollectionBrowser({
       setCardGroupMode('checklists');
     }
   }, [incomingTcdbChecklist, activeCollection, wishlistOnly]);
+
+  useEffect(() => {
+    if (!incomingSeriesNav || wishlistOnly) return;
+    if (activeCollection !== incomingSeriesNav.collectionType) return;
+    const rawSeries = incomingSeriesNav.series.trim();
+    if (!rawSeries) {
+      onConsumedSeriesNav?.();
+      return;
+    }
+    setSearch('');
+    setTypeFilter('all');
+    setConditionFilter('all');
+    setLocationFilter('all');
+    setStatusFilter(incomingSeriesNav.fromWishlist ? 'wishlist' : 'all');
+
+    const col = incomingSeriesNav.collectionType;
+    const key = col === 'comics' ? `title:${rawSeries.toLowerCase()}` : rawSeries.toLowerCase();
+    if (col === 'games') {
+      setGameGroupMode('series');
+    } else if (col === 'cards') {
+      setCardGroupMode('set');
+    } else if (col === 'comics') {
+      setComicGroupMode('title');
+    } else if (col === 'books' || col === 'movies') {
+      setSeriesGroupMode('series');
+    }
+    setPendingGroupRequest({ id: incomingSeriesNav.id, collectionType: col, key });
+    onConsumedSeriesNav?.();
+  }, [incomingSeriesNav, activeCollection, wishlistOnly, onConsumedSeriesNav]);
 
   useEffect(() => {
     if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
@@ -700,6 +752,40 @@ export function CollectionBrowser({
               })}
             </div>
           )}
+          {showBookMovieGrouping && (
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+              role="tablist"
+              aria-label={`Group ${activeCollection} view`}
+            >
+              {(
+                [
+                  { id: 'none', label: activeCollection === 'books' ? 'Books' : 'Movies', icon: LayoutGrid },
+                  { id: 'series', label: 'By Series', icon: Layers },
+                ] as const
+              ).map((tab) => {
+                const active = seriesGroupMode === tab.id;
+                const TabIcon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSeriesGroupMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D99B26]/15 text-[#E6AC3C] border border-[#D99B26]/45'
+                        : 'text-[#98A2B3] hover:text-[#F1F3F5] border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1027,6 +1113,10 @@ export function CollectionBrowser({
           selectMode={selectMode}
           canEdit={canEdit}
           selectedIds={selectedIds}
+          initialGroupRequest={
+            pendingGroupRequest?.collectionType === 'comics' ? pendingGroupRequest : null
+          }
+          onConsumedGroupRequest={() => setPendingGroupRequest(null)}
           onSelectItem={onSelectItem}
           onToggleSelectItem={toggleItemSelected}
           onToggleSelectMany={toggleSelectMany}
@@ -1037,6 +1127,10 @@ export function CollectionBrowser({
           mode={cardGroupMode as Exclude<CardGroupMode, 'none' | 'checklists'>}
           layout={viewLayout === 'list' ? 'list' : 'grid'}
           currency={currency}
+          initialGroupRequest={
+            pendingGroupRequest?.collectionType === 'cards' ? pendingGroupRequest : null
+          }
+          onConsumedGroupRequest={() => setPendingGroupRequest(null)}
           onSelectItem={onSelectItem}
         />
       ) : isGamesGrouped ? (
@@ -1048,6 +1142,26 @@ export function CollectionBrowser({
           selectMode={selectMode}
           canEdit={canEdit}
           selectedIds={selectedIds}
+          initialGroupRequest={
+            pendingGroupRequest?.collectionType === 'games' ? pendingGroupRequest : null
+          }
+          onConsumedGroupRequest={() => setPendingGroupRequest(null)}
+          onSelectItem={onSelectItem}
+          onToggleSelectItem={toggleItemSelected}
+        />
+      ) : isBookMovieGrouped ? (
+        <SeriesGroupedView
+          items={filteredItems}
+          collectionType={activeCollection as 'books' | 'movies'}
+          layout={viewLayout === 'list' ? 'list' : 'grid'}
+          currency={currency}
+          selectMode={selectMode}
+          canEdit={canEdit}
+          selectedIds={selectedIds}
+          initialGroupRequest={
+            pendingGroupRequest?.collectionType === activeCollection ? pendingGroupRequest : null
+          }
+          onConsumedGroupRequest={() => setPendingGroupRequest(null)}
           onSelectItem={onSelectItem}
           onToggleSelectItem={toggleItemSelected}
         />

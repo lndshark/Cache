@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight, LayoutGrid, List } from 'lucide-react';
 import { CollectionItem, CurrencyCode, formatMoney } from '../types';
 import { CoverArtwork } from './CoverArtwork';
@@ -22,6 +22,8 @@ interface CardsGroupedViewProps {
   mode: Exclude<CardGroupMode, 'none' | 'checklists'>;
   layout?: 'grid' | 'list';
   currency: CurrencyCode;
+  initialGroupRequest?: { id: number; key: string } | null;
+  onConsumedGroupRequest?: () => void;
   onSelectItem: (item: CollectionItem) => void;
 }
 
@@ -30,6 +32,8 @@ export function CardsGroupedView({
   mode,
   layout: controlledLayout,
   currency,
+  initialGroupRequest,
+  onConsumedGroupRequest,
   onSelectItem,
 }: CardsGroupedViewProps) {
   const [internalLayout, setInternalLayout] = useState<'grid' | 'list'>('grid');
@@ -37,6 +41,8 @@ export function CardsGroupedView({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
   const [flippedIds, setFlippedIds] = useState<Set<string>>(() => new Set());
+  const lastConsumedId = useRef<number | null>(null);
+  const prevModeRef = useRef(mode);
 
   const toggleCardFlipped = (id: string) => {
     setFlippedIds((prev) => {
@@ -101,9 +107,24 @@ export function CardsGroupedView({
   );
 
   useEffect(() => {
-    setExpanded(new Set());
-    setActiveGroupKey(null);
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      setExpanded(new Set());
+      setActiveGroupKey(null);
+    }
   }, [mode]);
+
+  useEffect(() => {
+    if (initialGroupRequest && initialGroupRequest.id !== lastConsumedId.current) {
+      const target = groups.find((g) => g.key === initialGroupRequest.key);
+      if (target) {
+        lastConsumedId.current = initialGroupRequest.id;
+        setActiveGroupKey(target.key);
+        setExpanded(new Set([target.key]));
+        onConsumedGroupRequest?.();
+      }
+    }
+  }, [initialGroupRequest, groups, onConsumedGroupRequest]);
 
   useEffect(() => {
     if (activeGroupKey && !activeGroup) {

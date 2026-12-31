@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -15,6 +15,7 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
+import { PlatformArtwork } from './PlatformArtwork';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 export type GameGroupMode = 'none' | 'series' | 'platform';
@@ -39,6 +40,8 @@ interface GamesGroupedViewProps {
   selectMode: boolean;
   canEdit: boolean;
   selectedIds: Set<string>;
+  initialGroupRequest?: { id: number; key: string } | null;
+  onConsumedGroupRequest?: () => void;
   onSelectItem: (item: CollectionItem) => void;
   onToggleSelectItem: (id: string) => void;
 }
@@ -59,12 +62,16 @@ export function GamesGroupedView({
   selectMode,
   canEdit,
   selectedIds,
+  initialGroupRequest,
+  onConsumedGroupRequest,
   onSelectItem,
   onToggleSelectItem,
 }: GamesGroupedViewProps) {
   const [groupSort, setGroupSort] = useState<GameGroupSort>('count_desc');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
+  const lastConsumedId = useRef<number | null>(null);
+  const prevModeRef = useRef(mode);
 
   const groups = useMemo<GameGroup[]>(() => {
     const map = new Map<string, { label: string; isUnassigned: boolean; items: CollectionItem[] }>();
@@ -134,9 +141,24 @@ export function GamesGroupedView({
   );
 
   useEffect(() => {
-    setExpanded(new Set());
-    setActiveGroupKey(null);
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      setExpanded(new Set());
+      setActiveGroupKey(null);
+    }
   }, [mode]);
+
+  useEffect(() => {
+    if (initialGroupRequest && initialGroupRequest.id !== lastConsumedId.current) {
+      const target = groups.find((g) => g.key === initialGroupRequest.key);
+      if (target) {
+        lastConsumedId.current = initialGroupRequest.id;
+        setActiveGroupKey(target.key);
+        setExpanded(new Set([target.key]));
+        onConsumedGroupRequest?.();
+      }
+    }
+  }, [initialGroupRequest, groups, onConsumedGroupRequest]);
 
   useEffect(() => {
     if (activeGroupKey && !activeGroup) {
@@ -363,12 +385,19 @@ export function GamesGroupedView({
                     }}
                     className="vault-tilt-card relative flex-1 flex flex-col text-left bg-[#151920] border border-[#252B36] hover:border-[#D99B26]/70 rounded-xl overflow-hidden transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D99B26]/60"
                   >
-                    <CoverArtwork
-                      title={group.label}
-                      collectionType="games"
-                      coverUrl={group.coverUrl}
-                      aspect="portrait"
-                    />
+                    {mode === 'platform' ? (
+                      <PlatformArtwork
+                        platform={group.label}
+                        isUnassigned={group.isUnassigned}
+                      />
+                    ) : (
+                      <CoverArtwork
+                        title={group.label}
+                        collectionType="games"
+                        coverUrl={group.coverUrl}
+                        aspect="portrait"
+                      />
+                    )}
                     <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
                       <div className="space-y-0.5">
                         <p className="text-[11px] text-[#98A2B3] truncate">{group.subtitle || '—'}</p>

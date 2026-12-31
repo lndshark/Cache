@@ -19,6 +19,7 @@ import {
 import {
   COLLECTION_META,
   CollectionItem,
+  CollectionType,
   CONDITION_LABELS,
   CurrencyCode,
   CustomFieldDef,
@@ -30,6 +31,7 @@ import {
   isValidCoverUrl,
 } from '../types';
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
+import { extractComicSeries } from '../lib/comicGrouping';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
@@ -71,6 +73,7 @@ interface ItemDetailDrawerProps {
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
   onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
+  onOpenSeries?: (collectionType: CollectionType, series: string, fromWishlist: boolean) => void;
 }
 
 export function ItemDetailDrawer({
@@ -87,6 +90,7 @@ export function ItemDetailDrawer({
   onLoanItem,
   onReturnLoan,
   onSyncSave,
+  onOpenSeries,
 }: ItemDetailDrawerProps) {
   const [decryptedNote, setDecryptedNote] = useState<string>('');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'ok' | 'locked'>('idle');
@@ -587,11 +591,27 @@ export function ItemDetailDrawer({
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs text-[#98A2B3]">Series</p>
-                  <p className="text-sm text-[#F1F3F5]">
-                    {typeof item.customFields?.series === 'string' && item.customFields.series.trim()
-                      ? item.customFields.series
-                      : '—'}
-                  </p>
+                  {typeof item.customFields?.series === 'string' && item.customFields.series.trim() ? (
+                    onOpenSeries ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenSeries(
+                            'games',
+                            String(item.customFields!.series).trim(),
+                            item.status === 'wishlist'
+                          )
+                        }
+                        className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                      >
+                        {item.customFields.series}
+                      </button>
+                    ) : (
+                      <p className="text-sm text-[#F1F3F5]">{item.customFields.series}</p>
+                    )
+                  ) : (
+                    <p className="text-sm text-[#F1F3F5]">—</p>
+                  )}
                 </div>
               </>
             )}
@@ -600,9 +620,47 @@ export function ItemDetailDrawer({
               item.customFields.series.trim() && (
                 <div className="space-y-1">
                   <p className="text-xs text-[#98A2B3]">Series</p>
-                  <p className="text-sm text-[#F1F3F5]">{item.customFields.series}</p>
+                  {onOpenSeries ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenSeries(
+                          item.collectionType,
+                          String(item.customFields!.series).trim(),
+                          item.status === 'wishlist'
+                        )
+                      }
+                      className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                    >
+                      {item.customFields.series}
+                    </button>
+                  ) : (
+                    <p className="text-sm text-[#F1F3F5]">{item.customFields.series}</p>
+                  )}
                 </div>
               )}
+            {item.collectionType === 'comics' && (() => {
+              const comicSeries = extractComicSeries(item);
+              if (!comicSeries) return null;
+              return (
+                <div className="space-y-1">
+                  <p className="text-xs text-[#98A2B3]">Series</p>
+                  {onOpenSeries ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenSeries('comics', comicSeries, item.status === 'wishlist')
+                      }
+                      className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                    >
+                      {comicSeries}
+                    </button>
+                  ) : (
+                    <p className="text-sm text-[#F1F3F5]">{comicSeries}</p>
+                  )}
+                </div>
+              );
+            })()}
             <div className="space-y-1">
               <p className="text-xs text-[#98A2B3]">Location</p>
               <p className="text-sm text-[#F1F3F5]">{item.location || 'Unassigned'}</p>
@@ -915,7 +973,25 @@ export function ItemDetailDrawer({
                 {typeof item.customFields?.series === 'string' && item.customFields.series.trim() && (
                   <div>
                     <dt className="text-xs text-[#98A2B3]">Set / Series</dt>
-                    <dd className="text-[#F1F3F5]">{item.customFields.series}</dd>
+                    <dd>
+                      {onOpenSeries ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenSeries(
+                              'cards',
+                              String(item.customFields!.series).trim(),
+                              item.status === 'wishlist'
+                            )
+                          }
+                          className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                        >
+                          {item.customFields.series}
+                        </button>
+                      ) : (
+                        <span className="text-[#F1F3F5]">{item.customFields.series}</span>
+                      )}
+                    </dd>
                   </div>
                 )}
                 {item.customFields?.cardNumber !== undefined && String(item.customFields.cardNumber).trim() !== '' && (

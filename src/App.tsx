@@ -169,6 +169,12 @@ export default function App() {
     id: number;
     checklist: ImportedChecklistData;
   } | null>(null);
+  const [incomingSeriesNav, setIncomingSeriesNav] = useState<{
+    id: number;
+    collectionType: CollectionType;
+    series: string;
+    fromWishlist: boolean;
+  } | null>(null);
   const [checklistRevision, setChecklistRevision] = useState(0);
   const [checklistNotice, setChecklistNotice] = useState('');
 
@@ -1365,6 +1371,8 @@ export default function App() {
               checklistRevision={checklistRevision}
               incomingTcdbChecklist={incomingTcdbChecklist}
               onConsumedIncomingChecklist={() => setIncomingTcdbChecklist(null)}
+              incomingSeriesNav={incomingSeriesNav}
+              onConsumedSeriesNav={() => setIncomingSeriesNav(null)}
             />
           )}
         </main>
@@ -1451,6 +1459,16 @@ export default function App() {
         onLoanItem={handleCreateLoan}
         onReturnLoan={handleReturnByItem}
         onSyncSave={(updated, valuationSource) => handleSaveItem(updated, false, valuationSource)}
+        onOpenSeries={(collectionType, series, fromWishlist) => {
+          setSelectedItem(null);
+          setActiveSection(collectionType);
+          setIncomingSeriesNav({
+            id: Date.now(),
+            collectionType,
+            series,
+            fromWishlist,
+          });
+        }}
       />
     </div>
     </MetadataSyncProvider>
