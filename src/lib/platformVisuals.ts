@@ -11,9 +11,15 @@ export interface PlatformVisualSpec {
 }
 
 const IMG_PLAYSTATION = '/src/assets/images/platform_playstation_studio_1798736863884.jpg';
+const IMG_PS4 = '/src/assets/images/platform_ps4_studio_1798737397764.jpg';
+const IMG_PS2 = '/src/assets/images/platform_ps2_studio_1798737401095.jpg';
 const IMG_SWITCH = '/src/assets/images/platform_switch_studio_1798736863372.jpg';
-const IMG_XBOX = '/src/assets/images/platform_xbox_studio_1798736864674.jpg';
+const IMG_XBOX_SERIES = '/src/assets/images/platform_xbox_studio_1798736864674.jpg';
+const IMG_XBOX_ONE = '/src/assets/images/platform_xbox_one_1798737399292.jpg';
+const IMG_XBOX_360 = '/src/assets/images/platform_xbox_360_1798737398490.jpg';
+const IMG_XBOX_ORIGINAL = '/src/assets/images/platform_xbox_original_1798737400227.jpg';
 const IMG_PC = '/src/assets/images/platform_pc_studio_1798736866251.jpg';
+const IMG_N64 = '/src/assets/images/platform_n64_studio_1798737398836.jpg';
 const IMG_RETRO_CONSOLE = '/src/assets/images/platform_retro_console_1798736868392.jpg';
 const IMG_RETRO_HANDHELD = '/src/assets/images/platform_retro_handheld_1798736866324.jpg';
 
@@ -56,10 +62,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'PS4',
     maker: 'Sony',
     era: '2013–2020',
-    imageUrl: IMG_PLAYSTATION,
+    imageUrl: IMG_PS4,
     accentHex: '#3B82F6',
-    imageFilter: 'contrast-[1.08] brightness-[0.82] saturate-[1.25]',
-    tintGradient: 'from-[#070E1F]/95 via-[#0D1B3B]/45 to-[#142D63]/30',
+    imageFilter: 'contrast-[1.04] brightness-[0.98] saturate-[1.05]',
+    tintGradient: 'from-[#070E1F]/95 via-[#0B162E]/32 to-transparent',
     glyph: 'console',
   },
   'playstation 3': {
@@ -67,10 +73,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'PS3',
     maker: 'Sony',
     era: '2006–2017',
-    imageUrl: IMG_PLAYSTATION,
+    imageUrl: IMG_PS4,
     accentHex: '#94A3B8',
-    imageFilter: 'contrast-[1.12] brightness-[0.76] saturate-[0.35]',
-    tintGradient: 'from-[#0B0D12]/95 via-[#14171F]/45 to-[#242936]/30',
+    imageFilter: 'contrast-[1.1] brightness-[0.82] saturate-[0.18]',
+    tintGradient: 'from-[#0B0D12]/95 via-[#14171F]/42 to-[#242936]/24',
     glyph: 'console',
   },
   'playstation 2': {
@@ -78,10 +84,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'PS2',
     maker: 'Sony',
     era: '2000–2006',
-    imageUrl: IMG_PLAYSTATION,
+    imageUrl: IMG_PS2,
     accentHex: '#818CF8',
-    imageFilter: 'contrast-[1.08] brightness-[0.80] saturate-[1.15] hue-rotate-[28deg]',
-    tintGradient: 'from-[#0A0A1D]/95 via-[#141238]/48 to-[#221F5E]/32',
+    imageFilter: 'contrast-[1.05] brightness-[0.98] saturate-[1.08]',
+    tintGradient: 'from-[#0A0A1D]/95 via-[#121030]/35 to-transparent',
     glyph: 'console',
   },
   'playstation (ps1)': {
@@ -122,10 +128,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'SERIES X|S',
     maker: 'Microsoft',
     era: '2020–Now',
-    imageUrl: IMG_XBOX,
+    imageUrl: IMG_XBOX_SERIES,
     accentHex: '#34D399',
-    imageFilter: 'contrast-[1.05] brightness-[0.96] saturate-[1.1]',
-    tintGradient: 'from-[#09120E]/95 via-[#0F2018]/38 to-[#133323]/22',
+    imageFilter: 'contrast-[1.05] brightness-[0.96] saturate-[1.08]',
+    tintGradient: 'from-[#09120E]/95 via-[#0F2018]/35 to-transparent',
     glyph: 'console',
   },
   'xbox one': {
@@ -133,10 +139,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'XBOX ONE',
     maker: 'Microsoft',
     era: '2013–2020',
-    imageUrl: IMG_XBOX,
+    imageUrl: IMG_XBOX_ONE,
     accentHex: '#4ADE80',
-    imageFilter: 'contrast-[1.08] brightness-[0.84] saturate-[0.9]',
-    tintGradient: 'from-[#09120D]/95 via-[#102216]/42 to-[#193B24]/26',
+    imageFilter: 'contrast-[1.04] brightness-[0.98] saturate-[1.02]',
+    tintGradient: 'from-[#09120D]/95 via-[#0E1D13]/34 to-transparent',
     glyph: 'console',
   },
   'xbox 360': {
@@ -144,10 +150,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'XBOX 360',
     maker: 'Microsoft',
     era: '2005–2016',
-    imageUrl: IMG_XBOX,
+    imageUrl: IMG_XBOX_360,
     accentHex: '#A3E635',
-    imageFilter: 'contrast-[1.02] brightness-[1.02] saturate-[1.15] hue-rotate-[-24deg]',
-    tintGradient: 'from-[#0D1308]/95 via-[#1B260F]/42 to-[#2C4015]/24',
+    imageFilter: 'contrast-[1.04] brightness-[0.96] saturate-[1.05]',
+    tintGradient: 'from-[#0B1209]/95 via-[#131F0E]/28 to-transparent',
     glyph: 'console',
   },
   xbox: {
@@ -155,10 +161,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'XBOX',
     maker: 'Microsoft',
     era: '2001–2005',
-    imageUrl: IMG_XBOX,
+    imageUrl: IMG_XBOX_ORIGINAL,
     accentHex: '#22C55E',
-    imageFilter: 'contrast-[1.12] brightness-[0.78] saturate-[1.35]',
-    tintGradient: 'from-[#071109]/95 via-[#0E2411]/50 to-[#143D19]/30',
+    imageFilter: 'contrast-[1.04] brightness-[0.98] saturate-[1.06]',
+    tintGradient: 'from-[#071109]/95 via-[#0C1D0F]/32 to-transparent',
     glyph: 'console',
   },
   'pc (windows)': {
@@ -298,10 +304,10 @@ const PLATFORM_SPECS: Record<string, PlatformVisualSpec> = {
     code: 'N64',
     maker: 'Nintendo',
     era: '1996–2002',
-    imageUrl: IMG_RETRO_CONSOLE,
+    imageUrl: IMG_N64,
     accentHex: '#FACC15',
-    imageFilter: 'contrast-[1.08] brightness-[0.86] saturate-[0.85]',
-    tintGradient: 'from-[#120F0A]/95 via-[#211C12]/42 to-[#1B2B45]/24',
+    imageFilter: 'contrast-[1.04] brightness-[0.98] saturate-[1.02]',
+    tintGradient: 'from-[#120F0A]/95 via-[#1C1810]/32 to-transparent',
     glyph: 'console',
   },
   'super nintendo (snes)': {
