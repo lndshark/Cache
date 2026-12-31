@@ -154,6 +154,7 @@ export interface MetadataCandidate {
   barcode?: string;
   format?: string;
   genre?: string;
+  style?: string;
   platform?: string;
   platforms?: string[];
   coverUrl?: string;

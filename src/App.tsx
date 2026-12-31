@@ -175,6 +175,12 @@ export default function App() {
     series: string;
     fromWishlist: boolean;
   } | null>(null);
+  const [incomingMusicNav, setIncomingMusicNav] = useState<{
+    id: number;
+    mode: 'artist' | 'style' | 'genre';
+    key: string;
+    fromWishlist: boolean;
+  } | null>(null);
   const [checklistRevision, setChecklistRevision] = useState(0);
   const [checklistNotice, setChecklistNotice] = useState('');
 
@@ -1373,6 +1379,8 @@ export default function App() {
               onConsumedIncomingChecklist={() => setIncomingTcdbChecklist(null)}
               incomingSeriesNav={incomingSeriesNav}
               onConsumedSeriesNav={() => setIncomingSeriesNav(null)}
+              incomingMusicNav={incomingMusicNav}
+              onConsumedMusicNav={() => setIncomingMusicNav(null)}
             />
           )}
         </main>
@@ -1466,6 +1474,16 @@ export default function App() {
             id: Date.now(),
             collectionType,
             series,
+            fromWishlist,
+          });
+        }}
+        onOpenMusicGroup={(mode, key, fromWishlist) => {
+          setSelectedItem(null);
+          setActiveSection('music');
+          setIncomingMusicNav({
+            id: Date.now(),
+            mode,
+            key,
             fromWishlist,
           });
         }}

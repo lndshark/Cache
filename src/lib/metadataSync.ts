@@ -671,6 +671,20 @@ export function mergeCandidateIntoItem(
     }
   }
 
+  if (item.collectionType === 'music' && candidate.style?.trim()) {
+    const incomingStyle = candidate.style.trim().slice(0, 140);
+    const currentStyle =
+      typeof item.customFields?.style === 'string' ? item.customFields.style.trim() : '';
+    if (incomingStyle && (mode === 'overwrite' ? incomingStyle !== currentStyle : !currentStyle)) {
+      const cf: Record<string, string | number | boolean> = { ...(next.customFields || {}) };
+      if ('style' in cf || Object.keys(cf).length < FIELD_LIMITS.customFieldsMax) {
+        cf.style = incomingStyle;
+        next.customFields = cf;
+        changed.push('style');
+      }
+    }
+  }
+
   if (changed.length > 0) {
     next.metadataSource = (candidate.metadataSource || item.metadataSource || 'Metadata Sync').slice(
       0,

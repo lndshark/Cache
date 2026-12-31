@@ -32,6 +32,7 @@ import {
 } from '../types';
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { extractComicSeries } from '../lib/comicGrouping';
+import { getMusicStyles, MusicGroupMode } from './MusicGroupedView';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
@@ -74,6 +75,11 @@ interface ItemDetailDrawerProps {
   onReturnLoan: (item: CollectionItem) => Promise<void>;
   onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
   onOpenSeries?: (collectionType: CollectionType, series: string, fromWishlist: boolean) => void;
+  onOpenMusicGroup?: (
+    mode: Exclude<MusicGroupMode, 'none'>,
+    key: string,
+    fromWishlist: boolean
+  ) => void;
 }
 
 export function ItemDetailDrawer({
@@ -91,6 +97,7 @@ export function ItemDetailDrawer({
   onReturnLoan,
   onSyncSave,
   onOpenSeries,
+  onOpenMusicGroup,
 }: ItemDetailDrawerProps) {
   const [decryptedNote, setDecryptedNote] = useState<string>('');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'ok' | 'locked'>('idle');
@@ -571,7 +578,19 @@ export function ItemDetailDrawer({
           <div className="col-span-7 space-y-4">
             <div className="space-y-1">
               <p className="text-xs text-[#98A2B3]">{meta.creatorLabel}</p>
-              <p className="text-sm font-medium text-[#F1F3F5]">{item.creator || '—'}</p>
+              {item.collectionType === 'music' && item.creator?.trim() && onOpenMusicGroup ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenMusicGroup('artist', item.creator!.trim(), item.status === 'wishlist')
+                  }
+                  className="text-sm font-medium text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                >
+                  {item.creator}
+                </button>
+              ) : (
+                <p className="text-sm font-medium text-[#F1F3F5]">{item.creator || '—'}</p>
+              )}
             </div>
             <div className="space-y-1">
               <p className="text-xs text-[#98A2B3]">{meta.publisherLabel}</p>
@@ -579,6 +598,35 @@ export function ItemDetailDrawer({
                 {[item.publisher, item.releaseYear || ''].filter(Boolean).join(' · ') || '—'}
               </p>
             </div>
+            {item.collectionType === 'music' && (() => {
+              const styles = getMusicStyles(item);
+              if (styles.length === 0) return null;
+              return (
+                <div className="space-y-1">
+                  <p className="text-xs text-[#98A2B3]">Style</p>
+                  {onOpenMusicGroup ? (
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                      {styles.map((styleName, idx) => (
+                        <span key={styleName} className="inline-flex items-center gap-1.5">
+                          {idx > 0 && <span className="text-[#667085]" aria-hidden="true">·</span>}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenMusicGroup('style', styleName, item.status === 'wishlist')
+                            }
+                            className="text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                          >
+                            {styleName}
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-[#F1F3F5]">{styles.join(' · ')}</p>
+                  )}
+                </div>
+              );
+            })()}
             {item.collectionType === 'games' && (
               <>
                 <div className="space-y-1">
@@ -885,7 +933,21 @@ export function ItemDetailDrawer({
             </div>
             <div>
               <dt className="text-xs text-[#98A2B3]">Genre</dt>
-              <dd className="text-[#F1F3F5]">{item.genre || '—'}</dd>
+              <dd className="text-[#F1F3F5]">
+                {item.collectionType === 'music' && item.genre?.trim() && onOpenMusicGroup ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenMusicGroup('genre', item.genre!.trim(), item.status === 'wishlist')
+                    }
+                    className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                  >
+                    {item.genre}
+                  </button>
+                ) : (
+                  item.genre || '—'
+                )}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-[#98A2B3]">Quantity</dt>

@@ -4,6 +4,7 @@ import {
   Building2,
   Check,
   CheckSquare,
+  Disc3,
   FolderKanban,
   GalleryVerticalEnd,
   GitMerge,
@@ -19,7 +20,9 @@ import {
   Search,
   Sparkles,
   Square,
+  Tag,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -42,6 +45,7 @@ import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { GameGroupMode, GamesGroupedView } from './GamesGroupedView';
+import { MusicGroupMode, MusicGroupedView } from './MusicGroupedView';
 import { SeriesGroupedView } from './SeriesGroupedView';
 import { CardChecklistsView } from './CardChecklistsView';
 import { ImportedChecklistData } from '../lib/cardImport';
@@ -78,6 +82,13 @@ interface CollectionBrowserProps {
     fromWishlist?: boolean;
   } | null;
   onConsumedSeriesNav?: () => void;
+  incomingMusicNav?: {
+    id: number;
+    mode: Exclude<MusicGroupMode, 'none'>;
+    key: string;
+    fromWishlist?: boolean;
+  } | null;
+  onConsumedMusicNav?: () => void;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -108,6 +119,8 @@ export function CollectionBrowser({
   onConsumedIncomingChecklist,
   incomingSeriesNav,
   onConsumedSeriesNav,
+  incomingMusicNav,
+  onConsumedMusicNav,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
@@ -118,6 +131,7 @@ export function CollectionBrowser({
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
+  const [musicGroupMode, setMusicGroupMode] = useState<MusicGroupMode>('none');
   const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series'>('none');
   const [pendingGroupRequest, setPendingGroupRequest] = useState<{
     id: number;
@@ -141,11 +155,13 @@ export function CollectionBrowser({
   const isCardsGrouped = showCardGrouping && cardGroupMode !== 'none' && cardGroupMode !== 'checklists';
   const showGameGrouping = activeCollection === 'games' && !wishlistOnly;
   const isGamesGrouped = showGameGrouping && gameGroupMode !== 'none';
+  const showMusicGrouping = activeCollection === 'music' && !wishlistOnly;
+  const isMusicGrouped = showMusicGrouping && musicGroupMode !== 'none';
   const showBookMovieGrouping =
     (activeCollection === 'books' || activeCollection === 'movies') && !wishlistOnly;
   const isBookMovieGrouped = showBookMovieGrouping && seriesGroupMode === 'series';
   const isAnyGroupedView =
-    isComicsGrouped || isCardsGrouped || isGamesGrouped || isBookMovieGrouped;
+    isComicsGrouped || isCardsGrouped || isGamesGrouped || isMusicGrouped || isBookMovieGrouped;
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -163,6 +179,9 @@ export function CollectionBrowser({
     }
     if (activeCollection !== 'games' || wishlistOnly) {
       setGameGroupMode('none');
+    }
+    if (activeCollection !== 'music' || wishlistOnly) {
+      setMusicGroupMode('none');
     }
     if ((activeCollection !== 'books' && activeCollection !== 'movies') || wishlistOnly) {
       setSeriesGroupMode('none');
@@ -203,6 +222,28 @@ export function CollectionBrowser({
     setPendingGroupRequest({ id: incomingSeriesNav.id, collectionType: col, key });
     onConsumedSeriesNav?.();
   }, [incomingSeriesNav, activeCollection, wishlistOnly, onConsumedSeriesNav]);
+
+  useEffect(() => {
+    if (!incomingMusicNav || wishlistOnly) return;
+    if (activeCollection !== 'music') return;
+    const rawKey = incomingMusicNav.key.trim();
+    if (!rawKey) {
+      onConsumedMusicNav?.();
+      return;
+    }
+    setSearch('');
+    setTypeFilter('all');
+    setConditionFilter('all');
+    setLocationFilter('all');
+    setStatusFilter(incomingMusicNav.fromWishlist ? 'wishlist' : 'all');
+    setMusicGroupMode(incomingMusicNav.mode);
+    setPendingGroupRequest({
+      id: incomingMusicNav.id,
+      collectionType: 'music',
+      key: rawKey.toLowerCase(),
+    });
+    onConsumedMusicNav?.();
+  }, [incomingMusicNav, activeCollection, wishlistOnly, onConsumedMusicNav]);
 
   useEffect(() => {
     if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
@@ -290,6 +331,7 @@ export function CollectionBrowser({
           item.location,
           typeof item.customFields?.series === 'string' ? item.customFields.series : '',
           typeof item.customFields?.platform === 'string' ? item.customFields.platform : '',
+          typeof item.customFields?.style === 'string' ? item.customFields.style : '',
           ...(item.tags || []),
         ]
           .filter(Boolean)
@@ -752,6 +794,42 @@ export function CollectionBrowser({
               })}
             </div>
           )}
+          {showMusicGrouping && (
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+              role="tablist"
+              aria-label="Group music view"
+            >
+              {(
+                [
+                  { id: 'none', label: 'Albums', icon: LayoutGrid },
+                  { id: 'artist', label: 'By Artist', icon: User },
+                  { id: 'style', label: 'By Style', icon: Disc3 },
+                  { id: 'genre', label: 'By Genre', icon: Tag },
+                ] as const
+              ).map((tab) => {
+                const active = musicGroupMode === tab.id;
+                const TabIcon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setMusicGroupMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D99B26]/15 text-[#E6AC3C] border border-[#D99B26]/45'
+                        : 'text-[#98A2B3] hover:text-[#F1F3F5] border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {showBookMovieGrouping && (
             <div
               className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
@@ -1144,6 +1222,22 @@ export function CollectionBrowser({
           selectedIds={selectedIds}
           initialGroupRequest={
             pendingGroupRequest?.collectionType === 'games' ? pendingGroupRequest : null
+          }
+          onConsumedGroupRequest={() => setPendingGroupRequest(null)}
+          onSelectItem={onSelectItem}
+          onToggleSelectItem={toggleItemSelected}
+        />
+      ) : isMusicGrouped ? (
+        <MusicGroupedView
+          items={filteredItems}
+          mode={musicGroupMode as Exclude<MusicGroupMode, 'none'>}
+          layout={viewLayout === 'list' ? 'list' : 'grid'}
+          currency={currency}
+          selectMode={selectMode}
+          canEdit={canEdit}
+          selectedIds={selectedIds}
+          initialGroupRequest={
+            pendingGroupRequest?.collectionType === 'music' ? pendingGroupRequest : null
           }
           onConsumedGroupRequest={() => setPendingGroupRequest(null)}
           onSelectItem={onSelectItem}

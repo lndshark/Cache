@@ -119,6 +119,7 @@ export function ItemFormModal({
   const [publisher, setPublisher] = useState('');
   const [platform, setPlatform] = useState('');
   const [gameSeries, setGameSeries] = useState('');
+  const [musicStyle, setMusicStyle] = useState('');
   const [releaseYear, setReleaseYear] = useState<string>('');
   const [barcode, setBarcode] = useState('');
   const [format, setFormat] = useState('');
@@ -203,6 +204,8 @@ export function ItemFormModal({
         ? initialSeries
         : ''
     );
+    const initialStyle = initialItem?.customFields?.style;
+    setMusicStyle(t === 'music' && typeof initialStyle === 'string' ? initialStyle : '');
     const initialCardNum = initialItem?.customFields?.cardNumber;
     setCardNumber(
       initialCardNum !== undefined && initialCardNum !== null ? String(initialCardNum) : ''
@@ -302,6 +305,9 @@ export function ItemFormModal({
     }
     if ((collectionType === 'books' || collectionType === 'movies') && first.series) {
       setGameSeries(first.series);
+    }
+    if (collectionType === 'music' && first.style) {
+      setMusicStyle(first.style);
     }
     if (first.releaseYear) setReleaseYear(String(first.releaseYear));
     if (first.barcode) setBarcode(first.barcode);
@@ -839,6 +845,14 @@ export function ItemFormModal({
         nextCustomFields.series = trimmedSeries;
       } else {
         delete nextCustomFields.series;
+      }
+    }
+    if (collectionType === 'music') {
+      const trimmedStyle = musicStyle.trim();
+      if (trimmedStyle) {
+        nextCustomFields.style = trimmedStyle;
+      } else {
+        delete nextCustomFields.style;
       }
     }
     if (collectionType === 'cards') {
@@ -1383,6 +1397,19 @@ export function ItemFormModal({
               </div>
             )}
 
+            {collectionType === 'music' && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Style</label>
+                <input
+                  type="text"
+                  value={musicStyle}
+                  onChange={(e) => setMusicStyle(e.target.value)}
+                  placeholder="e.g. Cool Jazz, Hard Bop, Post-Punk"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Barcode / ISBN / UPC</label>
               <input
@@ -1921,6 +1948,7 @@ export function ItemFormModal({
                   cand.publisher,
                   cand.releaseYear || '',
                   cand.series,
+                  cand.style,
                   cand.platform,
                   cand.format,
                   cand.barcode,

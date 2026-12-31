@@ -58,6 +58,7 @@ interface MetadataCandidate {
   barcode?: string;
   format?: string;
   genre?: string;
+  style?: string;
   platform?: string;
   platforms?: string[];
   coverUrl?: string;
@@ -950,6 +951,12 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
   return deduplicateResults(results).slice(0, 8);
 }
 
+function formatMusicTag(raw: unknown): string {
+  const s = sanitizeText(raw, 60);
+  if (!s) return '';
+  return s.replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+
 async function lookupMusic(query: string, barcode: string): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const term = query || barcode;
@@ -966,6 +973,9 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
       );
       for (const r of data?.results || []) {
         const parts = String(r.title || '').split(' - ');
+        const styleList = Array.isArray(r.style)
+          ? r.style.map((s: unknown) => sanitizeText(s, 60)).filter(Boolean).slice(0, 3)
+          : [];
         results.push({
           title: sanitizeText(parts.slice(1).join(' - ') || r.title, 200),
           creator: sanitizeText(parts.length > 1 ? parts[0] : '', 180),
@@ -974,6 +984,7 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
           barcode: sanitizeText((r.barcode || [])[0] || barcode, 40),
           format: sanitizeText((r.format || []).slice(0, 2).join(' ') || 'Vinyl LP', 60),
           genre: sanitizeText((r.genre || [])[0], 90),
+          style: styleList.length > 0 ? sanitizeText(styleList.join(', '), 140) : undefined,
           coverUrl: sanitizeImageUrl(r.cover_image),
           estimatedValue: 34,
           metadataSource: 'Discogs',
@@ -1015,17 +1026,75 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
     // Fallback to MusicBrainz
   }
 
-  // MusicBrainz (supports barcode query!)
-  if (results.length < 4) {
+  // MusicBrainz (supports barcode query + release-group genres/styles)
+  const hasStyleResult = results.some((r) => Boolean(r.style));
+  if (results.length < 4 || !hasStyleResult) {
     try {
       const mbQuery = barcode ? `barcode:${barcode.replace(/[^0-9]/g, '')}` : query;
       const data = await fetchJsonWithTimeout(
         `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(mbQuery)}&fmt=json&limit=5`
       );
-      for (const rel of data?.releases || []) {
+      const releases = Array.isArray(data?.releases) ? data.releases : [];
+      const topRgId = releases
+        .map((rel: any) => rel?.['release-group']?.id)
+        .find((id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id));
+
+      let rgGenre = '';
+      let rgStyle = '';
+      if (topRgId) {
+        const rg = await fetchJsonWithTimeout(
+          `https://musicbrainz.org/ws/2/release-group/${topRgId}?inc=genres+tags&fmt=json`,
+          {},
+          4000
+        ).catch(() => null);
+        const rawList = Array.isArray(rg?.genres) && rg.genres.length > 0
+          ? rg.genres
+          : Array.isArray(rg?.tags)
+            ? rg.tags
+            : [];
+        const sortedNames = rawList
+          .filter((t: any) => typeof t?.name === 'string' && !t.name.includes('/'))
+          .sort((a: any, b: any) => (Number(b.count) || 0) - (Number(a.count) || 0))
+          .map((t: any) => formatMusicTag(t.name))
+          .filter(Boolean);
+        const deduped: string[] = [];
+        for (const name of sortedNames) {
+          if (!deduped.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
+            deduped.push(name);
+          }
+        }
+        if (deduped.length > 0) rgGenre = sanitizeText(deduped[0], 90);
+        if (deduped.length > 1) rgStyle = sanitizeText(deduped.slice(1, 4).join(', '), 140);
+      }
+
+      if (rgStyle) {
+        const topRel = releases.find((rel: any) => rel?.['release-group']?.id === topRgId);
+        const topTitle = String(topRel?.title || '').trim().toLowerCase();
+        const topArtist = ((topRel?.['artist-credit'] || []) as any[])
+          .map((a) => String(a?.name || '').trim())
+          .filter(Boolean)
+          .join(', ')
+          .toLowerCase();
+        for (const existing of results) {
+          if (existing.style) continue;
+          const eTitle = existing.title.trim().toLowerCase();
+          const eArtist = (existing.creator || '').trim().toLowerCase();
+          const titleMatches =
+            Boolean(topTitle) && (eTitle === topTitle || eTitle.startsWith(`${topTitle} (`));
+          const artistMatches =
+            !topArtist || !eArtist || eArtist.includes(topArtist) || topArtist.includes(eArtist);
+          if (titleMatches && artistMatches) {
+            existing.style = rgStyle;
+            if (!existing.genre && rgGenre) existing.genre = rgGenre;
+          }
+        }
+      }
+
+      for (const rel of releases) {
         const artist = (rel['artist-credit'] || []).map((a: any) => a.name).join(', ');
         const label = (rel['label-info'] || [])[0]?.label?.name || '';
         const format = (rel.media || [])[0]?.format || 'Vinyl LP';
+        const matchesTopRg = Boolean(topRgId && rel?.['release-group']?.id === topRgId);
         results.push({
           title: sanitizeText(rel.title, 200),
           creator: sanitizeText(artist, 180),
@@ -1033,7 +1102,8 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
           releaseYear: parseYear(rel.date),
           barcode: sanitizeText(rel.barcode || barcode, 40),
           format: sanitizeText(format, 60),
-          genre: '',
+          genre: matchesTopRg ? rgGenre : '',
+          style: matchesTopRg && rgStyle ? rgStyle : undefined,
           coverUrl: '',
           estimatedValue: 30,
           metadataSource: 'MusicBrainz',
