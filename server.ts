@@ -176,10 +176,321 @@ async function fetchComicVineJson(url: string, timeoutMs = 8000): Promise<any> {
   }
 }
 
-async function lookupBooks(query: string, barcode: string): Promise<MetadataCandidate[]> {
+export type BookCoverSource = 'auto' | 'openlibrary' | 'googlebooks' | 'amazon';
+const ALLOWED_BOOK_SOURCES = new Set<BookCoverSource>(['auto', 'openlibrary', 'googlebooks', 'amazon']);
+
+function isbn13ToIsbn10(raw: string): string {
+  const clean = String(raw || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (/^\d{9}[\dX]$/.test(clean)) return clean;
+  if (/^978\d{10}$/.test(clean)) {
+    const body = clean.slice(3, 12);
+    let sum = 0;
+    for (let i = 0; i < 9; i++) {
+      sum += Number(body[i]) * (10 - i);
+    }
+    const rem = (11 - (sum % 11)) % 11;
+    const check = rem === 10 ? 'X' : String(rem);
+    return `${body}${check}`;
+  }
+  return '';
+}
+
+function isbn10ToIsbn13(raw: string): string {
+  const clean = String(raw || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (/^97[89]\d{10}$/.test(clean)) return clean;
+  if (/^\d{9}[\dX]$/.test(clean)) {
+    const body = `978${clean.slice(0, 9)}`;
+    let sum = 0;
+    for (let i = 0; i < 12; i++) {
+      sum += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+    }
+    const check = (10 - (sum % 10)) % 10;
+    return `${body}${check}`;
+  }
+  return '';
+}
+
+function upgradeGoogleCoverUrl(raw?: string): string {
+  const safe = sanitizeImageUrl(raw);
+  if (!safe) return '';
+  try {
+    const u = new URL(safe);
+    if (/(^|\.)books\.google\.|books\.googleusercontent\.com$/i.test(u.hostname)) {
+      u.searchParams.delete('edge');
+      const zoom = Number(u.searchParams.get('zoom'));
+      if (!Number.isFinite(zoom) || zoom < 2) {
+        u.searchParams.set('zoom', '2');
+      }
+      return u.toString();
+    }
+  } catch {
+    return safe;
+  }
+  return safe;
+}
+
+function buildAmazonCoverUrl(isbn10: string): string {
+  return `https://images-na.ssl-images-amazon.com/images/P/${encodeURIComponent(isbn10)}.01.LZZZZZZZ.jpg`;
+}
+
+function buildGoogleCoverUrl(isbn: string): string {
+  return `https://books.google.com/books/content?vid=ISBN${encodeURIComponent(isbn)}&printsec=frontcover&img=1&zoom=2`;
+}
+
+async function verifyRemoteCoverUrl(url: string, minBytes = 2500, timeoutMs = 3500): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headRes = await fetch(url, {
+      method: 'HEAD',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Cache/1.0 (https://cache.local)' },
+    });
+    if (!headRes.ok) return false;
+    const ct = (headRes.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/') || ct.includes('gif')) return false;
+    const cl = headRes.headers.get('content-length');
+    if (cl !== null && cl !== '') {
+      const bytes = Number(cl);
+      return Number.isFinite(bytes) && bytes >= minBytes;
+    }
+    const getRes = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Cache/1.0 (https://cache.local)' },
+    });
+    if (!getRes.ok) return false;
+    const buf = await getRes.arrayBuffer();
+    return buf.byteLength >= minBytes;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface BookSeed {
+  title: string;
+  subtitle: string;
+  creator: string;
+  publisher: string;
+  releaseYear?: number;
+  format: string;
+  genre: string;
+  coverUrl: string;
+  isbns: string[];
+}
+
+async function fetchBookSeeds(query: string, barcode: string): Promise<BookSeed[]> {
+  const seeds: BookSeed[] = [];
+  const cleanBarcode = barcode.replace(/[^0-9Xx]/g, '').toUpperCase();
+  const isIsbnBarcode = /^\d{9}[\dX]$/.test(cleanBarcode) || /^97[89]\d{10}$/.test(cleanBarcode);
+
+  if (isIsbnBarcode) {
+    let matchedDirect = false;
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanBarcode)}&format=json&jscmd=data`
+      );
+      const entry = data?.[`ISBN:${cleanBarcode}`];
+      if (entry && entry.title) {
+        matchedDirect = true;
+        const extraIsbns = [
+          cleanBarcode,
+          ...((entry.identifiers?.isbn_13 || []) as string[]),
+          ...((entry.identifiers?.isbn_10 || []) as string[]),
+        ].filter(Boolean);
+        seeds.push({
+          title: sanitizeText(entry.title, 200),
+          subtitle: sanitizeText(entry.subtitle, 200),
+          creator: sanitizeText((entry.authors || []).map((a: any) => a.name).join(', '), 180),
+          publisher: sanitizeText((entry.publishers || []).map((p: any) => p.name).join(', '), 140),
+          releaseYear: parseYear(entry.publish_date),
+          format: entry.physical_format ? sanitizeText(entry.physical_format, 60) : 'Hardcover',
+          genre: sanitizeText((entry.subjects || []).slice(0, 2).map((s: any) => s.name).join(', '), 90),
+          coverUrl: sanitizeImageUrl(entry.cover?.large || entry.cover?.medium),
+          isbns: Array.from(new Set(extraIsbns.map((x) => String(x).replace(/[^0-9Xx]/g, '').toUpperCase()))),
+        });
+      }
+    } catch {
+      // Fallback stub below
+    }
+    if (!matchedDirect) {
+      seeds.push({
+        title: sanitizeText(query || `ISBN ${cleanBarcode}`, 200),
+        subtitle: '',
+        creator: '',
+        publisher: '',
+        format: 'Hardcover',
+        genre: '',
+        coverUrl: '',
+        isbns: [cleanBarcode],
+      });
+    }
+  }
+
+  if (query && (!isIsbnBarcode || seeds.length <= 1)) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=8&fields=title,subtitle,author_name,publisher,first_publish_year,isbn,cover_i,subject`
+      );
+      for (const doc of data?.docs || []) {
+        const rawIsbns = Array.isArray(doc.isbn) ? doc.isbn.map((x: unknown) => String(x).replace(/[^0-9Xx]/g, '').toUpperCase()) : [];
+        const preferred = rawIsbns.filter((x: string) => /^978\d{10}$/.test(x) || /^\d{9}[\dX]$/.test(x)).slice(0, 3);
+        const isbns = preferred.length > 0 ? preferred : rawIsbns.slice(0, 2);
+        if (isbns.length === 0 && !doc.cover_i) continue;
+        seeds.push({
+          title: sanitizeText(doc.title, 200),
+          subtitle: sanitizeText(doc.subtitle, 200),
+          creator: sanitizeText((doc.author_name || []).slice(0, 3).join(', '), 180),
+          publisher: sanitizeText((doc.publisher || [])[0], 140),
+          releaseYear: parseYear(doc.first_publish_year),
+          format: 'Hardcover',
+          genre: sanitizeText((doc.subject || [])[0], 90),
+          coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(String(doc.cover_i))}-L.jpg` : '',
+          isbns,
+        });
+      }
+    } catch {
+      // Partial seeds still usable
+    }
+  }
+
+  return seeds;
+}
+
+async function lookupBooks(
+  query: string,
+  barcode: string,
+  source: BookCoverSource = 'auto'
+): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const searchKey = barcode || query;
   if (!searchKey) return results;
+
+  // Amazon Cover lookup via ISBN-10 CDN with verified HEAD check
+  if (source === 'amazon') {
+    const seeds = await fetchBookSeeds(query, barcode);
+    const probes: Array<{ seed: BookSeed; isbn10: string; isbn13: string; url: string }> = [];
+    const seenIsbn10 = new Set<string>();
+    const perSeedCap = barcode ? 4 : 2;
+    for (const seed of seeds) {
+      let addedForSeed = 0;
+      for (const rawIsbn of seed.isbns) {
+        if (addedForSeed >= perSeedCap || probes.length >= 12) break;
+        const isbn10 = isbn13ToIsbn10(rawIsbn);
+        if (!isbn10 || seenIsbn10.has(isbn10)) continue;
+        seenIsbn10.add(isbn10);
+        const isbn13 = isbn10ToIsbn13(rawIsbn) || rawIsbn;
+        probes.push({ seed, isbn10, isbn13, url: buildAmazonCoverUrl(isbn10) });
+        addedForSeed++;
+      }
+    }
+    const checks = await Promise.all(
+      probes.map(async (p) => ((await verifyRemoteCoverUrl(p.url, 2500)) ? p : null))
+    );
+    const seenTitleIsbn = new Set<string>();
+    for (const hit of checks) {
+      if (!hit) continue;
+      const key = `${hit.seed.title.toLowerCase()}::${hit.isbn10}`;
+      if (seenTitleIsbn.has(key)) continue;
+      seenTitleIsbn.add(key);
+      results.push({
+        title: hit.seed.title,
+        subtitle: hit.seed.subtitle,
+        creator: hit.seed.creator,
+        publisher: hit.seed.publisher,
+        releaseYear: hit.seed.releaseYear,
+        barcode: hit.isbn13 || hit.isbn10,
+        format: hit.seed.format,
+        genre: hit.seed.genre,
+        coverUrl: hit.url,
+        estimatedValue: 24,
+        metadataSource: 'Amazon',
+      });
+    }
+    return results.slice(0, 8);
+  }
+
+  // Google Books dedicated lookup (JSON API + key-free direct ISBN cover probe fallback)
+  if (source === 'googlebooks') {
+    try {
+      const gQuery = barcode ? `isbn:${barcode.replace(/[^0-9Xx]/g, '')}` : query;
+      const googleBooksKey = await getEffectiveProviderKey('GOOGLE_BOOKS_API_KEY');
+      const keyParam = googleBooksKey
+        ? `&key=${encodeURIComponent(googleBooksKey)}`
+        : '';
+      const data = await fetchJsonWithTimeout(
+        `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(gQuery)}&maxResults=8${keyParam}`
+      );
+      for (const item of data?.items || []) {
+        const info = item.volumeInfo || {};
+        const sale = item.saleInfo || {};
+        const isbnObj = (info.industryIdentifiers || []).find((i: any) => i.type === 'ISBN_13') ||
+          (info.industryIdentifiers || [])[0];
+        const price = typeof sale?.listPrice?.amount === 'number' ? Math.round(sale.listPrice.amount * 100) / 100 : undefined;
+        const bestImg =
+          info.imageLinks?.extraLarge ||
+          info.imageLinks?.large ||
+          info.imageLinks?.medium ||
+          info.imageLinks?.thumbnail ||
+          info.imageLinks?.smallThumbnail;
+        results.push({
+          title: sanitizeText(info.title, 200),
+          subtitle: sanitizeText(info.subtitle, 200),
+          creator: sanitizeText((info.authors || []).join(', '), 180),
+          publisher: sanitizeText(info.publisher, 140),
+          releaseYear: parseYear(info.publishedDate),
+          barcode: sanitizeText(isbnObj?.identifier || barcode, 40),
+          format: info.printType === 'MAGAZINE' ? 'Magazine' : 'Paperback',
+          genre: sanitizeText((info.categories || [])[0], 90),
+          coverUrl: upgradeGoogleCoverUrl(bestImg),
+          estimatedValue: price ?? 22,
+          metadataSource: 'Google Books',
+          notes: sanitizeText(info.description, 320),
+        });
+      }
+    } catch {
+      // Fall through to key-free Google Books cover probe via ISBN
+    }
+
+    if (results.filter((r) => Boolean(r.coverUrl)).length < 2) {
+      const seeds = await fetchBookSeeds(query, barcode);
+      const probes: Array<{ seed: BookSeed; isbn: string; url: string }> = [];
+      const seenIsbn = new Set<string>();
+      for (const seed of seeds) {
+        let added = 0;
+        for (const rawIsbn of seed.isbns) {
+          if (added >= 2 || probes.length >= 10) break;
+          const isbn13 = isbn10ToIsbn13(rawIsbn) || rawIsbn;
+          if (!isbn13 || seenIsbn.has(isbn13)) continue;
+          seenIsbn.add(isbn13);
+          probes.push({ seed, isbn: isbn13, url: buildGoogleCoverUrl(isbn13) });
+          added++;
+        }
+      }
+      const checks = await Promise.all(
+        probes.map(async (p) => ((await verifyRemoteCoverUrl(p.url, 2500)) ? p : null))
+      );
+      for (const hit of checks) {
+        if (!hit) continue;
+        results.push({
+          title: hit.seed.title,
+          subtitle: hit.seed.subtitle,
+          creator: hit.seed.creator,
+          publisher: hit.seed.publisher,
+          releaseYear: hit.seed.releaseYear,
+          barcode: hit.isbn,
+          format: hit.seed.format,
+          genre: hit.seed.genre,
+          coverUrl: hit.url,
+          estimatedValue: 22,
+          metadataSource: 'Google Books',
+        });
+      }
+    }
+    return deduplicateResults(results).slice(0, 8);
+  }
 
   // Open Library ISBN direct lookup if barcode provided
   if (barcode && /^[0-9Xx\-]{8,17}$/.test(barcode)) {
@@ -237,6 +548,10 @@ async function lookupBooks(query: string, barcode: string): Promise<MetadataCand
     }
   }
 
+  if (source === 'openlibrary') {
+    return deduplicateResults(results).slice(0, 8);
+  }
+
   // Google Books API (uses optional server key from .env or Settings)
   try {
     const gQuery = barcode ? `isbn:${barcode.replace(/[^0-9Xx]/g, '')}` : query;
@@ -253,6 +568,12 @@ async function lookupBooks(query: string, barcode: string): Promise<MetadataCand
       const isbnObj = (info.industryIdentifiers || []).find((i: any) => i.type === 'ISBN_13') ||
         (info.industryIdentifiers || [])[0];
       const price = typeof sale?.listPrice?.amount === 'number' ? Math.round(sale.listPrice.amount * 100) / 100 : undefined;
+      const bestImg =
+        info.imageLinks?.extraLarge ||
+        info.imageLinks?.large ||
+        info.imageLinks?.medium ||
+        info.imageLinks?.thumbnail ||
+        info.imageLinks?.smallThumbnail;
       results.push({
         title: sanitizeText(info.title, 200),
         subtitle: sanitizeText(info.subtitle, 200),
@@ -262,7 +583,7 @@ async function lookupBooks(query: string, barcode: string): Promise<MetadataCand
         barcode: sanitizeText(isbnObj?.identifier || barcode, 40),
         format: info.printType === 'MAGAZINE' ? 'Magazine' : 'Paperback',
         genre: sanitizeText((info.categories || [])[0], 90),
-        coverUrl: sanitizeImageUrl(info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail),
+        coverUrl: upgradeGoogleCoverUrl(bestImg),
         estimatedValue: price ?? 22,
         metadataSource: 'Google Books',
         notes: sanitizeText(info.description, 320),
@@ -1038,6 +1359,8 @@ async function startServer() {
     const publisherHint = sanitizeText(req.query.publisher, 120);
     const platformHint = sanitizeText(req.query.platform, 80);
     const comicVineIdHint = sanitizeText(req.query.comicVineId, 240);
+    const rawSource = sanitizeText(req.query.source, 20).toLowerCase() as BookCoverSource;
+    const bookSource: BookCoverSource = ALLOWED_BOOK_SOURCES.has(rawSource) ? rawSource : 'auto';
     const yearHint = parseYear(req.query.year);
 
     if (!q && !barcode && !seriesHint && !comicVineIdHint) {
@@ -1064,7 +1387,7 @@ async function startServer() {
 
     try {
       let results: MetadataCandidate[] = [];
-      if (type === 'books') results = await lookupBooks(q, barcode);
+      if (type === 'books') results = await lookupBooks(q, barcode, bookSource);
       else if (type === 'movies') results = await lookupMovies(q, barcode);
       else if (type === 'music') results = await lookupMusic(q, barcode);
       else if (type === 'comics')

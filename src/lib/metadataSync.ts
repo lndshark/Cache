@@ -9,6 +9,14 @@ import {
 export type SyncScope = 'missing_any' | 'missing_cover' | 'all';
 export type SyncMergeMode = 'fill_missing' | 'overwrite';
 export type SyncPacing = 'conservative' | 'balanced' | 'fast';
+export type BookCoverSource = 'auto' | 'amazon' | 'googlebooks' | 'openlibrary';
+
+export const BOOK_COVER_SOURCE_LABELS: Record<BookCoverSource, string> = {
+  auto: 'All Sources',
+  amazon: 'Amazon',
+  googlebooks: 'Google Books',
+  openlibrary: 'Open Library',
+};
 
 export const METADATA_SYNCED_AT_KEY = 'metadataSyncedAt';
 export const COMIC_VINE_ID_KEY = 'comicVineId';
@@ -602,7 +610,8 @@ export function pickBestSyncCandidate(
 export async function lookupMetadataWithBackoff(
   item: CollectionItem,
   signal?: AbortSignal,
-  onWait?: (seconds: number, reason: string) => void
+  onWait?: (seconds: number, reason: string) => void,
+  options?: { source?: BookCoverSource }
 ): Promise<SyncLookupResult> {
   const { query, barcode, series, issue, year, publisher, platform, comicVineId } = buildSyncQuery(item);
   if (!query && !barcode && !series && !comicVineId) {
@@ -618,6 +627,9 @@ export async function lookupMetadataWithBackoff(
   if (publisher) params.set('publisher', publisher);
   if (platform) params.set('platform', platform);
   if (comicVineId) params.set('comicVineId', comicVineId);
+  if (item.collectionType === 'books' && options?.source && options.source !== 'auto') {
+    params.set('source', options.source);
+  }
 
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

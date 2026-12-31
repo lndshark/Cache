@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Heart,
+  ImageDown,
   Loader2,
   Lock,
   Pencil,
@@ -31,6 +32,8 @@ import {
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
+  BOOK_COVER_SOURCE_LABELS,
+  BookCoverSource,
   clearItemSyncFlag,
   getComicVineUrl,
   getItemComicVineId,
@@ -42,6 +45,7 @@ import {
   stampItemSynced,
   SyncMergeMode,
 } from '../lib/metadataSync';
+import { ConfirmActionModal } from './ConfirmActionModal';
 import { CoverArtwork } from './CoverArtwork';
 import {
   fetchMarketValuation,
@@ -60,7 +64,7 @@ interface ItemDetailDrawerProps {
   valuationHistoryLoading?: boolean;
   onClose: () => void;
   onEdit: (item: CollectionItem) => void;
-  onDelete: (item: CollectionItem) => void;
+  onDelete: (item: CollectionItem) => void | Promise<void>;
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
   onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
@@ -93,11 +97,13 @@ export function ItemDetailDrawer({
   const [syncing, setSyncing] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncMode, setSyncMode] = useState<SyncMergeMode>('fill_missing');
+  const [bookCoverSource, setBookCoverSource] = useState<BookCoverSource>('auto');
   const [syncCandidates, setSyncCandidates] = useState<MetadataCandidate[]>([]);
   const [syncMsg, setSyncMsg] = useState('');
   const [syncError, setSyncError] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
   const [statusBusy, setStatusBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Market valuation state
   const [marketOpen, setMarketOpen] = useState(false);
@@ -127,6 +133,7 @@ export function ItemDetailDrawer({
     setMarketError('');
     setCardFlipped(false);
     setMarketMsg('');
+    setConfirmDeleteOpen(false);
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
       decryptString(item.encryptedPrivateNotes, encryptionPassphrase)
         .then((plain) => {
@@ -137,25 +144,55 @@ export function ItemDetailDrawer({
     }
   }, [item, encryptionPassphrase]);
 
-  const handleFetchSync = async () => {
+  const handleFetchSync = async (sourceOverride?: BookCoverSource) => {
     if (!item || !onSyncSave) return;
+    const effectiveSource = sourceOverride ?? bookCoverSource;
+    if (sourceOverride) setBookCoverSource(sourceOverride);
     setSyncOpen(true);
     setSyncing(true);
     setSyncError('');
     setSyncMsg('');
     setSyncCandidates([]);
     try {
-      const res = await lookupMetadataWithBackoff(item, undefined, (_s, reason) => {
-        setSyncMsg(reason);
-      });
+      const res = await lookupMetadataWithBackoff(
+        item,
+        undefined,
+        (_s, reason) => {
+          setSyncMsg(reason);
+        },
+        item.collectionType === 'books' ? { source: effectiveSource } : undefined
+      );
       setSyncMsg('');
       if (res.status === 'rate_limited' || res.status === 'error') {
         setSyncError(res.error || 'Unable to reach metadata provider.');
       } else if (res.candidates.length === 0) {
-        setSyncError('No matching metadata found for this item.');
+        const label =
+          item.collectionType === 'books' && effectiveSource !== 'auto'
+            ? BOOK_COVER_SOURCE_LABELS[effectiveSource]
+            : 'external catalogs';
+        setSyncError(`No matching covers found on ${label} for this item.`);
       } else {
         setSyncCandidates(res.candidates);
       }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleApplyCoverOnly = async (candidate: MetadataCandidate) => {
+    if (!item || !onSyncSave || !candidate.coverUrl?.trim()) return;
+    setSyncing(true);
+    setSyncError('');
+    try {
+      await onSyncSave({
+        ...item,
+        coverUrl: candidate.coverUrl.trim(),
+        updatedAt: new Date().toISOString(),
+      });
+      setSyncCandidates([]);
+      setSyncMsg(`Updated cover from ${candidate.metadataSource || 'catalog'}.`);
+    } catch {
+      setSyncError('Could not save cover image.');
     } finally {
       setSyncing(false);
     }
@@ -480,6 +517,32 @@ export function ItemDetailDrawer({
                       aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
                     />
                   </div>
+                  {item.collectionType === 'books' && canEdit && onSyncSave && (
+                    <div className="space-y-1.5">
+                      <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#98A2B3] px-0.5">
+                        <ImageDown className="w-3 h-3 text-[#D99B26]" />
+                        Pull cover from
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={syncing}
+                          onClick={() => void handleFetchSync('amazon')}
+                          className="px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors cursor-pointer truncate"
+                        >
+                          Amazon
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncing}
+                          onClick={() => void handleFetchSync('googlebooks')}
+                          className="px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors cursor-pointer truncate"
+                        >
+                          Google
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {hintNode}
                 </>
               );
@@ -887,7 +950,25 @@ export function ItemDetailDrawer({
                 <RefreshCw className={`w-3.5 h-3.5 text-[#D99B26] ${syncing ? 'animate-spin' : ''}`} />
                 Metadata & Cover Sync
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {item.collectionType === 'books' && (
+                  <select
+                    value={bookCoverSource}
+                    disabled={syncing}
+                    onChange={(e) => {
+                      const next = e.target.value as BookCoverSource;
+                      setBookCoverSource(next);
+                      void handleFetchSync(next);
+                    }}
+                    aria-label="Book cover source"
+                    className="px-2 py-1 rounded bg-[#0D0F12] border border-[#252B36] text-[11px] text-[#F1F3F5]"
+                  >
+                    <option value="auto">All Sources</option>
+                    <option value="amazon">Amazon</option>
+                    <option value="googlebooks">Google Books</option>
+                    <option value="openlibrary">Open Library</option>
+                  </select>
+                )}
                 <select
                   value={syncMode}
                   disabled={syncing}
@@ -979,14 +1060,26 @@ export function ItemDetailDrawer({
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={syncing}
-                      onClick={() => void handleApplyCandidate(cand)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-[11px] font-semibold hover:bg-[#E6AC3C] shrink-0 cursor-pointer"
-                    >
-                      Apply
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.collectionType === 'books' && cand.coverUrl?.trim() && (
+                        <button
+                          type="button"
+                          disabled={syncing}
+                          onClick={() => void handleApplyCoverOnly(cand)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] cursor-pointer"
+                        >
+                          Cover Only
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={() => void handleApplyCandidate(cand)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-[11px] font-semibold hover:bg-[#E6AC3C] cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -998,7 +1091,7 @@ export function ItemDetailDrawer({
         {canEdit && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-[#252B36]">
             <button
-              onClick={() => onDelete(item)}
+              onClick={() => setConfirmDeleteOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
@@ -1027,6 +1120,17 @@ export function ItemDetailDrawer({
           </div>
         )}
       </aside>
+
+      <ConfirmActionModal
+        open={confirmDeleteOpen}
+        title={`Delete "${item.title}"?`}
+        description="This permanently removes this item and any associated loan records from your vault. This action cannot be undone."
+        confirmLabel="Delete Item"
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={async () => {
+          await onDelete(item);
+        }}
+      />
     </div>
   );
 }

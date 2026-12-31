@@ -5,6 +5,7 @@ import {
   ClipboardPaste,
   FileCode2,
   Heart,
+  ImageDown,
   Loader2,
   Lock,
   Puzzle,
@@ -34,6 +35,8 @@ import {
 } from '../types';
 import { decryptString, encryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
+  BOOK_COVER_SOURCE_LABELS,
+  BookCoverSource,
   COMIC_VINE_ID_KEY,
   METADATA_SYNCED_AT_KEY,
   lookupByComicVineId,
@@ -133,6 +136,8 @@ export function ItemFormModal({
 
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
+  const [pullingCover, setPullingCover] = useState<BookCoverSource | null>(null);
+  const [coverCandidates, setCoverCandidates] = useState<MetadataCandidate[]>([]);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadingBackCover, setUploadingBackCover] = useState(false);
   const [backCoverUrl, setBackCoverUrl] = useState('');
@@ -202,6 +207,8 @@ export function ItemFormModal({
     setMarketResult(null);
     setMarketError('');
     setValuationSourceOverride(undefined);
+    setPullingCover(null);
+    setCoverCandidates([]);
     setFeedback('');
     setPrivateNote('');
 
@@ -632,6 +639,47 @@ export function ItemFormModal({
     }
   };
 
+  const handlePullBookCover = async (source: BookCoverSource) => {
+    const q = [title.trim(), creator.trim()].filter(Boolean).join(' ');
+    const cleanBarcode = barcode.trim();
+    if (!q && !cleanBarcode) {
+      setFeedback('Enter a book title, author, or ISBN before pulling a cover.');
+      return;
+    }
+    setPullingCover(source);
+    setCoverCandidates([]);
+    setFeedback('');
+    try {
+      const params = new URLSearchParams({ type: 'books', source });
+      if (cleanBarcode) params.set('barcode', cleanBarcode);
+      if (q) params.set('q', q);
+      const res = await fetch(`/api/metadata/lookup?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback(data?.error || `Could not reach ${BOOK_COVER_SOURCE_LABELS[source]}.`);
+        return;
+      }
+      const hits: MetadataCandidate[] = Array.isArray(data?.results)
+        ? data.results.filter((c: MetadataCandidate) => Boolean(c.coverUrl?.trim()))
+        : [];
+      if (hits.length === 0) {
+        setFeedback(`No cover found on ${BOOK_COVER_SOURCE_LABELS[source]}. Try adding an ISBN or trying the other source.`);
+        return;
+      }
+      if (hits.length === 1 && hits[0].coverUrl) {
+        setCoverUrl(hits[0].coverUrl);
+        setFeedback(`Applied cover from ${hits[0].metadataSource || BOOK_COVER_SOURCE_LABELS[source]}.`);
+        return;
+      }
+      setCoverCandidates(hits.slice(0, 6));
+      setFeedback(`Found ${hits.length} covers on ${BOOK_COVER_SOURCE_LABELS[source]} — click one to apply.`);
+    } catch {
+      setFeedback(`Unable to pull covers from ${BOOK_COVER_SOURCE_LABELS[source]} right now.`);
+    } finally {
+      setPullingCover(null);
+    }
+  };
+
   const applyPhotoCandidate = (candidate: MetadataCandidate, detectedType: CollectionType) => {
     setCollectionType(detectedType);
     if (candidate.title) setTitle(candidate.title);
@@ -1045,6 +1093,64 @@ export function ItemFormModal({
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
                 />
+                {collectionType === 'books' && (
+                  <div className="space-y-2 pt-1">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#98A2B3]">
+                      <ImageDown className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Pull Cover
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={pullingCover !== null}
+                        onClick={() => void handlePullBookCover('amazon')}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        {pullingCover === 'amazon' && <Loader2 className="w-3 h-3 animate-spin text-[#D99B26]" />}
+                        Amazon
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pullingCover !== null}
+                        onClick={() => void handlePullBookCover('googlebooks')}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        {pullingCover === 'googlebooks' && <Loader2 className="w-3 h-3 animate-spin text-[#D99B26]" />}
+                        Google
+                      </button>
+                    </div>
+                    {coverCandidates.length > 0 && (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        {coverCandidates.map((cand, idx) => (
+                          <button
+                            key={`${cand.barcode || cand.title}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              if (cand.coverUrl) {
+                                setCoverUrl(cand.coverUrl);
+                                setCoverCandidates([]);
+                                setFeedback(`Applied cover from ${cand.metadataSource || 'catalog'}.`);
+                              }
+                            }}
+                            title={[cand.title, cand.releaseYear, cand.barcode].filter(Boolean).join(' · ')}
+                            className={`rounded-md overflow-hidden border transition-colors cursor-pointer ${
+                              coverUrl === cand.coverUrl
+                                ? 'border-[#D99B26]'
+                                : 'border-[#252B36] hover:border-[#D99B26]'
+                            }`}
+                          >
+                            <CoverArtwork
+                              title={cand.title}
+                              collectionType="books"
+                              coverUrl={cand.coverUrl}
+                              aspect="portrait"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>

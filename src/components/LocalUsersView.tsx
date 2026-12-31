@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, KeyRound, Trash2, UserPlus } from 'lucide-react';
 import { FamilyRole } from '../types';
 import { LocalAccount, SqlEngine } from '../lib/localSqlClient';
+import { ConfirmActionModal } from './ConfirmActionModal';
 
 interface LocalUsersViewProps {
   engine: SqlEngine;
@@ -51,6 +52,7 @@ export function LocalUsersView({
 
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<LocalAccount | null>(null);
 
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -164,14 +166,7 @@ export function LocalUsersView({
                       Reset Password
                     </button>
                     <button
-                      onClick={async () => {
-                        try {
-                          await onDeleteUser(u.uid);
-                          flash(`Removed ${u.displayName}.`);
-                        } catch (e2) {
-                          setErr(e2 instanceof Error ? e2.message : 'Delete failed.');
-                        }
-                      }}
+                      onClick={() => setDeleteTarget(u)}
                       aria-label={`Remove ${u.displayName}`}
                       className="p-1.5 rounded-lg text-[#98A2B3] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                     >
@@ -351,6 +346,23 @@ export function LocalUsersView({
           </button>
         </form>
       </section>
+
+      <ConfirmActionModal
+        open={deleteTarget !== null}
+        title={deleteTarget ? `Remove ${deleteTarget.displayName}?` : 'Remove user?'}
+        description={
+          deleteTarget
+            ? `This permanently revokes access for @${deleteTarget.username}. Their account will no longer be able to sign in.`
+            : ''
+        }
+        confirmLabel="Remove User"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          await onDeleteUser(deleteTarget.uid);
+          flash(`Removed ${deleteTarget.displayName}.`);
+        }}
+      />
     </div>
   );
 }

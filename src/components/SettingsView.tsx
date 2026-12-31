@@ -144,6 +144,7 @@ export function SettingsView({
   // Import modal & collection reset state
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [clearTarget, setClearTarget] = useState<'all' | CollectionType | null>(null);
+  const [deleteFieldTarget, setDeleteFieldTarget] = useState<CustomFieldDef | null>(null);
   const { startAutoSync } = useMetadataSync();
   const typeCounts: Record<CollectionType, number> = {
     comics: existingItems.filter((i) => i.collectionType === 'comics').length,
@@ -627,7 +628,7 @@ export function SettingsView({
                 </div>
                 {canEdit && (
                   <button
-                    onClick={() => onDeleteCustomField(def.id)}
+                    onClick={() => setDeleteFieldTarget(def)}
                     aria-label={`Delete ${def.label}`}
                     className="p-1.5 rounded-lg text-[#98A2B3] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                   >
@@ -640,6 +641,19 @@ export function SettingsView({
         ) : (
           <p className="text-xs text-[#98A2B3]">No custom fields defined yet.</p>
         )}
+
+        <ConfirmActionModal
+          open={deleteFieldTarget !== null}
+          title={deleteFieldTarget ? `Delete custom field "${deleteFieldTarget.label}"?` : 'Delete custom field?'}
+          description="This removes the field definition from your vault forms and filters. This action cannot be undone."
+          confirmLabel="Delete Field"
+          onCancel={() => setDeleteFieldTarget(null)}
+          onConfirm={async () => {
+            if (!deleteFieldTarget) return;
+            await onDeleteCustomField(deleteFieldTarget.id);
+            flash(`Deleted custom field "${deleteFieldTarget.label}".`);
+          }}
+        />
       </section>
 
       {/* Import & Export */}
