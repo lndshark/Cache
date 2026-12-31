@@ -128,6 +128,26 @@ function sanitizeSourceUrl(val: unknown): string {
   return '';
 }
 
+function cleanSeriesName(raw: unknown, opts?: { stripCollectionSuffix?: boolean }): string {
+  if (typeof raw !== 'string') return '';
+  let s = raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  // Strip Amazon "Book 1 of 6: Dune" / "Part 2: ..."
+  s = s.replace(/^(?:Book|Part|Volume|Vol\.?)\s+\d+(?:\.\d+)?(?:\s+of\s+\d+)?\s*[:\-–—]\s*/i, '');
+  // Strip Open Library "Dune chronicles -- bk. 1" / "Harry Potter, #1" / "Foundation (Book 1)"
+  s = s.replace(/\s*(?:--+|;)\s*(?:bk\.?|book|vol\.?|volume|pt\.?|part|#)\s*\d+.*$/i, '');
+  s = s.replace(/\s*,\s*(?:bk\.?|book|vol\.?|volume|#)\s*\d+.*$/i, '');
+  s = s.replace(/\s*\(\s*(?:book|vol\.?|volume|#)\s*\d+[^)]*\)\s*$/i, '');
+  if (opts?.stripCollectionSuffix) {
+    s = s.replace(/\s+Collection$/i, '');
+  }
+  s = s.replace(/\s+/g, ' ').trim().slice(0, 140);
+  return s;
+}
+
 function parseYear(raw: unknown): number | undefined {
   if (typeof raw === 'number' && raw >= 1800 && raw <= 2100) return Math.round(raw);
   if (typeof raw === 'string') {
@@ -415,6 +435,17 @@ async function fetchAmazonBookMetadata(
       html.match(/"hiRes"\s*:\s*"(https:\/\/m\.media-amazon\.com\/images\/I\/[^"]+)"/i)?.[1];
     const coverUrl = hiRes ? sanitizeImageUrl(hiRes) : '';
 
+    // Series from Amazon series widget / RPI / detail bullets
+    const seriesWidgetRaw = html.match(/id="seriesBulletWidget_feature_div"[^>]*>([\s\S]{0,1200}?)<\/div>/i)?.[1] || '';
+    const rpiSeriesRaw = html.match(/id="rpi-attribute-book_details-series"[^>]*>([\s\S]{0,1200}?)<\/div>\s*<\/div>/i)?.[1] || '';
+    const detailSeriesMatch = detailText.match(/Series\s*:\s*([^;\n|]+?)(?:\s*\(|\s*;|Print length|Publisher|Language|$)/i)?.[1] || '';
+    const seriesWidgetAnchor = seriesWidgetRaw.match(/<a[^>]*>([\s\S]*?)<\/a>/i)?.[1] || '';
+    const rpiSeriesAnchor = rpiSeriesRaw.match(/<a[^>]*>([\s\S]*?)<\/a>/i)?.[1] || '';
+    const series =
+      cleanSeriesName(stripTagsClean(seriesWidgetAnchor || seriesWidgetRaw)) ||
+      cleanSeriesName(stripTagsClean(rpiSeriesAnchor || rpiSeriesRaw)) ||
+      cleanSeriesName(detailSeriesMatch);
+
     return {
       ...(title ? { title } : {}),
       ...(creator ? { creator } : {}),
@@ -423,6 +454,7 @@ async function fetchAmazonBookMetadata(
       ...(isbn13 ? { barcode: isbn13 } : {}),
       ...(format ? { format } : {}),
       ...(genre ? { genre } : {}),
+      ...(series ? { series } : {}),
       ...(notes ? { notes } : {}),
       ...(estimatedValue !== undefined ? { estimatedValue } : {}),
       ...(coverUrl ? { coverUrl } : {}),
@@ -443,6 +475,7 @@ interface BookSeed {
   releaseYear?: number;
   format: string;
   genre: string;
+  series?: string;
   coverUrl: string;
   isbns: string[];
 }
@@ -455,9 +488,16 @@ async function fetchBookSeeds(query: string, barcode: string): Promise<BookSeed[
   if (isIsbnBarcode) {
     let matchedDirect = false;
     try {
-      const data = await fetchJsonWithTimeout(
-        `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanBarcode)}&format=json&jscmd=data`
-      );
+      const [data, isbnJson] = await Promise.all([
+        fetchJsonWithTimeout(
+          `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanBarcode)}&format=json&jscmd=data`
+        ),
+        fetchJsonWithTimeout(
+          `https://openlibrary.org/isbn/${encodeURIComponent(cleanBarcode)}.json`,
+          {},
+          4000
+        ).catch(() => null),
+      ]);
       const entry = data?.[`ISBN:${cleanBarcode}`];
       if (entry && entry.title) {
         matchedDirect = true;
@@ -466,6 +506,9 @@ async function fetchBookSeeds(query: string, barcode: string): Promise<BookSeed[
           ...((entry.identifiers?.isbn_13 || []) as string[]),
           ...((entry.identifiers?.isbn_10 || []) as string[]),
         ].filter(Boolean);
+        const olSeries =
+          (Array.isArray(entry.series) ? cleanSeriesName(entry.series[0]) : '') ||
+          (Array.isArray(isbnJson?.series) ? cleanSeriesName(isbnJson.series[0]) : '');
         seeds.push({
           title: sanitizeText(entry.title, 200),
           subtitle: sanitizeText(entry.subtitle, 200),
@@ -474,6 +517,7 @@ async function fetchBookSeeds(query: string, barcode: string): Promise<BookSeed[
           releaseYear: parseYear(entry.publish_date),
           format: entry.physical_format ? sanitizeText(entry.physical_format, 60) : 'Hardcover',
           genre: sanitizeText((entry.subjects || []).slice(0, 2).map((s: any) => s.name).join(', '), 90),
+          series: olSeries || undefined,
           coverUrl: sanitizeImageUrl(entry.cover?.large || entry.cover?.medium),
           isbns: Array.from(new Set(extraIsbns.map((x) => String(x).replace(/[^0-9Xx]/g, '').toUpperCase()))),
         });
@@ -583,6 +627,7 @@ async function lookupBooks(
         barcode: amz?.barcode || hit.isbn13 || hit.isbn10,
         format: amz?.format || hit.seed.format,
         genre: amz?.genre || hit.seed.genre,
+        series: amz?.series || hit.seed.series || undefined,
         coverUrl: amz?.coverUrl || hit.url,
         estimatedValue: amz?.estimatedValue ?? 24,
         notes: amz?.notes,
@@ -625,6 +670,7 @@ async function lookupBooks(
           barcode: sanitizeText(isbnObj?.identifier || barcode, 40),
           format: info.printType === 'MAGAZINE' ? 'Magazine' : 'Paperback',
           genre: sanitizeText((info.categories || [])[0], 90),
+          series: cleanSeriesName(info.seriesInfo?.shortSeriesBookTitle) || undefined,
           coverUrl: upgradeGoogleCoverUrl(bestImg),
           estimatedValue: price ?? 22,
           metadataSource: 'Google Books',
@@ -669,6 +715,7 @@ async function lookupBooks(
           barcode: hit.isbn,
           format: hit.seed.format,
           genre: hit.seed.genre,
+          series: hit.seed.series || undefined,
           coverUrl: hit.url,
           estimatedValue: 22,
           metadataSource: 'Google Books',
@@ -683,11 +730,21 @@ async function lookupBooks(
   if (barcode && /^[0-9Xx\-]{8,17}$/.test(barcode)) {
     const cleanIsbn = barcode.replace(/[^0-9Xx]/g, '');
     try {
-      const data = await fetchJsonWithTimeout(
-        `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanIsbn)}&format=json&jscmd=data`
-      );
+      const [data, isbnJson] = await Promise.all([
+        fetchJsonWithTimeout(
+          `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanIsbn)}&format=json&jscmd=data`
+        ),
+        fetchJsonWithTimeout(
+          `https://openlibrary.org/isbn/${encodeURIComponent(cleanIsbn)}.json`,
+          {},
+          4000
+        ).catch(() => null),
+      ]);
       const entry = data?.[`ISBN:${cleanIsbn}`];
       if (entry && entry.title) {
+        const olSeries =
+          (Array.isArray(entry.series) ? cleanSeriesName(entry.series[0]) : '') ||
+          (Array.isArray(isbnJson?.series) ? cleanSeriesName(isbnJson.series[0]) : '');
         results.push({
           title: sanitizeText(entry.title, 200),
           subtitle: sanitizeText(entry.subtitle, 200),
@@ -697,6 +754,7 @@ async function lookupBooks(
           barcode: cleanIsbn,
           format: entry.physical_format ? sanitizeText(entry.physical_format, 60) : 'Hardcover',
           genre: sanitizeText((entry.subjects || []).slice(0, 2).map((s: any) => s.name).join(', '), 90),
+          series: olSeries || undefined,
           coverUrl: sanitizeImageUrl(entry.cover?.large || entry.cover?.medium),
           estimatedValue: 26,
           metadataSource: 'Open Library',
@@ -715,10 +773,11 @@ async function lookupBooks(
     try {
       const q = barcode ? `isbn:${barcode.replace(/[^0-9Xx]/g, '')}` : query;
       const data = await fetchJsonWithTimeout(
-        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=6&fields=title,subtitle,author_name,publisher,first_publish_year,isbn,cover_i,subject`
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=6&fields=title,subtitle,author_name,publisher,first_publish_year,isbn,cover_i,subject,series`
       );
       for (const doc of data?.docs || []) {
         const isbn = Array.isArray(doc.isbn) ? doc.isbn[0] : barcode;
+        const docSeries = Array.isArray(doc.series) ? cleanSeriesName(doc.series[0]) : '';
         results.push({
           title: sanitizeText(doc.title, 200),
           subtitle: sanitizeText(doc.subtitle, 200),
@@ -728,6 +787,7 @@ async function lookupBooks(
           barcode: sanitizeText(isbn, 40),
           format: 'Hardcover',
           genre: sanitizeText((doc.subject || [])[0], 90),
+          series: docSeries || undefined,
           coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(String(doc.cover_i))}-L.jpg` : '',
           estimatedValue: 24,
           metadataSource: 'Open Library',
@@ -779,6 +839,7 @@ async function lookupBooks(
         barcode: sanitizeText(isbnObj?.identifier || barcode, 40),
         format: info.printType === 'MAGAZINE' ? 'Magazine' : 'Paperback',
         genre: sanitizeText((info.categories || [])[0], 90),
+        series: cleanSeriesName(info.seriesInfo?.shortSeriesBookTitle) || undefined,
         coverUrl: upgradeGoogleCoverUrl(bestImg),
         estimatedValue: price ?? 22,
         metadataSource: 'Google Books',
@@ -809,7 +870,24 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
       const data = await fetchJsonWithTimeout(
         `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(query)}&page=1`
       );
-      for (const m of (data?.results || []).slice(0, 6)) {
+      const tmdbMovies = (data?.results || []).slice(0, 6);
+      const detailsList = await Promise.all(
+        tmdbMovies.slice(0, 3).map((m: any) =>
+          typeof m.id === 'number' && Number.isInteger(m.id) && m.id > 0
+            ? fetchJsonWithTimeout(
+                `https://api.themoviedb.org/3/movie/${m.id}?api_key=${encodeURIComponent(tmdbKey)}`,
+                {},
+                4000
+              ).catch(() => null)
+            : Promise.resolve(null)
+        )
+      );
+      for (let i = 0; i < tmdbMovies.length; i++) {
+        const m = tmdbMovies[i];
+        const detail = i < detailsList.length ? detailsList[i] : null;
+        const collectionSeries = cleanSeriesName(detail?.belongs_to_collection?.name, {
+          stripCollectionSuffix: true,
+        });
         results.push({
           title: sanitizeText(m.title, 200),
           creator: '',
@@ -818,6 +896,7 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
           barcode: barcode,
           format: '4K UHD Blu-ray',
           genre: 'Film',
+          series: collectionSeries || undefined,
           coverUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : '',
           estimatedValue: 26,
           metadataSource: 'TMDB',
@@ -840,14 +919,23 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
     );
     for (const r of data?.results || []) {
       const art = typeof r.artworkUrl100 === 'string' ? r.artworkUrl100.replace('100x100bb', '600x600bb') : '';
+      const trackName = sanitizeText(r.trackName || r.collectionName, 200);
+      const rawCollection = sanitizeText(r.collectionName, 140);
+      const itunesSeries =
+        rawCollection &&
+        trackName &&
+        rawCollection.toLowerCase() !== trackName.toLowerCase()
+          ? cleanSeriesName(rawCollection, { stripCollectionSuffix: true })
+          : '';
       results.push({
-        title: sanitizeText(r.trackName || r.collectionName, 200),
+        title: trackName,
         creator: sanitizeText(r.artistName, 180),
         publisher: sanitizeText(r.contentAdvisoryRating ? `Rated ${r.contentAdvisoryRating}` : 'Studio Release', 120),
         releaseYear: parseYear(r.releaseDate),
         barcode: barcode,
         format: 'Blu-ray',
         genre: sanitizeText(r.primaryGenreName, 90),
+        series: itunesSeries || undefined,
         coverUrl: sanitizeImageUrl(art),
         estimatedValue: typeof r.trackPrice === 'number' && r.trackPrice > 0 ? Math.max(15, Math.round(r.trackPrice + 8)) : 22,
         metadataSource: 'iTunes Catalog',

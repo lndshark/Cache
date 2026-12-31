@@ -198,7 +198,11 @@ export function ItemFormModal({
     setTcdbUrlInput(typeof initialTcdb === 'string' ? initialTcdb : '');
     const initialSeries = initialItem?.customFields?.series;
     setCardSeries(t === 'cards' && typeof initialSeries === 'string' ? initialSeries : '');
-    setGameSeries(t === 'games' && typeof initialSeries === 'string' ? initialSeries : '');
+    setGameSeries(
+      (t === 'games' || t === 'books' || t === 'movies') && typeof initialSeries === 'string'
+        ? initialSeries
+        : ''
+    );
     const initialCardNum = initialItem?.customFields?.cardNumber;
     setCardNumber(
       initialCardNum !== undefined && initialCardNum !== null ? String(initialCardNum) : ''
@@ -295,6 +299,9 @@ export function ItemFormModal({
         }
       }
       if (first.series) setGameSeries(first.series);
+    }
+    if ((collectionType === 'books' || collectionType === 'movies') && first.series) {
+      setGameSeries(first.series);
     }
     if (first.releaseYear) setReleaseYear(String(first.releaseYear));
     if (first.barcode) setBarcode(first.barcode);
@@ -825,6 +832,8 @@ export function ItemFormModal({
       } else {
         delete nextCustomFields.platform;
       }
+    }
+    if (collectionType === 'games' || collectionType === 'books' || collectionType === 'movies') {
       const trimmedSeries = gameSeries.trim();
       if (trimmedSeries) {
         nextCustomFields.series = trimmedSeries;
@@ -1355,6 +1364,23 @@ export function ItemFormModal({
                   />
                 </div>
               </>
+            )}
+
+            {(collectionType === 'books' || collectionType === 'movies') && (
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Series</label>
+                <input
+                  type="text"
+                  value={gameSeries}
+                  onChange={(e) => setGameSeries(e.target.value)}
+                  placeholder={
+                    collectionType === 'books'
+                      ? 'e.g. Dune, Harry Potter'
+                      : 'e.g. The Lord of the Rings, Star Wars'
+                  }
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                />
+              </div>
             )}
 
             <div>

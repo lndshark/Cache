@@ -652,7 +652,12 @@ export function mergeCandidateIntoItem(
     }
   }
 
-  if (item.collectionType === 'games' && candidate.series?.trim()) {
+  if (
+    (item.collectionType === 'games' ||
+      item.collectionType === 'books' ||
+      item.collectionType === 'movies') &&
+    candidate.series?.trim()
+  ) {
     const incomingSeries = candidate.series.trim().slice(0, 140);
     const currentSeries =
       typeof item.customFields?.series === 'string' ? item.customFields.series.trim() : '';

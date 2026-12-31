@@ -595,6 +595,14 @@ export function ItemDetailDrawer({
                 </div>
               </>
             )}
+            {(item.collectionType === 'books' || item.collectionType === 'movies') &&
+              typeof item.customFields?.series === 'string' &&
+              item.customFields.series.trim() && (
+                <div className="space-y-1">
+                  <p className="text-xs text-[#98A2B3]">Series</p>
+                  <p className="text-sm text-[#F1F3F5]">{item.customFields.series}</p>
+                </div>
+              )}
             <div className="space-y-1">
               <p className="text-xs text-[#98A2B3]">Location</p>
               <p className="text-sm text-[#F1F3F5]">{item.location || 'Unassigned'}</p>
