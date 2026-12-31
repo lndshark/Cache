@@ -11,6 +11,7 @@ import {
   Heart,
   Layers,
   LayoutGrid,
+  ListPlus,
   LogOut,
   Menu,
   Plus,
@@ -91,6 +92,7 @@ import { useOnlineStatus } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
 import { CollectionBrowser } from './components/CollectionBrowser';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
+import { BatchAddModal } from './components/BatchAddModal';
 import { ItemFormModal } from './components/ItemFormModal';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
 import { LoansView } from './components/LoansView';
@@ -151,6 +153,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [batchAddOpen, setBatchAddOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Partial<CollectionItem> | null>(null);
   const [selectedItem, setSelectedItem] = useState<CollectionItem | null>(null);
@@ -1184,6 +1187,15 @@ export default function App() {
           {canEdit && (
             <div className="flex items-center gap-2 shrink-0">
               <button
+                onClick={() => setBatchAddOpen(true)}
+                title="Batch add items by scanning or pasting ISBNs and UPCs"
+                aria-label="Batch add items by scanning or pasting ISBNs and UPCs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ListPlus className="w-4 h-4 text-[#D99B26]" />
+                <span className="hidden md:inline">Batch Add</span>
+              </button>
+              <button
                 onClick={() => setScannerOpen(true)}
                 title="Scan barcode or identify item from a photo"
                 aria-label="Scan barcode or identify item from a photo"
@@ -1372,6 +1384,7 @@ export default function App() {
                 setFormOpen(true);
               }}
               onOpenScanner={() => setScannerOpen(true)}
+              onOpenBatchAdd={() => setBatchAddOpen(true)}
               onLoadSamples={handleLoadSamples}
               onBulkDeleteItems={handleBulkDeleteItems}
               onClearCollection={handleClearCollection}
@@ -1424,6 +1437,26 @@ export default function App() {
             quantity: 1,
           });
           setFormOpen(true);
+        }}
+      />
+
+      <BatchAddModal
+        open={batchAddOpen}
+        defaultType={currentCollectionType}
+        defaultStatus={activeSection === 'wishlist' ? 'wishlist' : 'owned'}
+        enabledCollections={enabledCollections}
+        existingItems={items}
+        familyId={activeFamilyId}
+        ownerId={activeUid}
+        onClose={() => setBatchAddOpen(false)}
+        onImportItems={async (batchItems) => {
+          await handleImportItems(batchItems);
+          if (batchItems.length > 0) {
+            const label = COLLECTION_META[batchItems[0].collectionType].label;
+            setChecklistNotice(
+              `Added ${batchItems.length} item${batchItems.length === 1 ? '' : 's'} to ${label}.`
+            );
+          }
         }}
       />
 

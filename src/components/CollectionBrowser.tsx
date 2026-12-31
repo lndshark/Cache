@@ -12,6 +12,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  ListPlus,
   ListChecks,
   Monitor,
   Plus,
@@ -69,6 +70,7 @@ interface CollectionBrowserProps {
   onBulkSaveItems?: (items: CollectionItem[]) => Promise<void>;
   onOpenAdd: () => void;
   onOpenScanner: () => void;
+  onOpenBatchAdd?: () => void;
   onLoadSamples: () => void;
   onBulkDeleteItems?: (ids: string[]) => Promise<void>;
   onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
@@ -112,6 +114,7 @@ export function CollectionBrowser({
   onBulkSaveItems,
   onOpenAdd,
   onOpenScanner,
+  onOpenBatchAdd,
   onLoadSamples,
   onBulkDeleteItems,
   onClearCollection,
@@ -1158,6 +1161,15 @@ export function CollectionBrowser({
                 <ScanBarcode className="w-4 h-4 text-[#D99B26]" />
                 Scan Barcode
               </button>
+              {onOpenBatchAdd && (
+                <button
+                  onClick={onOpenBatchAdd}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-sm font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer"
+                >
+                  <ListPlus className="w-4 h-4 text-[#D99B26]" />
+                  Batch Add
+                </button>
+              )}
               {!wishlistOnly && activeCollection === 'all' && (
                 <button
                   onClick={onLoadSamples}
