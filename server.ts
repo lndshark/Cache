@@ -859,6 +859,85 @@ async function lookupBooks(
   return deduplicateResults(results).slice(0, 8);
 }
 
+const TMDB_MOVIE_GENRE_FALLBACK: Record<number, string> = {
+  28: 'Action',
+  12: 'Adventure',
+  16: 'Animation',
+  35: 'Comedy',
+  80: 'Crime',
+  99: 'Documentary',
+  18: 'Drama',
+  10751: 'Family',
+  14: 'Fantasy',
+  36: 'History',
+  27: 'Horror',
+  10402: 'Music',
+  9648: 'Mystery',
+  10749: 'Romance',
+  878: 'Science Fiction',
+  10770: 'TV Movie',
+  53: 'Thriller',
+  10752: 'War',
+  37: 'Western',
+};
+
+let tmdbGenreCache: { map: Record<number, string>; fetchedAt: number } | null = null;
+const TMDB_GENRE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function getTmdbMovieGenreMap(tmdbKey: string): Promise<Record<number, string>> {
+  if (tmdbGenreCache && Date.now() - tmdbGenreCache.fetchedAt < TMDB_GENRE_CACHE_TTL_MS) {
+    return tmdbGenreCache.map;
+  }
+  const merged: Record<number, string> = { ...TMDB_MOVIE_GENRE_FALLBACK };
+  try {
+    const data = await fetchJsonWithTimeout(
+      `https://api.themoviedb.org/3/genre/movie/list?api_key=${encodeURIComponent(tmdbKey)}&language=en-US`,
+      {},
+      4000
+    );
+    if (Array.isArray(data?.genres)) {
+      for (const g of data.genres) {
+        if (typeof g?.id === 'number' && typeof g?.name === 'string' && g.name.trim()) {
+          merged[g.id] = sanitizeText(g.name, 40);
+        }
+      }
+      tmdbGenreCache = { map: merged, fetchedAt: Date.now() };
+    }
+  } catch {
+    // Use official fallback table if genre list endpoint is unavailable
+  }
+  return merged;
+}
+
+function resolveTmdbGenres(
+  detail: any,
+  genreIds: unknown,
+  genreMap: Record<number, string>
+): string {
+  const names: string[] = [];
+  const pushUnique = (raw: unknown) => {
+    const cleaned = sanitizeText(raw, 40);
+    if (!cleaned) return;
+    if (!names.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+      names.push(cleaned);
+    }
+  };
+
+  if (Array.isArray(detail?.genres)) {
+    for (const g of detail.genres) {
+      pushUnique(g?.name);
+    }
+  }
+  if (names.length === 0 && Array.isArray(genreIds)) {
+    for (const id of genreIds) {
+      if (typeof id === 'number' && genreMap[id]) {
+        pushUnique(genreMap[id]);
+      }
+    }
+  }
+  return names.length > 0 ? sanitizeText(names.slice(0, 3).join(', '), 90) : 'Film';
+}
+
 async function lookupMovies(query: string, barcode: string): Promise<MetadataCandidate[]> {
   const results: MetadataCandidate[] = [];
   const term = query || barcode;
@@ -868,9 +947,12 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
   const tmdbKey = await getEffectiveProviderKey('TMDB_API_KEY');
   if (tmdbKey && query) {
     try {
-      const data = await fetchJsonWithTimeout(
-        `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(query)}&page=1`
-      );
+      const [data, genreMap] = await Promise.all([
+        fetchJsonWithTimeout(
+          `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(query)}&page=1`
+        ),
+        getTmdbMovieGenreMap(tmdbKey),
+      ]);
       const tmdbMovies = (data?.results || []).slice(0, 6);
       const detailsList = await Promise.all(
         tmdbMovies.slice(0, 3).map((m: any) =>
@@ -896,7 +978,7 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
           releaseYear: parseYear(m.release_date),
           barcode: barcode,
           format: '4K UHD Blu-ray',
-          genre: 'Film',
+          genre: resolveTmdbGenres(detail, m.genre_ids, genreMap),
           series: collectionSeries || undefined,
           coverUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : '',
           estimatedValue: 26,
