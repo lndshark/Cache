@@ -3,7 +3,10 @@ import {
   CollectionItem,
   CollectionType,
   isValidCoverUrl,
+  matchGamePlatform,
 } from '../types';
+import { normalizeBarcodeKey } from './batchAdd';
+import { extractComicIssue, extractComicSeries } from './comicGrouping';
 import {
   ImportedCardData,
   ImportedChecklistData,
@@ -368,45 +371,512 @@ export function parseAutoImportJson(raw: string): ParsedAutoImportPayload {
   );
 }
 
+export interface ImportMatchCandidate {
+  item: CollectionItem;
+  score: number;
+  tier: 'exact' | 'probable';
+  reasons: string[];
+}
+
+export interface ImportMatchEvaluation {
+  confidence: 'exact' | 'ambiguous' | 'none';
+  bestMatch: CollectionItem | null;
+  candidates: ImportMatchCandidate[];
+}
+
+const STOP_WORDS = new Set([
+  'the', 'a', 'an', 'of', 'and', 'in', 'on', 'at', 'to', 'for', 'with', 'by', 'vol', 'volume', 'edition',
+]);
+
+function normalizeCoreTitle(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\([^)]*(?:edition|remaster|remastered|blu-ray|4k|uhd|dvd|director's cut|extended|deluxe|collectors?|anniversary|unabridged|hardcover|paperback|ps[1-5]|xbox|switch|pc)[^)]*\)/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s[-–—:]\s*(?:the\s+)?(?:complete|definitive|ultimate|deluxe|collector'?s?|special|limited|anniversary|remastered|extended|director'?s?\s+cut|game\s+of\s+the\s+year|goty)\b.*$/i, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^(?:the|a|an)\s+/, '')
+    .trim();
+}
+
+function titleTokens(core: string): string[] {
+  return core
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+}
+
+function normalizeCreatorTokens(raw?: string): string[] {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+}
+
+function creatorsOverlap(a?: string, b?: string): boolean {
+  const ta = normalizeCreatorTokens(a);
+  const tb = normalizeCreatorTokens(b);
+  if (ta.length === 0 || tb.length === 0) return false;
+  const setB = new Set(tb);
+  return ta.some((t) => setB.has(t));
+}
+
+function normalizeFormatToken(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function formatsClearlyConflict(existingFormat?: string, incomingFormat?: string): boolean {
+  const a = normalizeFormatToken(existingFormat);
+  const b = normalizeFormatToken(incomingFormat);
+  if (!a || !b) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return false;
+  const buckets = [
+    ['hardcover', 'hardback', 'hb'],
+    ['paperback', 'trade paperback', 'tpb', 'softcover', 'mass market'],
+    ['audiobook', 'audio cd', 'audible'],
+    ['ebook', 'kindle', 'digital'],
+    ['4k', 'uhd', 'ultra hd'],
+    ['blu ray', 'bluray', 'bd'],
+    ['dvd'],
+    ['vhs'],
+    ['vinyl', 'lp', '12', '7 single', '10 vinyl'],
+    ['cd', 'compact disc'],
+    ['cassette', 'tape'],
+  ];
+  const bucketOf = (s: string) =>
+    buckets.findIndex((keys) => keys.some((k) => s.includes(k)));
+  const ba = bucketOf(a);
+  const bb = bucketOf(b);
+  return ba !== -1 && bb !== -1 && ba !== bb;
+}
+
+function extractCanonicalProviderKey(rawUrl?: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return '';
+  }
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  const path = u.pathname.replace(/\/+$/, '');
+
+  if (host === 'themoviedb.org' || host === 'tmdb.org') {
+    const m = path.match(/^\/(movie|tv)\/(\d+)/i);
+    if (m) return `tmdb:${m[1].toLowerCase()}:${m[2]}`;
+  }
+  if (host === 'imdb.com' || host === 'm.imdb.com') {
+    const m = path.match(/\/title\/(tt\d+)/i);
+    if (m) return `imdb:${m[1].toLowerCase()}`;
+  }
+  if (host.startsWith('amazon.') || host === 'smile.amazon.com') {
+    const m = path.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
+    if (m) return `amazon:${m[1].toUpperCase()}`;
+  }
+  if (host === 'discogs.com') {
+    const m = path.match(/\/(release|master)\/(\d+)/i);
+    if (m) return `discogs:${m[1].toLowerCase()}:${m[2]}`;
+  }
+  if (host === 'books.google.com' || host === 'play.google.com') {
+    const id = u.searchParams.get('id');
+    if (id) return `googlebooks:${id.toLowerCase()}`;
+  }
+  if (host === 'comicvine.gamespot.com') {
+    const m = path.match(/\b((?:4000|4050)-\d+)\b/);
+    if (m) return `comicvine:${m[1]}`;
+  }
+  if (host === 'openlibrary.org') {
+    const m = path.match(/\/(?:books|works)\/(OL\d+[MW])/i);
+    if (m) return `openlibrary:${m[1].toUpperCase()}`;
+    const isbn = path.match(/\/isbn\/([0-9Xx\-]+)/i);
+    if (isbn) {
+      const k = normalizeBarcodeKey(isbn[1]);
+      if (k) return `openlibrary-isbn:${k}`;
+    }
+  }
+  if (host === 'igdb.com') {
+    const m = path.match(/^\/games\/([a-z0-9-]+)/i);
+    if (m) return `igdb:${m[1].toLowerCase()}`;
+  }
+  return `url:${host}${path.toLowerCase()}`;
+}
+
+function normIssueToken(raw?: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  return /^\d+$/.test(cleaned) ? cleaned.replace(/^0+(?=\d)/, '') : cleaned;
+}
+
+function normalizeSeriesToken(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^(?:the|a|an)\s+/, '')
+    .trim();
+}
+
+function compareTitleSimilarity(
+  incomingCore: string,
+  existingCore: string
+): { exact: boolean; score: number; reason?: string } {
+  if (!incomingCore || !existingCore) return { exact: false, score: 0 };
+  if (incomingCore === existingCore) {
+    return { exact: true, score: 1, reason: 'Same title' };
+  }
+  const ta = titleTokens(incomingCore);
+  const tb = titleTokens(existingCore);
+  if (ta.length === 0 || tb.length === 0) return { exact: false, score: 0 };
+  const setA = new Set(ta);
+  const setB = new Set(tb);
+  let shared = 0;
+  for (const t of setA) {
+    if (setB.has(t)) shared += 1;
+  }
+  if (shared === 0) return { exact: false, score: 0 };
+
+  const union = new Set([...ta, ...tb]).size;
+  const jaccard = shared / union;
+  const shorterLen = Math.min(setA.size, setB.size);
+  const containment = shared / shorterLen;
+
+  if (jaccard >= 0.72 && shared >= 2) {
+    return { exact: false, score: jaccard, reason: 'Very similar title' };
+  }
+  if (
+    containment === 1 &&
+    shorterLen >= 2 &&
+    Math.min(incomingCore.length, existingCore.length) >= 8
+  ) {
+    return { exact: false, score: 0.78, reason: 'Similar title' };
+  }
+  if (
+    incomingCore.length >= 10 &&
+    existingCore.length >= 10 &&
+    (incomingCore.includes(existingCore) || existingCore.includes(incomingCore))
+  ) {
+    return { exact: false, score: 0.72, reason: 'Similar title' };
+  }
+  return { exact: false, score: 0 };
+}
+
 /**
- * Checks whether an incoming imported item already matches a record in the user's vault
- * (by canonical source URL, provider external ID / Comic Vine ID, or barcode/ISBN/UPC).
+ * Evaluates all items in the user's vault against an incoming Auto-Importer item.
+ * - Returns `confidence: 'exact'` ONLY when there is a single unambiguous strong match
+ *   with no conflicting edition/year signals.
+ * - Returns `confidence: 'ambiguous'` whenever there are multiple matches or probable
+ *   (title/year/platform/format/barcode) matches so the UI can ask the user instead of
+ *   guessing or duplicating.
+ */
+export function evaluateImportMatches(
+  existingItems: CollectionItem[],
+  incoming: ImportedUniversalItem
+): ImportMatchEvaluation {
+  const incomingUrlKey = extractCanonicalProviderKey(incoming.sourceUrl);
+  const incomingNormUrl = (incoming.sourceUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+  const incomingExtId = (incoming.externalId || '').trim().toLowerCase();
+  const incomingExtSrc = (incoming.externalIdSource || PROVIDER_LABELS[incoming.provider] || '').trim().toLowerCase();
+  const incomingBarcode = normalizeBarcodeKey(incoming.barcode);
+  const incomingAsin = (incoming.asin || '').trim().toUpperCase();
+  const incomingCoreTitle = normalizeCoreTitle(incoming.title);
+  const incomingYear = incoming.releaseYear ? Number(incoming.releaseYear) : 0;
+  const incomingPlatform =
+    incoming.collectionType === 'games' && incoming.platform
+      ? matchGamePlatform(incoming.platform) || incoming.platform.trim()
+      : '';
+  const incomingComicSeries =
+    incoming.collectionType === 'comics'
+      ? normalizeSeriesToken(
+          incoming.series ||
+            incoming.title.replace(/\s*#[A-Za-z0-9./()-]+.*$/, '')
+        )
+      : '';
+  const incomingComicIssue =
+    incoming.collectionType === 'comics'
+      ? normIssueToken(
+          incoming.issueNumber ||
+            (incoming.title.match(/\s+#([A-Za-z0-9./()-]+)/)?.[1] || '')
+        )
+      : '';
+
+  const candidates: ImportMatchCandidate[] = [];
+
+  for (const item of existingItems) {
+    const cf = item.customFields || {};
+    const reasons: string[] = [];
+    let score = 0;
+    let strongMatch = false;
+    let hasConflict = false;
+
+    const sameCollection = item.collectionType === incoming.collectionType;
+    const existingBarcode = normalizeBarcodeKey(item.barcode);
+    const existingYear = item.releaseYear ? Number(item.releaseYear) : 0;
+    const existingCoreTitle = normalizeCoreTitle(item.title);
+    const existingPlatform =
+      item.collectionType === 'games' && typeof cf.platform === 'string' && cf.platform.trim()
+        ? matchGamePlatform(cf.platform) || cf.platform.trim()
+        : '';
+
+    // 1. Canonical source URL / extracted provider URL ID
+    const rawExistingUrl = String(cf.sourceUrl || '').trim();
+    const existingUrlKey = extractCanonicalProviderKey(rawExistingUrl);
+    const existingNormUrl = rawExistingUrl.toLowerCase().replace(/\/+$/, '');
+    if (
+      (incomingUrlKey && existingUrlKey && incomingUrlKey === existingUrlKey) ||
+      (incomingNormUrl && existingNormUrl && incomingNormUrl === existingNormUrl)
+    ) {
+      score = Math.max(score, 100);
+      strongMatch = true;
+      reasons.push('Same source link');
+    }
+
+    // 2. Provider External ID / Comic Vine ID
+    if (incomingExtId) {
+      const existingCv = String(cf.comicVineId || '').trim().toLowerCase();
+      const existingExt = String(cf.externalId || '').trim().toLowerCase();
+      const existingExtSrc = String(cf.externalIdSource || '').trim().toLowerCase();
+      if (incoming.provider === 'comicvine' && existingCv && existingCv === incomingExtId) {
+        score = Math.max(score, 98);
+        strongMatch = true;
+        reasons.push('Same Comic Vine ID');
+      } else if (
+        existingExt &&
+        existingExt === incomingExtId &&
+        (!existingExtSrc || !incomingExtSrc || existingExtSrc === incomingExtSrc)
+      ) {
+        score = Math.max(score, 98);
+        strongMatch = true;
+        reasons.push(`Same ${PROVIDER_LABELS[incoming.provider]} ID`);
+      }
+    }
+
+    // 3. Amazon ASIN
+    const existingAsin = String(cf.asin || '').trim().toUpperCase();
+    if (incomingAsin && existingAsin && incomingAsin === existingAsin) {
+      score = Math.max(score, 96);
+      strongMatch = true;
+      reasons.push('Same ASIN');
+    }
+
+    // 4. Normalized Barcode (ISBN-10 ≡ ISBN-13, UPC-A ≡ EAN-13)
+    if (incomingBarcode && existingBarcode && incomingBarcode === existingBarcode) {
+      if (sameCollection) {
+        score = Math.max(score, 94);
+        strongMatch = true;
+        reasons.push('Same ISBN/UPC');
+      } else {
+        score = Math.max(score, 74);
+        reasons.push(`Same ISBN/UPC (in ${item.collectionType})`);
+      }
+    } else if (
+      incomingBarcode &&
+      existingBarcode &&
+      incomingBarcode !== existingBarcode &&
+      sameCollection
+    ) {
+      // Different edition barcode — never silently overwrite without asking
+      hasConflict = true;
+    }
+
+    // 5. Comics: exact series + issue match
+    if (
+      incoming.collectionType === 'comics' &&
+      item.collectionType === 'comics' &&
+      incomingComicSeries &&
+      incomingComicIssue
+    ) {
+      const existingSeries = normalizeSeriesToken(extractComicSeries(item));
+      const existingIssue = normIssueToken(extractComicIssue(item));
+      if (
+        existingSeries &&
+        existingIssue &&
+        existingSeries === incomingComicSeries &&
+        existingIssue === incomingComicIssue
+      ) {
+        score = Math.max(score, 90);
+        if (!hasConflict) strongMatch = true;
+        reasons.push(`Same series & issue #${incomingComicIssue}`);
+        if (hasConflict) {
+          reasons.push('Different barcode/edition');
+        }
+      }
+    }
+
+    // 6. Title similarity & metadata corroboration
+    if (sameCollection) {
+      const sim = compareTitleSimilarity(incomingCoreTitle, existingCoreTitle);
+      const yearMatches = incomingYear > 0 && existingYear > 0 && incomingYear === existingYear;
+      const yearConflicts =
+        incomingYear > 0 && existingYear > 0 && Math.abs(incomingYear - existingYear) > 0;
+      const platformMatches =
+        Boolean(incomingPlatform && existingPlatform) &&
+        incomingPlatform.toLowerCase() === existingPlatform.toLowerCase();
+      const platformConflicts =
+        Boolean(incomingPlatform && existingPlatform) &&
+        incomingPlatform.toLowerCase() !== existingPlatform.toLowerCase();
+      const formatConflicts =
+        incoming.collectionType !== 'games' &&
+        formatsClearlyConflict(item.format, incoming.format);
+      const creatorMatch = creatorsOverlap(item.creator, incoming.creator);
+
+      if (sim.exact) {
+        if (incoming.collectionType === 'comics') {
+          const existingIssue = normIssueToken(extractComicIssue(item));
+          // Avoid false positives between different issues sharing a series title
+          if (incomingComicIssue && existingIssue && incomingComicIssue !== existingIssue) {
+            // Skip — clearly a different issue
+          } else if (!strongMatch) {
+            score = Math.max(score, 82);
+            reasons.push('Same title');
+            if (yearMatches) {
+              score = Math.max(score, 88);
+              strongMatch = !hasConflict;
+              reasons.push('Same year');
+            } else if (yearConflicts) {
+              hasConflict = true;
+              reasons.push(`Year differs (${existingYear} vs ${incomingYear})`);
+            }
+          }
+        } else {
+          if (!reasons.includes('Same title')) reasons.push('Same title');
+          if (yearMatches && !platformConflicts && !formatConflicts && !hasConflict) {
+            score = Math.max(score, 88);
+            strongMatch = true;
+            if (!reasons.includes('Same year')) reasons.push('Same year');
+            if (platformMatches) reasons.push(`Same platform (${existingPlatform})`);
+          } else {
+            score = Math.max(score, yearMatches ? 72 : 66);
+            if (yearMatches && !reasons.includes('Same year')) reasons.push('Same year');
+            if (yearConflicts) {
+              hasConflict = true;
+              reasons.push(`Year differs (${existingYear} vs ${incomingYear})`);
+            }
+            if (platformConflicts) {
+              hasConflict = true;
+              reasons.push(`Platform differs (${existingPlatform} vs ${incomingPlatform})`);
+            }
+            if (formatConflicts) {
+              hasConflict = true;
+              reasons.push(`Format differs (${item.format} vs ${incoming.format})`);
+            }
+            if (creatorMatch) {
+              score = Math.max(score, 76);
+              reasons.push('Same creator');
+            }
+          }
+        }
+      } else if (sim.score >= 0.72) {
+        // Don't suggest different comic issue numbers as probable matches
+        const existingComicIssue =
+          incoming.collectionType === 'comics' ? normIssueToken(extractComicIssue(item)) : '';
+        const differentComicIssue =
+          incoming.collectionType === 'comics' &&
+          incomingComicIssue &&
+          existingComicIssue &&
+          incomingComicIssue !== existingComicIssue;
+
+        if (!differentComicIssue && score < 70) {
+          let probScore = Math.round(50 + sim.score * 16);
+          if (yearMatches) {
+            probScore += 8;
+            reasons.push('Same year');
+          }
+          if (creatorMatch) {
+            probScore += 7;
+            reasons.push('Same creator');
+          }
+          if (platformConflicts) {
+            reasons.push(`Platform differs (${existingPlatform} vs ${incomingPlatform})`);
+          }
+          if (yearConflicts) {
+            reasons.push(`Year differs (${existingYear} vs ${incomingYear})`);
+          }
+          if (sim.reason) reasons.unshift(sim.reason);
+          // Only keep fuzzy match if corroborated by year/creator or very high similarity
+          if (yearMatches || creatorMatch || sim.score >= 0.78) {
+            score = Math.max(score, probScore);
+          }
+        }
+      }
+
+      // If a strong match had conflicting platform/format/year (outside exact URL/provider ID/ASIN/barcode), downgrade to probable
+      if (
+        strongMatch &&
+        score < 94 &&
+        (platformConflicts || formatConflicts || yearConflicts || hasConflict)
+      ) {
+        strongMatch = false;
+        if (platformConflicts && !reasons.some((r) => r.includes('Platform differs'))) {
+          reasons.push(`Platform differs (${existingPlatform} vs ${incomingPlatform})`);
+        }
+        if (formatConflicts && !reasons.some((r) => r.includes('Format differs'))) {
+          reasons.push(`Format differs (${item.format} vs ${incoming.format})`);
+        }
+        if (yearConflicts && !reasons.some((r) => r.includes('Year differs'))) {
+          reasons.push(`Year differs (${existingYear} vs ${incomingYear})`);
+        }
+      }
+    }
+
+    if (score >= 55 && reasons.length > 0) {
+      candidates.push({
+        item,
+        score,
+        tier: strongMatch && !hasConflict ? 'exact' : 'probable',
+        reasons: Array.from(new Set(reasons)),
+      });
+    }
+  }
+
+  // Sort by tier (exact first), score desc, owned before wishlist, updatedAt desc
+  candidates.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier === 'exact' ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    const ownedA = a.item.status === 'owned' ? 1 : 0;
+    const ownedB = b.item.status === 'owned' ? 1 : 0;
+    if (ownedB !== ownedA) return ownedB - ownedA;
+    return String(b.item.updatedAt || '').localeCompare(String(a.item.updatedAt || ''));
+  });
+
+  if (candidates.length === 0) {
+    return { confidence: 'none', bestMatch: null, candidates: [] };
+  }
+
+  const exactCandidates = candidates.filter((c) => c.tier === 'exact');
+  if (exactCandidates.length === 1) {
+    return {
+      confidence: 'exact',
+      bestMatch: exactCandidates[0].item,
+      candidates: candidates.slice(0, 6),
+    };
+  }
+
+  // Multiple exact matches (e.g. two copies of the same ISBN) or probable match(es) -> ask the user!
+  return {
+    confidence: 'ambiguous',
+    bestMatch: null,
+    candidates: candidates.slice(0, 6),
+  };
+}
+
+/**
+ * Checks whether an incoming imported item unambiguously matches a single record in the user's vault.
+ * Returns null when no match exists OR when the match is ambiguous (call evaluateImportMatches to prompt the user).
  */
 export function findMatchingVaultItemForImport(
   existingItems: CollectionItem[],
   incoming: ImportedUniversalItem
 ): CollectionItem | null {
-  const normUrl = (incoming.sourceUrl || '').trim().toLowerCase().replace(/\/+$/, '');
-  const normExtId = (incoming.externalId || '').trim().toLowerCase();
-  const normBarcode = (incoming.barcode || '').replace(/[^0-9Xx]/g, '').toUpperCase();
-
-  for (const item of existingItems) {
-    const cf = item.customFields || {};
-    if (normUrl) {
-      const existingUrl = String(cf.sourceUrl || '').trim().toLowerCase().replace(/\/+$/, '');
-      if (existingUrl && existingUrl === normUrl) return item;
-    }
-    if (normExtId) {
-      const existingCv = String(cf.comicVineId || '').trim().toLowerCase();
-      const existingExt = String(cf.externalId || '').trim().toLowerCase();
-      const existingExtSrc = String(cf.externalIdSource || '').trim().toLowerCase();
-      if (incoming.provider === 'comicvine' && existingCv && existingCv === normExtId) {
-        return item;
-      }
-      if (
-        existingExt &&
-        existingExt === normExtId &&
-        (!existingExtSrc || !incoming.externalIdSource || existingExtSrc === incoming.externalIdSource.toLowerCase())
-      ) {
-        return item;
-      }
-    }
-    if (normBarcode && normBarcode.length >= 8 && item.collectionType === incoming.collectionType) {
-      const existingBarcode = (item.barcode || '').replace(/[^0-9Xx]/g, '').toUpperCase();
-      if (existingBarcode && existingBarcode === normBarcode) return item;
-    }
-  }
-  return null;
+  const result = evaluateImportMatches(existingItems, incoming);
+  return result.confidence === 'exact' ? result.bestMatch : null;
 }
 
 /**

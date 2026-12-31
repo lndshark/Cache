@@ -58,11 +58,15 @@ import {
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
 import {
+  ImportMatchCandidate,
   ImportedUniversalItem,
-  findMatchingVaultItemForImport,
+  evaluateImportMatches,
   parseAutoImportJson,
 } from '../lib/autoImporter';
-import { findMatchingVaultCard } from '../lib/checklistMatch';
+import {
+  CardMatchCandidate,
+  evaluateCardImportMatches,
+} from '../lib/checklistMatch';
 import {
   getAutocompleteOptions,
   getUserSeriesOptions,
@@ -72,6 +76,7 @@ import { dedupeTags, getVaultTagStats } from '../lib/tags';
 import { AutocompleteInput } from './AutocompleteInput';
 import { TagPicker } from './TagPicker';
 import { CoverArtwork } from './CoverArtwork';
+import { ImportMatchModal } from './ImportMatchModal';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
 import {
@@ -85,6 +90,8 @@ interface ItemFormModalProps {
   initialItem: Partial<CollectionItem> | null;
   existingItems?: CollectionItem[];
   matchedExistingOnOpen?: boolean;
+  matchedReasonLabel?: string;
+  skipAutoMatchOnOpen?: boolean;
   defaultType: CollectionType;
   enabledCollections?: CollectionType[];
   familyId: string;
@@ -106,6 +113,8 @@ export function ItemFormModal({
   initialItem,
   existingItems = [],
   matchedExistingOnOpen = false,
+  matchedReasonLabel = '',
+  skipAutoMatchOnOpen = false,
   defaultType,
   enabledCollections = ALL_COLLECTION_TYPES,
   familyId,
@@ -122,6 +131,22 @@ export function ItemFormModal({
   onConsumedIncomingImportedItem,
 }: ItemFormModalProps) {
   const [matchedExistingCard, setMatchedExistingCard] = useState<CollectionItem | null>(null);
+  const [matchedReason, setMatchedReason] = useState('');
+  const [pendingMatchPrompt, setPendingMatchPrompt] = useState<
+    | {
+        kind: 'item';
+        imported: ImportedUniversalItem;
+        sourceLabel: string;
+        candidates: ImportMatchCandidate[];
+      }
+    | {
+        kind: 'card';
+        card: ImportedCardData;
+        sourceLabel: string;
+        candidates: CardMatchCandidate[];
+      }
+    | null
+  >(null);
   const [forceCreateNew, setForceCreateNew] = useState(false);
   const effectiveExisting: Partial<CollectionItem> | null = forceCreateNew
     ? null
@@ -288,6 +313,8 @@ export function ItemFormModal({
         Boolean(typeof initialPlatform === 'string' && initialPlatform.trim()),
     });
     setMatchedExistingCard(null);
+    setMatchedReason(matchedReasonLabel || '');
+    setPendingMatchPrompt(null);
     setForceCreateNew(false);
     setShowPhotoLookup(false);
     setShowCardBookmarkletPaste(false);
@@ -483,37 +510,95 @@ export function ItemFormModal({
     }
   };
 
-  const applyImportedCard = async (card: ImportedCardData, sourceLabel: string) => {
-    let matched: CollectionItem | null = null;
-    if (!initialItem?.id && !forceCreateNew && existingItems.length > 0) {
-      matched = findMatchingVaultCard(existingItems, card);
-      if (matched) {
-        setMatchedExistingCard(matched);
-        setSubtitle((prev) => (prev.trim() ? prev : matched!.subtitle || ''));
-        setPublisher((prev) => (prev.trim() ? prev : matched!.publisher || ''));
-        setReleaseYear((prev) => (prev.trim() ? prev : matched!.releaseYear ? String(matched!.releaseYear) : ''));
-        setGenre((prev) => (prev.trim() ? prev : matched!.genre || ''));
-        setLocation((prev) => (prev.trim() ? prev : matched!.location || ''));
-        setPurchasePrice((prev) => (Number(prev) > 0 ? prev : String(matched!.purchasePrice ?? 0)));
-        setCurrentValue((prev) => (Number(prev) > 0 ? prev : String(matched!.currentValue ?? 0)));
-        setPurchaseDate((prev) => (prev.trim() ? prev : matched!.purchaseDate || ''));
-        setRating((prev) => (Number(prev) > 0 ? prev : String(matched!.rating ?? 0)));
-        setQuantity((prev) => (Number(prev) > 1 ? prev : String(matched!.quantity ?? 1)));
-        setCondition(matched.condition || 'near_mint');
-        setStatus(matched.status || 'owned');
-        setTags((prev) => (prev.length > 0 ? prev : dedupeTags(matched!.tags || [])));
-        setNotes((prev) => (prev.trim() ? prev : matched!.notes || ''));
-        setCoverUrl((prev) => (prev.trim() ? prev : matched!.coverUrl || ''));
-        const matchedBack =
-          typeof matched.customFields?.backCoverUrl === 'string' ? matched.customFields.backCoverUrl : '';
-        if (matchedBack) setBackCoverUrl((prev) => (prev.trim() ? prev : matchedBack));
-        setCustomFields((prev) => ({ ...(matched!.customFields || {}), ...prev }));
-        if (matched.encryptedPrivateNotes && isEncryptedEnvelope(matched.encryptedPrivateNotes)) {
-          decryptString(matched.encryptedPrivateNotes, encryptionPassphrase)
-            .then((plain) => setPrivateNote((prev) => (prev.trim() ? prev : plain)))
-            .catch(() => {});
-        }
+  const hydrateFromExistingItem = (matched: CollectionItem, reason?: string) => {
+    setMatchedExistingCard(matched);
+    if (reason) setMatchedReason(reason);
+    setCollectionType(matched.collectionType);
+    setTitle((prev) => (prev.trim() ? prev : matched.title || ''));
+    setSubtitle((prev) => (prev.trim() ? prev : matched.subtitle || ''));
+    setCreator((prev) => (prev.trim() ? prev : matched.creator || ''));
+    setPublisher((prev) => (prev.trim() ? prev : matched.publisher || ''));
+    setReleaseYear((prev) => (prev.trim() ? prev : matched.releaseYear ? String(matched.releaseYear) : ''));
+    setBarcode((prev) => (prev.trim() ? prev : matched.barcode || ''));
+    setFormat((prev) => (prev.trim() ? prev : matched.format || ''));
+    setGenre((prev) => (prev.trim() ? prev : matched.genre || ''));
+    setLocation((prev) => (prev.trim() ? prev : matched.location || ''));
+    setPurchasePrice((prev) => (Number(prev) > 0 ? prev : String(matched.purchasePrice ?? 0)));
+    setCurrentValue((prev) => (Number(prev) > 0 ? prev : String(matched.currentValue ?? 0)));
+    setPurchaseDate((prev) => (prev.trim() ? prev : matched.purchaseDate || ''));
+    setRating((prev) => (Number(prev) > 0 ? prev : String(matched.rating ?? 0)));
+    setQuantity((prev) => (Number(prev) > 1 ? prev : String(matched.quantity ?? 1)));
+    setCondition(matched.condition || 'near_mint');
+    setStatus(matched.status || 'owned');
+    setTags((prev) => (prev.length > 0 ? prev : dedupeTags(matched.tags || [])));
+    setNotes((prev) => (prev.trim() ? prev : matched.notes || ''));
+    setCoverUrl((prev) => (prev.trim() ? prev : matched.coverUrl || ''));
+    const cf = matched.customFields || {};
+    if (typeof cf.backCoverUrl === 'string' && cf.backCoverUrl) {
+      setBackCoverUrl((prev) => (prev.trim() ? prev : String(cf.backCoverUrl)));
+    }
+    if (typeof cf.platform === 'string' && cf.platform) {
+      setPlatform((prev) => (prev.trim() ? prev : String(cf.platform)));
+    }
+    if (typeof cf.style === 'string' && cf.style) {
+      setMusicStyle((prev) => (prev.trim() ? prev : String(cf.style)));
+    }
+    if (typeof cf.series === 'string' && cf.series) {
+      if (matched.collectionType === 'cards') {
+        setCardSeries((prev) => (prev.trim() ? prev : String(cf.series)));
+      } else if (
+        matched.collectionType === 'games' ||
+        matched.collectionType === 'books' ||
+        matched.collectionType === 'movies'
+      ) {
+        setGameSeries((prev) => (prev.trim() ? prev : String(cf.series)));
       }
+    }
+    if (cf.cardNumber !== undefined && cf.cardNumber !== null && String(cf.cardNumber).trim()) {
+      setCardNumber((prev) => (prev.trim() ? prev : String(cf.cardNumber)));
+    }
+    if (typeof cf.tcdbUrl === 'string' && cf.tcdbUrl) {
+      setTcdbUrlInput((prev) => (prev.trim() ? prev : String(cf.tcdbUrl)));
+    }
+    if (typeof cf[COMIC_VINE_ID_KEY] === 'string' && cf[COMIC_VINE_ID_KEY]) {
+      setComicVineInput((prev) => (prev.trim() ? prev : String(cf[COMIC_VINE_ID_KEY])));
+    }
+    setCustomFields((prev) => ({ ...cf, ...prev }));
+    if (matched.encryptedPrivateNotes && isEncryptedEnvelope(matched.encryptedPrivateNotes)) {
+      decryptString(matched.encryptedPrivateNotes, encryptionPassphrase)
+        .then((plain) => setPrivateNote((prev) => (prev.trim() ? prev : plain)))
+        .catch(() => {});
+    }
+  };
+
+  const applyImportedCard = async (
+    card: ImportedCardData,
+    sourceLabel: string,
+    options?: {
+      matchedOverride?: CollectionItem;
+      reasonOverride?: string;
+      skipMatchCheck?: boolean;
+    }
+  ) => {
+    let matched: CollectionItem | null = options?.matchedOverride || null;
+    if (!matched && !initialItem?.id && !forceCreateNew && !options?.skipMatchCheck && existingItems.length > 0) {
+      const evalResult = evaluateCardImportMatches(existingItems, card);
+      if (evalResult.confidence === 'ambiguous') {
+        setPendingMatchPrompt({
+          kind: 'card',
+          card,
+          sourceLabel,
+          candidates: evalResult.candidates,
+        });
+        return;
+      }
+      if (evalResult.confidence === 'exact' && evalResult.bestMatch) {
+        matched = evalResult.bestMatch;
+        const reason = evalResult.candidates[0]?.reasons.join(' · ') || '';
+        hydrateFromExistingItem(matched, reason);
+      }
+    } else if (matched) {
+      hydrateFromExistingItem(matched, options?.reasonOverride);
     }
 
     const previousValue =
@@ -705,78 +790,174 @@ export function ItemFormModal({
 
   const applyImportedUniversalItem = async (
     imported: ImportedUniversalItem,
-    sourceLabel?: string
-  ) => {
-    // Switch collection type when adding a brand new item from a specific catalog
-    if (isNew && imported.collectionType && imported.collectionType !== collectionType) {
-      setCollectionType(imported.collectionType);
+    sourceLabel?: string,
+    options?: {
+      matchedOverride?: CollectionItem;
+      reasonOverride?: string;
+      skipMatchCheck?: boolean;
     }
-    const existingMatch = !initialItem?.id && !forceCreateNew
-      ? findMatchingVaultItemForImport(existingItems, imported)
-      : null;
-    if (existingMatch && !matchedExistingCard) {
-      setMatchedExistingCard(existingMatch);
+  ) => {
+    const resolvedLabel = sourceLabel || imported.metadataSource;
+    let existingMatch: CollectionItem | null = options?.matchedOverride || null;
+    if (
+      !existingMatch &&
+      !initialItem?.id &&
+      !forceCreateNew &&
+      !options?.skipMatchCheck &&
+      existingItems.length > 0
+    ) {
+      const evalResult = evaluateImportMatches(existingItems, imported);
+      if (evalResult.confidence === 'ambiguous') {
+        setPendingMatchPrompt({
+          kind: 'item',
+          imported,
+          sourceLabel: resolvedLabel,
+          candidates: evalResult.candidates,
+        });
+        return;
+      }
+      if (evalResult.confidence === 'exact' && evalResult.bestMatch) {
+        existingMatch = evalResult.bestMatch;
+        const reason = evalResult.candidates[0]?.reasons.join(' · ') || '';
+        hydrateFromExistingItem(existingMatch, reason);
+      }
+    } else if (existingMatch) {
+      hydrateFromExistingItem(existingMatch, options?.reasonOverride);
     }
 
-    if (imported.title) setTitle(imported.title);
-    if (imported.subtitle) setSubtitle(imported.subtitle);
-    if (imported.creator) setCreator(imported.creator);
-    if (imported.publisher) setPublisher(imported.publisher);
-    if (imported.releaseYear) setReleaseYear(String(imported.releaseYear));
-    if (imported.genre) setGenre(imported.genre);
-    if (imported.style && imported.collectionType === 'music') setMusicStyle(imported.style);
-    if (imported.series) {
-      if (imported.collectionType === 'cards') setCardSeries(imported.series);
-      else setGameSeries(imported.series);
+    const updatingExisting = Boolean((initialItem?.id || existingMatch || matchedExistingCard) && !forceCreateNew);
+    const activeTarget: Partial<CollectionItem> | null = existingMatch || matchedExistingCard || (initialItem?.id ? initialItem : null);
+
+    // Switch collection type only when adding a brand new item from a specific catalog
+    if (!updatingExisting && imported.collectionType && imported.collectionType !== collectionType) {
+      setCollectionType(imported.collectionType);
     }
-    if (imported.platform && imported.collectionType === 'games') {
-      const normalized = matchGamePlatform(imported.platform);
-      if (normalized && (!lockedEditionFields.platform || !platform.trim())) {
-        setPlatform(normalized);
+
+    // Preserve user's existing title/personal fields on update; fill blanks from catalog
+    if (imported.title) {
+      setTitle((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.title?.trim())
+          ? prev.trim() || activeTarget?.title || imported.title
+          : imported.title
+      );
+    }
+    if (imported.subtitle) {
+      setSubtitle((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.subtitle?.trim())
+          ? prev.trim() || activeTarget?.subtitle || imported.subtitle || ''
+          : imported.subtitle || ''
+      );
+    }
+    if (imported.creator) {
+      setCreator((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.creator?.trim())
+          ? prev.trim() || activeTarget?.creator || imported.creator || ''
+          : imported.creator || ''
+      );
+    }
+    if (imported.publisher) {
+      setPublisher((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.publisher?.trim())
+          ? prev.trim() || activeTarget?.publisher || imported.publisher || ''
+          : imported.publisher || ''
+      );
+    }
+    if (imported.releaseYear) {
+      setReleaseYear((prev) =>
+        updatingExisting && (prev.trim() || (activeTarget?.releaseYear && activeTarget.releaseYear > 0))
+          ? prev.trim() || (activeTarget?.releaseYear ? String(activeTarget.releaseYear) : '')
+          : String(imported.releaseYear)
+      );
+    }
+    if (imported.genre) {
+      setGenre((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.genre?.trim())
+          ? prev.trim() || activeTarget?.genre || imported.genre || ''
+          : imported.genre || ''
+      );
+    }
+    if (imported.style && (imported.collectionType === 'music' || activeTarget?.collectionType === 'music')) {
+      setMusicStyle((prev) => (updatingExisting && prev.trim() ? prev : imported.style || ''));
+    }
+    if (imported.series) {
+      if (imported.collectionType === 'cards' || activeTarget?.collectionType === 'cards') {
+        setCardSeries((prev) => (updatingExisting && prev.trim() ? prev : imported.series || ''));
+      } else {
+        setGameSeries((prev) => (updatingExisting && prev.trim() ? prev : imported.series || ''));
       }
     }
-    let nextBarcode = barcode;
-    if (imported.barcode && (!lockedEditionFields.barcode || !barcode.trim())) {
-      setBarcode(imported.barcode);
-      nextBarcode = imported.barcode;
+    if (imported.platform && (imported.collectionType === 'games' || activeTarget?.collectionType === 'games')) {
+      const normalized = matchGamePlatform(imported.platform);
+      if (normalized && (!lockedEditionFields.platform || !platform.trim())) {
+        setPlatform((prev) => (updatingExisting && prev.trim() ? prev : normalized));
+      }
+    }
+    let nextBarcode = activeTarget?.barcode || barcode;
+    if (imported.barcode && (!lockedEditionFields.barcode || !nextBarcode.trim())) {
+      setBarcode((prev) => (updatingExisting && prev.trim() ? prev : imported.barcode || ''));
+      nextBarcode = (updatingExisting && nextBarcode.trim()) ? nextBarcode : imported.barcode;
     }
     if (imported.format && (!lockedEditionFields.format || !format.trim())) {
-      setFormat(imported.format);
+      setFormat((prev) =>
+        updatingExisting && (prev.trim() || activeTarget?.format?.trim())
+          ? prev.trim() || activeTarget?.format || imported.format || ''
+          : imported.format || ''
+      );
     }
     if (nextBarcode.trim()) {
       setLockedEditionFields((prev) => ({
-        barcode: prev.barcode || Boolean(imported.barcode?.trim()),
-        format: prev.format || Boolean(imported.format?.trim()),
+        barcode: prev.barcode || Boolean(imported.barcode?.trim() || activeTarget?.barcode?.trim()),
+        format: prev.format || Boolean(imported.format?.trim() || activeTarget?.format?.trim()),
         platform:
           prev.platform ||
-          (imported.collectionType === 'games' && Boolean(imported.platform?.trim())),
+          ((imported.collectionType === 'games' || activeTarget?.collectionType === 'games') &&
+            Boolean(imported.platform?.trim())),
       }));
     }
-    if (imported.rating) setRating(String(imported.rating));
-    if (imported.estimatedValue && Number(currentValue) === 0) {
+    if (imported.rating) {
+      setRating((prev) =>
+        updatingExisting && (Number(prev) > 0 || Number(activeTarget?.rating || 0) > 0)
+          ? prev
+          : String(imported.rating)
+      );
+    }
+    if (imported.estimatedValue && Number(currentValue) === 0 && Number(activeTarget?.currentValue || 0) === 0) {
       setCurrentValue(String(imported.estimatedValue));
     }
-    if (imported.notes && !notes.trim()) setNotes(imported.notes);
+    if (imported.notes && !notes.trim() && !activeTarget?.notes?.trim()) {
+      setNotes(imported.notes);
+    }
     if (imported.coverUrl) {
-      if (imported.coverUrl.startsWith('data:image/') && isSqlMode) {
-        try {
-          const uploadedUrl = await uploadCoverImage(imported.coverUrl);
-          setCoverUrl(uploadedUrl);
-        } catch {
+      const alreadyHasCover = Boolean(updatingExisting && (coverUrl.trim() || activeTarget?.coverUrl?.trim()));
+      if (!alreadyHasCover) {
+        if (imported.coverUrl.startsWith('data:image/') && isSqlMode) {
+          try {
+            const uploadedUrl = await uploadCoverImage(imported.coverUrl);
+            setCoverUrl(uploadedUrl);
+          } catch {
+            setCoverUrl(imported.coverUrl);
+          }
+        } else {
           setCoverUrl(imported.coverUrl);
         }
-      } else {
-        setCoverUrl(imported.coverUrl);
       }
     }
-    setMetadataSource(sourceLabel || imported.metadataSource);
+    setMetadataSource(resolvedLabel);
     setCustomFields((prev) => {
       const next: Record<string, string | number | boolean> = { ...prev };
       if (imported.sourceUrl) next[SOURCE_URL_KEY] = imported.sourceUrl;
-      if (imported.series) next.series = imported.series;
-      if (imported.style) next.style = imported.style;
-      if (imported.issueNumber) next.issueNumber = imported.issueNumber;
-      if (imported.volume) next.volume = imported.volume;
+      if (imported.series && (!updatingExisting || !String(next.series || '').trim())) {
+        next.series = imported.series;
+      }
+      if (imported.style && (!updatingExisting || !String(next.style || '').trim())) {
+        next.style = imported.style;
+      }
+      if (imported.issueNumber && (!updatingExisting || !String(next.issueNumber || '').trim())) {
+        next.issueNumber = imported.issueNumber;
+      }
+      if (imported.volume && (!updatingExisting || !String(next.volume || '').trim())) {
+        next.volume = imported.volume;
+      }
       if (imported.asin) next.asin = imported.asin;
       if (imported.externalId) {
         next.externalId = imported.externalId;
@@ -791,10 +972,11 @@ export function ItemFormModal({
       }
       return next;
     });
+    const matchedTitle = existingMatch?.title || activeTarget?.title || imported.title;
     setFeedback(
-      existingMatch
-        ? `Matched existing item "${existingMatch.title}" and updated details from ${sourceLabel || imported.metadataSource}.`
-        : `Imported "${imported.title}" from ${sourceLabel || imported.metadataSource}.`
+      updatingExisting
+        ? `Matched existing item "${matchedTitle}" — personal details preserved and missing fields filled from ${resolvedLabel}.`
+        : `Imported "${imported.title}" from ${resolvedLabel}.`
     );
   };
 
@@ -802,9 +984,13 @@ export function ItemFormModal({
     if (!open || !incomingImportedItem) return;
     if (lastIncomingUniversalIdRef.current === incomingImportedItem.id) return;
     lastIncomingUniversalIdRef.current = incomingImportedItem.id;
-    void applyImportedUniversalItem(incomingImportedItem.item, incomingImportedItem.item.metadataSource);
+    void applyImportedUniversalItem(
+      incomingImportedItem.item,
+      incomingImportedItem.item.metadataSource,
+      { skipMatchCheck: skipAutoMatchOnOpen }
+    );
     onConsumedIncomingImportedItem?.();
-  }, [open, incomingImportedItem]);
+  }, [open, incomingImportedItem, skipAutoMatchOnOpen]);
 
   const handleImportUniversalUrl = async () => {
     const trimmed = autoImportUrl.trim();
@@ -1246,7 +1432,9 @@ export function ItemFormModal({
         {(matchedExistingOnOpen || matchedExistingCard) && !forceCreateNew && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2 text-xs text-emerald-300">
             <span>
-              Matched existing card in your vault — saving will update it with the imported info instead of creating a duplicate.
+              Matched existing {COLLECTION_META[collectionType].singular.toLowerCase()}
+              {effectiveExisting?.title ? ` “${effectiveExisting.title}”` : ''} in your vault
+              {matchedReason ? ` (${matchedReason})` : ''} — saving will update it instead of creating a duplicate.
             </span>
             <button
               type="button"
@@ -2514,6 +2702,74 @@ export function ItemFormModal({
           </div>
         </div>
       )}
+
+      <ImportMatchModal
+        open={Boolean(pendingMatchPrompt)}
+        incoming={
+          pendingMatchPrompt
+            ? pendingMatchPrompt.kind === 'card'
+              ? {
+                  title: pendingMatchPrompt.card.title || pendingMatchPrompt.card.player || 'Trading Card',
+                  collectionType: 'cards',
+                  releaseYear: pendingMatchPrompt.card.releaseYear,
+                  creator: pendingMatchPrompt.card.player,
+                  series: pendingMatchPrompt.card.series,
+                  cardNumber: pendingMatchPrompt.card.cardNumber,
+                  format: pendingMatchPrompt.card.format,
+                  coverUrl: pendingMatchPrompt.card.frontImageUrl,
+                  sourceLabel: pendingMatchPrompt.sourceLabel,
+                }
+              : {
+                  title: pendingMatchPrompt.imported.title,
+                  collectionType: pendingMatchPrompt.imported.collectionType,
+                  releaseYear: pendingMatchPrompt.imported.releaseYear,
+                  creator: pendingMatchPrompt.imported.creator,
+                  series: pendingMatchPrompt.imported.series,
+                  issueNumber: pendingMatchPrompt.imported.issueNumber,
+                  format: pendingMatchPrompt.imported.format,
+                  platform: pendingMatchPrompt.imported.platform,
+                  barcode: pendingMatchPrompt.imported.barcode,
+                  coverUrl: pendingMatchPrompt.imported.coverUrl,
+                  sourceLabel: pendingMatchPrompt.sourceLabel,
+                }
+            : null
+        }
+        candidates={pendingMatchPrompt?.candidates || []}
+        onSelectExisting={(existing, reason) => {
+          if (!pendingMatchPrompt) return;
+          const prompt = pendingMatchPrompt;
+          setPendingMatchPrompt(null);
+          if (prompt.kind === 'card') {
+            void applyImportedCard(prompt.card, prompt.sourceLabel, {
+              matchedOverride: existing,
+              reasonOverride: reason,
+            });
+          } else {
+            void applyImportedUniversalItem(prompt.imported, prompt.sourceLabel, {
+              matchedOverride: existing,
+              reasonOverride: reason,
+            });
+          }
+        }}
+        onCreateNew={() => {
+          if (!pendingMatchPrompt) return;
+          const prompt = pendingMatchPrompt;
+          setPendingMatchPrompt(null);
+          setMatchedExistingCard(null);
+          setMatchedReason('');
+          setForceCreateNew(true);
+          if (prompt.kind === 'card') {
+            void applyImportedCard(prompt.card, prompt.sourceLabel, {
+              skipMatchCheck: true,
+            });
+          } else {
+            void applyImportedUniversalItem(prompt.imported, prompt.sourceLabel, {
+              skipMatchCheck: true,
+            });
+          }
+        }}
+        onCancel={() => setPendingMatchPrompt(null)}
+      />
     </div>
   );
 }

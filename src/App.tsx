@@ -86,16 +86,18 @@ import {
   ImportedChecklistData,
 } from './lib/cardImport';
 import {
+  ImportMatchCandidate,
   ImportedUniversalItem,
   ParsedAutoImportPayload,
   buildPartialItemFromImport,
-  findMatchingVaultItemForImport,
+  evaluateImportMatches,
   isAllowedImporterOrigin,
   parseAutoImportJson,
 } from './lib/autoImporter';
 import {
+  CardMatchCandidate,
   ChecklistMatchNotice,
-  findMatchingVaultCard,
+  evaluateCardImportMatches,
   markBrowserChecklistsForCard,
 } from './lib/checklistMatch';
 import { buildSampleCustomFields, buildSampleItems } from './lib/seedData';
@@ -104,6 +106,7 @@ import { AuthGate } from './components/AuthGate';
 import { CollectionBrowser } from './components/CollectionBrowser';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { BatchAddModal } from './components/BatchAddModal';
+import { ImportMatchModal } from './components/ImportMatchModal';
 import { ItemFormModal } from './components/ItemFormModal';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
 import { LoansView } from './components/LoansView';
@@ -160,6 +163,23 @@ export default function App() {
   const itemsRef = useRef<CollectionItem[]>(items);
   itemsRef.current = items;
   const [matchedExistingOnOpen, setMatchedExistingOnOpen] = useState(false);
+  const [matchedReasonLabel, setMatchedReasonLabel] = useState('');
+  const [skipAutoMatchOnOpen, setSkipAutoMatchOnOpen] = useState(false);
+  const [pendingAppMatchPrompt, setPendingAppMatchPrompt] = useState<
+    | {
+        id: number;
+        kind: 'item';
+        item: ImportedUniversalItem;
+        candidates: ImportMatchCandidate[];
+      }
+    | {
+        id: number;
+        kind: 'card';
+        card: ImportedCardData;
+        candidates: CardMatchCandidate[];
+      }
+    | null
+  >(null);
   const [customFieldDefs, setCustomFieldDefs] = useState<CustomFieldDef[]>([]);
   const [loans, setLoans] = useState<LoanRecord[]>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
@@ -380,8 +400,24 @@ export default function App() {
 
     if (queued.data.kind === 'card') {
       setActiveSection('cards');
-      const matchedExisting = findMatchingVaultCard(itemsRef.current, queued.data.card);
+      const evalResult = evaluateCardImportMatches(itemsRef.current, queued.data.card);
+      if (evalResult.confidence === 'ambiguous') {
+        setPendingAppMatchPrompt({
+          id: queued.id,
+          kind: 'card',
+          card: queued.data.card,
+          candidates: evalResult.candidates,
+        });
+        return;
+      }
+      const matchedExisting = evalResult.confidence === 'exact' ? evalResult.bestMatch : null;
+      const reason =
+        evalResult.confidence === 'exact' && evalResult.candidates[0]
+          ? evalResult.candidates[0].reasons.join(' · ')
+          : '';
       setMatchedExistingOnOpen(Boolean(matchedExisting));
+      setMatchedReasonLabel(reason);
+      setSkipAutoMatchOnOpen(false);
       setEditingItem(matchedExisting || { collectionType: 'cards', status: 'owned' });
       setFormOpen(true);
       setIncomingTcdbCard({ id: queued.id, card: queued.data.card });
@@ -391,9 +427,30 @@ export default function App() {
     } else if (queued.data.kind === 'item') {
       const incoming = queued.data.item;
       setActiveSection(incoming.collectionType);
-      const matchedExisting = findMatchingVaultItemForImport(itemsRef.current, incoming);
+      const evalResult = evaluateImportMatches(itemsRef.current, incoming);
+      if (evalResult.confidence === 'ambiguous') {
+        setPendingAppMatchPrompt({
+          id: queued.id,
+          kind: 'item',
+          item: incoming,
+          candidates: evalResult.candidates,
+        });
+        return;
+      }
+      const matchedExisting = evalResult.confidence === 'exact' ? evalResult.bestMatch : null;
+      const reason =
+        evalResult.confidence === 'exact' && evalResult.candidates[0]
+          ? evalResult.candidates[0].reasons.join(' · ')
+          : '';
       setMatchedExistingOnOpen(Boolean(matchedExisting));
-      setEditingItem(buildPartialItemFromImport(incoming, matchedExisting));
+      setMatchedReasonLabel(reason);
+      setSkipAutoMatchOnOpen(Boolean(!matchedExisting));
+      setEditingItem(
+        buildPartialItemFromImport(
+          incoming,
+          matchedExisting
+        )
+      );
       setFormOpen(true);
       setIncomingImportedItem({ id: queued.id, item: incoming });
     }
@@ -1595,11 +1652,85 @@ export default function App() {
         }}
       />
 
+      <ImportMatchModal
+        open={Boolean(pendingAppMatchPrompt)}
+        incoming={
+          pendingAppMatchPrompt
+            ? pendingAppMatchPrompt.kind === 'card'
+              ? {
+                  title: pendingAppMatchPrompt.card.title || pendingAppMatchPrompt.card.player || 'Trading Card',
+                  collectionType: 'cards',
+                  releaseYear: pendingAppMatchPrompt.card.releaseYear,
+                  creator: pendingAppMatchPrompt.card.player,
+                  series: pendingAppMatchPrompt.card.series,
+                  cardNumber: pendingAppMatchPrompt.card.cardNumber,
+                  format: pendingAppMatchPrompt.card.format,
+                  coverUrl: pendingAppMatchPrompt.card.frontImageUrl,
+                  sourceLabel: 'TCDB Auto-Importer',
+                }
+              : {
+                  title: pendingAppMatchPrompt.item.title,
+                  collectionType: pendingAppMatchPrompt.item.collectionType,
+                  releaseYear: pendingAppMatchPrompt.item.releaseYear,
+                  creator: pendingAppMatchPrompt.item.creator,
+                  series: pendingAppMatchPrompt.item.series,
+                  issueNumber: pendingAppMatchPrompt.item.issueNumber,
+                  format: pendingAppMatchPrompt.item.format,
+                  platform: pendingAppMatchPrompt.item.platform,
+                  barcode: pendingAppMatchPrompt.item.barcode,
+                  coverUrl: pendingAppMatchPrompt.item.coverUrl,
+                  sourceLabel: pendingAppMatchPrompt.item.metadataSource,
+                }
+            : null
+        }
+        candidates={pendingAppMatchPrompt?.candidates || []}
+        onSelectExisting={(existing, reason) => {
+          if (!pendingAppMatchPrompt) return;
+          const prompt = pendingAppMatchPrompt;
+          setPendingAppMatchPrompt(null);
+          setActiveSection(existing.collectionType);
+          setMatchedExistingOnOpen(true);
+          setMatchedReasonLabel(reason);
+          setSkipAutoMatchOnOpen(false);
+          if (prompt.kind === 'card') {
+            setEditingItem(existing);
+            setFormOpen(true);
+            setIncomingTcdbCard({ id: prompt.id, card: prompt.card });
+          } else {
+            setEditingItem(buildPartialItemFromImport(prompt.item, existing));
+            setFormOpen(true);
+            setIncomingImportedItem({ id: prompt.id, item: prompt.item });
+          }
+        }}
+        onCreateNew={() => {
+          if (!pendingAppMatchPrompt) return;
+          const prompt = pendingAppMatchPrompt;
+          setPendingAppMatchPrompt(null);
+          setMatchedExistingOnOpen(false);
+          setMatchedReasonLabel('');
+          setSkipAutoMatchOnOpen(true);
+          if (prompt.kind === 'card') {
+            setActiveSection('cards');
+            setEditingItem({ collectionType: 'cards', status: 'owned' });
+            setFormOpen(true);
+            setIncomingTcdbCard({ id: prompt.id, card: prompt.card });
+          } else {
+            setActiveSection(prompt.item.collectionType);
+            setEditingItem(buildPartialItemFromImport(prompt.item, null));
+            setFormOpen(true);
+            setIncomingImportedItem({ id: prompt.id, item: prompt.item });
+          }
+        }}
+        onCancel={() => setPendingAppMatchPrompt(null)}
+      />
+
       <ItemFormModal
         open={formOpen}
         initialItem={editingItem}
         existingItems={items}
         matchedExistingOnOpen={matchedExistingOnOpen}
+        matchedReasonLabel={matchedReasonLabel}
+        skipAutoMatchOnOpen={skipAutoMatchOnOpen}
         defaultType={currentCollectionType}
         enabledCollections={enabledCollections}
         familyId={activeFamilyId}
@@ -1612,6 +1743,8 @@ export default function App() {
           setFormOpen(false);
           setEditingItem(null);
           setMatchedExistingOnOpen(false);
+          setMatchedReasonLabel('');
+          setSkipAutoMatchOnOpen(false);
         }}
         onSave={handleSaveItem}
         incomingTcdbCard={incomingTcdbCard}

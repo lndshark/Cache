@@ -120,23 +120,32 @@ export interface ImportedCardMatchCandidate {
   tcdbUrl?: string;
 }
 
+export interface CardMatchCandidate {
+  item: CollectionItem;
+  score: number;
+  tier: 'exact' | 'probable';
+  reasons: string[];
+}
+
+export interface CardMatchEvaluation {
+  confidence: 'exact' | 'ambiguous' | 'none';
+  bestMatch: CollectionItem | null;
+  candidates: CardMatchCandidate[];
+}
+
 /**
- * Finds an existing trading card in the vault that represents the same card as an
- * incoming TCDB / HTML / bookmarklet import (e.g. a card already added from a checklist),
- * so importing full card details updates the existing card instead of duplicating it.
+ * Evaluates existing trading cards in the vault against an incoming TCDB / bookmarklet
+ * card import. Returns `'exact'` only when a single unambiguous card matches; returns
+ * `'ambiguous'` when multiple copies or probable matches exist so the UI can ask the user.
  */
-export function findMatchingVaultCard(
+export function evaluateCardImportMatches(
   items: CollectionItem[],
   candidate: ImportedCardMatchCandidate
-): CollectionItem | null {
+): CardMatchEvaluation {
   const cards = items.filter((i) => i.collectionType === 'cards');
-  if (cards.length === 0) return null;
-
-  // Prefer owned cards first so wishlist placeholders don't shadow owned checklist cards
-  const ordered = [
-    ...cards.filter((c) => c.status === 'owned'),
-    ...cards.filter((c) => c.status !== 'owned'),
-  ];
+  if (cards.length === 0) {
+    return { confidence: 'none', bestMatch: null, candidates: [] };
+  }
 
   const candUrl = String(candidate.tcdbUrl || '').trim();
   const candCid = extractTcdbCid(candUrl);
@@ -148,57 +157,121 @@ export function findMatchingVaultCard(
       ? normSeriesName(`${candidate.releaseYear} ${candidate.series}`)
       : candSeries;
   const candPlayer = candidate.player || candidate.title || '';
+  const normCandUrl = candUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
 
-  // Tier 1: Exact TCDB Card ID (cid) or normalized TCDB URL
-  if (candCid || candUrl) {
-    const normCandUrl = candUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
-    for (const item of ordered) {
-      const itemUrl = String(item.customFields?.tcdbUrl || '').trim();
-      if (!itemUrl) continue;
-      const itemCid = extractTcdbCid(itemUrl);
-      if (candCid && itemCid && candCid === itemCid) return item;
-      const normItemUrl = itemUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
-      if (normCandUrl && normItemUrl === normCandUrl) return item;
+  const matches: CardMatchCandidate[] = [];
+
+  for (const item of cards) {
+    const reasons: string[] = [];
+    let score = 0;
+    let exact = false;
+
+    const itemUrl = String(item.customFields?.tcdbUrl || '').trim();
+    const itemCid = extractTcdbCid(itemUrl);
+    const itemSid = extractTcdbSid(itemUrl);
+    const normItemUrl = itemUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+
+    // Tier 1: Exact TCDB Card ID (cid) or normalized TCDB URL
+    if ((candCid && itemCid && candCid === itemCid) || (normCandUrl && normItemUrl && normCandUrl === normItemUrl)) {
+      score = Math.max(score, 100);
+      exact = true;
+      reasons.push('Same TCDB card ID');
     }
-  }
 
-  if (!candNum) return null;
+    const itemNum = normCardNum(item.customFields?.cardNumber);
+    const numMatches = Boolean(candNum && itemNum && candNum === itemNum);
 
-  // Tier 2: Same TCDB Set ID (sid) + matching card number
-  if (candSid) {
-    for (const item of ordered) {
-      const itemNum = normCardNum(item.customFields?.cardNumber);
-      if (!itemNum || itemNum !== candNum) continue;
-      const itemSid = extractTcdbSid(String(item.customFields?.tcdbUrl || ''));
-      if (itemSid && itemSid === candSid) return item;
+    // Tier 2: Same TCDB Set ID (sid) + matching card number
+    if (numMatches && candSid && itemSid && candSid === itemSid) {
+      score = Math.max(score, 95);
+      exact = true;
+      reasons.push(`Same TCDB set & card #${candNum}`);
     }
-  }
 
-  // Tier 3: Matching set/series + matching card number (+ player confirmation on partial match)
-  if (candSeries) {
-    for (const item of ordered) {
-      const itemNum = normCardNum(item.customFields?.cardNumber);
-      if (!itemNum || itemNum !== candNum) continue;
-
-      const rawItemSeries = normSeriesName(item.customFields?.series);
-      const itemSeriesWithYear =
-        item.releaseYear && rawItemSeries && !rawItemSeries.includes(String(item.releaseYear))
-          ? normSeriesName(`${item.releaseYear} ${item.customFields?.series}`)
-          : rawItemSeries;
-
-      const matchKind =
-        seriesMatch(rawItemSeries, candSeries) !== 'none'
+    // Tier 3: Series + card number + player checks
+    const rawItemSeries = normSeriesName(item.customFields?.series);
+    const itemSeriesWithYear =
+      item.releaseYear && rawItemSeries && !rawItemSeries.includes(String(item.releaseYear))
+        ? normSeriesName(`${item.releaseYear} ${item.customFields?.series}`)
+        : rawItemSeries;
+    const matchKind =
+      candSeries
+        ? seriesMatch(rawItemSeries, candSeries) !== 'none'
           ? seriesMatch(rawItemSeries, candSeries)
-          : seriesMatch(itemSeriesWithYear, candSeriesWithYear);
+          : seriesMatch(itemSeriesWithYear, candSeriesWithYear)
+        : 'none';
+    const playerMatch = playersOverlap(item.creator || item.title, candPlayer);
+    const yearMatches =
+      Boolean(candidate.releaseYear && item.releaseYear) &&
+      Number(candidate.releaseYear) === Number(item.releaseYear);
 
-      if (matchKind === 'exact') return item;
-      if (matchKind === 'partial' && playersOverlap(item.creator || item.title, candPlayer)) {
-        return item;
+    if (numMatches && matchKind === 'exact') {
+      score = Math.max(score, 92);
+      exact = true;
+      if (!reasons.some((r) => r.includes('card #'))) {
+        reasons.push(`Same set & card #${candNum}`);
       }
+    } else if (numMatches && matchKind === 'partial' && playerMatch) {
+      score = Math.max(score, 78);
+      reasons.push(`Similar set, same card #${candNum} & player`);
+    } else if (numMatches && playerMatch) {
+      score = Math.max(score, yearMatches ? 74 : 66);
+      reasons.push(`Same player & card #${candNum}`);
+      if (yearMatches) reasons.push('Same year');
+    } else if (!candNum && matchKind !== 'none' && playerMatch && yearMatches) {
+      score = Math.max(score, 68);
+      reasons.push('Same player, set & year');
+    }
+
+    if (score >= 60 && reasons.length > 0) {
+      matches.push({
+        item,
+        score,
+        tier: exact ? 'exact' : 'probable',
+        reasons: Array.from(new Set(reasons)),
+      });
     }
   }
 
-  return null;
+  matches.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier === 'exact' ? -1 : 1;
+    if (b.score !== a.score) return b.score - a.score;
+    const ownedA = a.item.status === 'owned' ? 1 : 0;
+    const ownedB = b.item.status === 'owned' ? 1 : 0;
+    if (ownedB !== ownedA) return ownedB - ownedA;
+    return String(b.item.updatedAt || '').localeCompare(String(a.item.updatedAt || ''));
+  });
+
+  if (matches.length === 0) {
+    return { confidence: 'none', bestMatch: null, candidates: [] };
+  }
+
+  const exactMatches = matches.filter((m) => m.tier === 'exact');
+  if (exactMatches.length === 1) {
+    return {
+      confidence: 'exact',
+      bestMatch: exactMatches[0].item,
+      candidates: matches.slice(0, 6),
+    };
+  }
+
+  return {
+    confidence: 'ambiguous',
+    bestMatch: null,
+    candidates: matches.slice(0, 6),
+  };
+}
+
+/**
+ * Finds a single unambiguous existing trading card in the vault matching an incoming
+ * TCDB / HTML / bookmarklet import. Returns null when none or multiple/uncertain matches exist.
+ */
+export function findMatchingVaultCard(
+  items: CollectionItem[],
+  candidate: ImportedCardMatchCandidate
+): CollectionItem | null {
+  const result = evaluateCardImportMatches(items, candidate);
+  return result.confidence === 'exact' ? result.bestMatch : null;
 }
 
 export function loadBrowserChecklistsStorage(): CardChecklist[] {
