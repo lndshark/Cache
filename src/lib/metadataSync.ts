@@ -3,6 +3,8 @@ import {
   CollectionType,
   FIELD_LIMITS,
   MetadataCandidate,
+  getSafeExternalSourceHref,
+  getSafeTcdbHref,
   matchGamePlatform,
 } from '../types';
 
@@ -20,6 +22,7 @@ export const BOOK_COVER_SOURCE_LABELS: Record<BookCoverSource, string> = {
 
 export const METADATA_SYNCED_AT_KEY = 'metadataSyncedAt';
 export const COMIC_VINE_ID_KEY = 'comicVineId';
+export const SOURCE_URL_KEY = 'sourceUrl';
 
 export function getItemSyncedAt(item: CollectionItem): string {
   const raw = item.customFields?.[METADATA_SYNCED_AT_KEY];
@@ -65,6 +68,125 @@ export function getComicVineUrl(comicVineId: string): string | undefined {
   return match ? `https://comicvine.gamespot.com/c/${match[1]}-${match[2]}/` : undefined;
 }
 
+export function getItemSourceUrl(item: CollectionItem): string | undefined {
+  const raw = item.customFields?.[SOURCE_URL_KEY];
+  return typeof raw === 'string' ? getSafeExternalSourceHref(raw) : undefined;
+}
+
+function isbn13ToIsbn10Local(raw: string): string {
+  const clean = String(raw || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (/^\d{9}[\dX]$/.test(clean)) return clean;
+  if (!/^978\d{10}$/.test(clean)) return '';
+  const body = clean.slice(3, 12);
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    sum += Number(body[i]) * (10 - i);
+  }
+  const rem = 11 - (sum % 11);
+  const check = rem === 10 ? 'X' : rem === 11 ? '0' : String(rem);
+  return body + check;
+}
+
+function labelFromSourceHost(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    if (host.includes('tcdb.com')) return 'TCDB Source';
+    if (host.includes('comicvine.gamespot.com')) return 'Comic Vine Source';
+    if (host.includes('amazon.')) return 'Amazon Source';
+    if (host.includes('books.google.')) return 'Google Books Source';
+    if (host.includes('openlibrary.org')) return 'Open Library Source';
+    if (host.includes('themoviedb.org')) return 'TMDB Source';
+    if (host.includes('discogs.com')) return 'Discogs Source';
+    if (host.includes('musicbrainz.org')) return 'MusicBrainz Source';
+    if (host.includes('igdb.com')) return 'IGDB Source';
+    if (host.includes('rawg.io')) return 'RAWG Source';
+    if (host.includes('scryfall.com')) return 'Scryfall Source';
+    if (host.includes('ygoprodeck.com')) return 'YGOPRODeck Source';
+    if (host.includes('tcgplayer.com')) return 'TCGplayer Source';
+    if (host.includes('cardmarket.com')) return 'Cardmarket Source';
+    if (host.includes('pokemontcg.io')) return 'Pokémon TCG Source';
+    if (host.includes('apple.com')) return 'iTunes Source';
+    return 'External Source';
+  } catch {
+    return 'External Source';
+  }
+}
+
+export interface ResolvedSourceLink {
+  href: string;
+  label: string;
+}
+
+/**
+ * Resolves the best verified external source page link for an item's detail header,
+ * covering TCDB cards, explicitly saved `customFields.sourceUrl`, Comic Vine IDs,
+ * and canonical ISBN book pages for previously synced items.
+ */
+export function resolveItemSourceLink(item: CollectionItem): ResolvedSourceLink | null {
+  if (item.collectionType === 'cards') {
+    const tcdbHref =
+      typeof item.customFields?.tcdbUrl === 'string'
+        ? getSafeTcdbHref(item.customFields.tcdbUrl)
+        : undefined;
+    if (tcdbHref) return { href: tcdbHref, label: 'TCDB Source' };
+  }
+
+  const savedSourceHref = getItemSourceUrl(item);
+  if (savedSourceHref) {
+    const hostLabel = labelFromSourceHost(savedSourceHref);
+    if (hostLabel !== 'External Source') {
+      return { href: savedSourceHref, label: hostLabel };
+    }
+    const metaLabel = (item.metadataSource || '').trim();
+    const isGeneric =
+      !metaLabel ||
+      /^(manual|manual entry|metadata sync|ai photo match|checklist)$/i.test(metaLabel);
+    const label = isGeneric
+      ? hostLabel
+      : /source$/i.test(metaLabel)
+        ? metaLabel
+        : `${metaLabel} Source`;
+    return { href: savedSourceHref, label };
+  }
+
+  const comicVineId = getItemComicVineId(item);
+  if (comicVineId) {
+    const cvUrl = getComicVineUrl(comicVineId);
+    if (cvUrl) return { href: cvUrl, label: 'Comic Vine Source' };
+  }
+
+  if (item.collectionType === 'books' && item.barcode) {
+    const cleanIsbn = item.barcode.replace(/[^0-9Xx]/g, '').toUpperCase();
+    const isValidIsbn = /^\d{9}[\dX]$/.test(cleanIsbn) || /^97[89]\d{10}$/.test(cleanIsbn);
+    if (isValidIsbn) {
+      const src = (item.metadataSource || '').toLowerCase();
+      if (src.includes('amazon')) {
+        const isbn10 = isbn13ToIsbn10Local(cleanIsbn);
+        if (isbn10) {
+          return {
+            href: `https://www.amazon.com/dp/${encodeURIComponent(isbn10)}`,
+            label: 'Amazon Source',
+          };
+        }
+      }
+      if (src.includes('open library')) {
+        return {
+          href: `https://openlibrary.org/isbn/${encodeURIComponent(cleanIsbn)}`,
+          label: 'Open Library Source',
+        };
+      }
+      if (src.includes('google')) {
+        return {
+          href: `https://books.google.com/books?vid=ISBN${encodeURIComponent(cleanIsbn)}`,
+          label: 'Google Books Source',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function stampItemSynced(
   item: CollectionItem,
   candidate?: MetadataCandidate | null
@@ -84,6 +206,13 @@ export function stampItemSynced(
       : '';
   if (extId && (COMIC_VINE_ID_KEY in nextFields || Object.keys(nextFields).length < FIELD_LIMITS.customFieldsMax)) {
     nextFields[COMIC_VINE_ID_KEY] = extId;
+  }
+  const safeSourceUrl = getSafeExternalSourceHref(candidate?.sourceUrl);
+  if (
+    safeSourceUrl &&
+    (SOURCE_URL_KEY in nextFields || Object.keys(nextFields).length < FIELD_LIMITS.customFieldsMax)
+  ) {
+    nextFields[SOURCE_URL_KEY] = safeSourceUrl;
   }
   return {
     ...item,
@@ -492,6 +621,20 @@ export function mergeCandidateIntoItem(
       cf[COMIC_VINE_ID_KEY] = incomingComicVineId;
       next.customFields = cf;
       changed.push('Comic Vine ID');
+    }
+  }
+
+  const incomingSourceUrl = getSafeExternalSourceHref(candidate.sourceUrl);
+  const currentSourceUrl = getItemSourceUrl(item) || '';
+  if (
+    incomingSourceUrl &&
+    (mode === 'overwrite' ? incomingSourceUrl !== currentSourceUrl : !currentSourceUrl)
+  ) {
+    const cf: Record<string, string | number | boolean> = { ...(next.customFields || {}) };
+    if (SOURCE_URL_KEY in cf || Object.keys(cf).length < FIELD_LIMITS.customFieldsMax) {
+      cf[SOURCE_URL_KEY] = incomingSourceUrl;
+      next.customFields = cf;
+      changed.push('source link');
     }
   }
 

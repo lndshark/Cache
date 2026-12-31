@@ -164,6 +164,7 @@ export interface MetadataCandidate {
   metadataSource: string;
   externalId?: string;
   externalIdSource?: string;
+  sourceUrl?: string;
   notes?: string;
 }
 
@@ -523,6 +524,20 @@ export function getSafeCardSourceHref(raw?: string): string | undefined {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
     if (!SAFE_CARD_SOURCE_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function getSafeExternalSourceHref(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 580) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
     parsed.protocol = 'https:';
     return parsed.toString();
   } catch {

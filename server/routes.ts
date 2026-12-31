@@ -104,6 +104,19 @@ function cleanCustomFields(raw: unknown): Record<string, string | number | boole
           // ignore non-TCDB URL
         }
       }
+    } else if (key === 'sourceUrl') {
+      const rawUrl = cleanStr(v, 580);
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            parsed.protocol = 'https:';
+            out[key] = parsed.toString();
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      }
     } else {
       out[key] = cleanStr(String(v ?? ''), 240);
     }

@@ -29,6 +29,7 @@ import {
   ItemStatus,
   MetadataCandidate,
   STATUS_LABELS,
+  getSafeExternalSourceHref,
   isValidTcdbUrl,
   makeSafeId,
   matchGamePlatform,
@@ -39,6 +40,7 @@ import {
   BookCoverSource,
   COMIC_VINE_ID_KEY,
   METADATA_SYNCED_AT_KEY,
+  SOURCE_URL_KEY,
   lookupByComicVineId,
   parseComicVineIdInput,
 } from '../lib/metadataSync';
@@ -247,6 +249,13 @@ export function ItemFormModal({
       (COMIC_VINE_ID_KEY in next || Object.keys(next).length < FIELD_LIMITS.customFieldsMax)
     ) {
       next[COMIC_VINE_ID_KEY] = extId;
+    }
+    const safeSourceUrl = getSafeExternalSourceHref(candidate.sourceUrl);
+    if (
+      safeSourceUrl &&
+      (SOURCE_URL_KEY in next || Object.keys(next).length < FIELD_LIMITS.customFieldsMax)
+    ) {
+      next[SOURCE_URL_KEY] = safeSourceUrl;
     }
     return next;
   };

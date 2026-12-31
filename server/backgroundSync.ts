@@ -127,7 +127,25 @@ function cleanCustomFields(raw: unknown): Record<string, string | number | boole
     if (!key) continue;
     if (typeof v === 'boolean') out[key] = v;
     else if (typeof v === 'number' && Number.isFinite(v)) out[key] = v;
-    else out[key] = cleanStr(String(v ?? ''), 240);
+    else if (key === 'sourceUrl') {
+      const rawUrl = cleanStr(v, 580);
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            parsed.protocol = 'https:';
+            out[key] = parsed.toString();
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      }
+    } else if (key === 'backCoverUrl') {
+      const cleaned = cleanCoverUrl(v);
+      if (cleaned) out[key] = cleaned;
+    } else {
+      out[key] = cleanStr(String(v ?? ''), 240);
+    }
   }
   return out;
 }
@@ -723,7 +741,8 @@ export class BackgroundSyncManager {
           } else {
             if (
               !isItemMetadataSynced(liveItem) ||
-              (best.externalIdSource === 'Comic Vine' && best.externalId)
+              (best.externalIdSource === 'Comic Vine' && best.externalId) ||
+              (best.sourceUrl && best.sourceUrl !== liveItem.customFields?.sourceUrl)
             ) {
               try {
                 const stamped = stampItemSynced(liveItem, best);

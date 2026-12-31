@@ -530,7 +530,7 @@ export async function searchTcgCards(
                 frontImageUrl: safeHttpsUrl(c.images?.large || c.images?.small),
                 backImageUrl: '',
                 estimatedValue: extractPokemonMarketPrice(c),
-                externalUrl: '',
+                externalUrl: safeHttpsUrl(c.tcgplayer?.url || c.cardmarket?.url),
                 metadataSource: 'Pokémon TCG API',
               };
             });
@@ -571,7 +571,7 @@ export async function searchTcgCards(
               estimatedValue:
                 parseUsd(c.card_prices?.[0]?.tcgplayer_price) ||
                 parseUsd(c.card_prices?.[0]?.cardmarket_price),
-              externalUrl: '',
+              externalUrl: safeHttpsUrl(c.ygoprodeck_url),
               metadataSource: 'YGOPRODeck',
             };
           });

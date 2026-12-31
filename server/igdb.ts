@@ -16,6 +16,7 @@ export interface IgdbCandidate {
   metadataSource: 'IGDB';
   externalId?: string;
   externalIdSource?: 'IGDB';
+  sourceUrl?: string;
   notes?: string;
 }
 
@@ -144,6 +145,26 @@ export function mapIgdbGameToCandidate(
 
   const summary = sanitizeText(game.summary, 1200);
 
+  const slug =
+    typeof game.slug === 'string' && /^[a-z0-9-]+$/i.test(game.slug.trim())
+      ? game.slug.trim()
+      : '';
+  let sourceUrl = '';
+  if (typeof game.url === 'string' && game.url.trim().length <= 580) {
+    try {
+      const parsedUrl = new URL(game.url.trim());
+      if (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') {
+        parsedUrl.protocol = 'https:';
+        sourceUrl = parsedUrl.toString();
+      }
+    } catch {
+      sourceUrl = '';
+    }
+  }
+  if (!sourceUrl && slug) {
+    sourceUrl = `https://www.igdb.com/games/${encodeURIComponent(slug)}`;
+  }
+
   return {
     title,
     creator,
@@ -159,6 +180,7 @@ export function mapIgdbGameToCandidate(
     metadataSource: 'IGDB',
     externalId,
     externalIdSource: externalId ? 'IGDB' : undefined,
+    sourceUrl: sourceUrl || undefined,
     notes: summary || undefined,
   };
 }
@@ -222,7 +244,7 @@ async function queryIgdbGamesOnce(
   try {
     const apicalypse =
       `search "${safeQuery}"; ` +
-      'fields name,summary,first_release_date,cover.image_id,platforms.name,genres.name,' +
+      'fields name,slug,url,summary,first_release_date,cover.image_id,platforms.name,genres.name,' +
       'involved_companies.developer,involved_companies.publisher,involved_companies.company.name; ' +
       'limit 8;';
 

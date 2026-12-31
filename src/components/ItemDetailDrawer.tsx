@@ -26,7 +26,7 @@ import {
   STATUS_LABELS,
   ValuationHistoryEntry,
   formatMoney,
-  getSafeTcdbHref,
+  getSafeExternalSourceHref,
   isValidCoverUrl,
 } from '../types';
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
@@ -34,14 +34,17 @@ import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
   BookCoverSource,
+  SOURCE_URL_KEY,
   clearItemSyncFlag,
   getComicVineUrl,
   getItemComicVineId,
+  getItemSourceUrl,
   getItemSyncedAt,
   lookupByComicVineId,
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
   parseComicVineIdInput,
+  resolveItemSourceLink,
   stampItemSynced,
   SyncMergeMode,
 } from '../lib/metadataSync';
@@ -184,9 +187,19 @@ export function ItemDetailDrawer({
     setSyncing(true);
     setSyncError('');
     try {
+      const safeSourceUrl = getSafeExternalSourceHref(candidate.sourceUrl);
+      const nextFields = { ...(item.customFields || {}) };
+      if (
+        safeSourceUrl &&
+        !getItemSourceUrl(item) &&
+        (SOURCE_URL_KEY in nextFields || Object.keys(nextFields).length < 20)
+      ) {
+        nextFields[SOURCE_URL_KEY] = safeSourceUrl;
+      }
       await onSyncSave({
         ...item,
         coverUrl: candidate.coverUrl.trim(),
+        customFields: nextFields,
         updatedAt: new Date().toISOString(),
       });
       setSyncCandidates([]);
@@ -243,9 +256,13 @@ export function ItemDetailDrawer({
       /^(4000|4050)-(\d{1,12})$/.test(candidate.externalId.trim())
         ? candidate.externalId.trim()
         : '';
+    const candidateSourceUrl = getSafeExternalSourceHref(candidate.sourceUrl);
+    const existingSourceUrl = getItemSourceUrl(item);
     const needsStampOnly =
       changedFields.length === 0 &&
-      (!getItemSyncedAt(item) || (Boolean(candidateCvId) && candidateCvId !== existingCvId));
+      (!getItemSyncedAt(item) ||
+        (Boolean(candidateCvId) && candidateCvId !== existingCvId) ||
+        (Boolean(candidateSourceUrl) && candidateSourceUrl !== existingSourceUrl));
 
     if (changedFields.length === 0 && !needsStampOnly) {
       setSyncMsg('No new fields to update in current mode.');
@@ -374,6 +391,7 @@ export function ItemDetailDrawer({
   })();
   const comicVineId = getItemComicVineId(item);
   const comicVineUrl = comicVineId ? getComicVineUrl(comicVineId) : undefined;
+  const sourceLink = resolveItemSourceLink(item);
 
   const handleLoanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -405,21 +423,19 @@ export function ItemDetailDrawer({
               {item.title}
             </h2>
             {item.subtitle && <p className="text-sm text-[#98A2B3]">{item.subtitle}</p>}
-            {item.collectionType === 'cards' &&
-              typeof item.customFields?.tcdbUrl === 'string' &&
-              getSafeTcdbHref(item.customFields.tcdbUrl) && (
-                <div className="pt-0.5">
-                  <a
-                    href={getSafeTcdbHref(item.customFields.tcdbUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-[#98A2B3] hover:text-[#D99B26] transition-colors"
-                  >
-                    TCDB Source
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                  </a>
-                </div>
-              )}
+            {sourceLink && (
+              <div className="pt-0.5">
+                <a
+                  href={sourceLink.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-[#98A2B3] hover:text-[#D99B26] transition-colors"
+                >
+                  {sourceLink.label}
+                  <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                </a>
+              </div>
+            )}
           </div>
           <button
             onClick={onClose}

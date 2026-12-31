@@ -68,6 +68,7 @@ interface MetadataCandidate {
   metadataSource: string;
   externalId?: string;
   externalIdSource?: string;
+  sourceUrl?: string;
   notes?: string;
 }
 
@@ -104,6 +105,22 @@ function sanitizeImageUrl(val: unknown): string {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString().replace(/^http:\/\//, 'https://');
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function sanitizeSourceUrl(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 580) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+      return parsed.toString();
     }
   } catch {
     return '';
@@ -409,6 +426,7 @@ async function fetchAmazonBookMetadata(
       ...(notes ? { notes } : {}),
       ...(estimatedValue !== undefined ? { estimatedValue } : {}),
       ...(coverUrl ? { coverUrl } : {}),
+      sourceUrl: `https://www.amazon.com/dp/${encodeURIComponent(isbn10)}`,
     };
   } catch {
     return null;
@@ -569,6 +587,7 @@ async function lookupBooks(
         estimatedValue: amz?.estimatedValue ?? 24,
         notes: amz?.notes,
         metadataSource: 'Amazon',
+        sourceUrl: amz?.sourceUrl || `https://www.amazon.com/dp/${encodeURIComponent(hit.isbn10)}`,
       });
     }
     return results;
@@ -609,6 +628,11 @@ async function lookupBooks(
           coverUrl: upgradeGoogleCoverUrl(bestImg),
           estimatedValue: price ?? 22,
           metadataSource: 'Google Books',
+          sourceUrl:
+            sanitizeSourceUrl(info.canonicalVolumeLink || info.infoLink) ||
+            (isbnObj?.identifier
+              ? `https://books.google.com/books?vid=ISBN${encodeURIComponent(String(isbnObj.identifier).replace(/[^0-9Xx]/g, ''))}`
+              : undefined),
           notes: sanitizeText(info.description, 320),
         });
       }
@@ -648,6 +672,7 @@ async function lookupBooks(
           coverUrl: hit.url,
           estimatedValue: 22,
           metadataSource: 'Google Books',
+          sourceUrl: `https://books.google.com/books?vid=ISBN${encodeURIComponent(hit.isbn)}`,
         });
       }
     }
@@ -675,6 +700,9 @@ async function lookupBooks(
           coverUrl: sanitizeImageUrl(entry.cover?.large || entry.cover?.medium),
           estimatedValue: 26,
           metadataSource: 'Open Library',
+          sourceUrl:
+            sanitizeSourceUrl(entry.url) ||
+            `https://openlibrary.org/isbn/${encodeURIComponent(cleanIsbn)}`,
         });
       }
     } catch {
@@ -703,6 +731,12 @@ async function lookupBooks(
           coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(String(doc.cover_i))}-L.jpg` : '',
           estimatedValue: 24,
           metadataSource: 'Open Library',
+          sourceUrl:
+            typeof doc.key === 'string' && /^\/works\/[A-Za-z0-9]+$/.test(doc.key)
+              ? `https://openlibrary.org${doc.key}`
+              : isbn
+                ? `https://openlibrary.org/isbn/${encodeURIComponent(String(isbn).replace(/[^0-9Xx]/g, ''))}`
+                : undefined,
         });
       }
     } catch {
@@ -748,6 +782,11 @@ async function lookupBooks(
         coverUrl: upgradeGoogleCoverUrl(bestImg),
         estimatedValue: price ?? 22,
         metadataSource: 'Google Books',
+        sourceUrl:
+          sanitizeSourceUrl(info.canonicalVolumeLink || info.infoLink) ||
+          (isbnObj?.identifier
+            ? `https://books.google.com/books?vid=ISBN${encodeURIComponent(String(isbnObj.identifier).replace(/[^0-9Xx]/g, ''))}`
+            : undefined),
         notes: sanitizeText(info.description, 320),
       });
     }
@@ -782,6 +821,10 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
           coverUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : '',
           estimatedValue: 26,
           metadataSource: 'TMDB',
+          sourceUrl:
+            typeof m.id === 'number' && Number.isInteger(m.id) && m.id > 0
+              ? `https://www.themoviedb.org/movie/${m.id}`
+              : undefined,
           notes: sanitizeText(m.overview, 320),
         });
       }
@@ -808,6 +851,7 @@ async function lookupMovies(query: string, barcode: string): Promise<MetadataCan
         coverUrl: sanitizeImageUrl(art),
         estimatedValue: typeof r.trackPrice === 'number' && r.trackPrice > 0 ? Math.max(15, Math.round(r.trackPrice + 8)) : 22,
         metadataSource: 'iTunes Catalog',
+        sourceUrl: sanitizeSourceUrl(r.trackViewUrl || r.collectionViewUrl) || undefined,
         notes: sanitizeText(r.shortDescription || r.longDescription, 320),
       });
     }
@@ -845,6 +889,12 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
           coverUrl: sanitizeImageUrl(r.cover_image),
           estimatedValue: 34,
           metadataSource: 'Discogs',
+          sourceUrl:
+            typeof r.uri === 'string' && r.uri.startsWith('/')
+              ? sanitizeSourceUrl(`https://www.discogs.com${r.uri}`) || undefined
+              : typeof r.id === 'number' && Number.isInteger(r.id) && r.id > 0
+                ? `https://www.discogs.com/${r.type === 'master' ? 'master' : 'release'}/${r.id}`
+                : undefined,
         });
       }
     } catch {
@@ -870,6 +920,7 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
         coverUrl: sanitizeImageUrl(art),
         estimatedValue: typeof r.collectionPrice === 'number' && r.collectionPrice > 0 ? Math.max(24, Math.round(r.collectionPrice * 2.5)) : 32,
         metadataSource: 'iTunes Catalog',
+        sourceUrl: sanitizeSourceUrl(r.collectionViewUrl || r.trackViewUrl) || undefined,
       });
     }
   } catch {
@@ -898,6 +949,10 @@ async function lookupMusic(query: string, barcode: string): Promise<MetadataCand
           coverUrl: '',
           estimatedValue: 30,
           metadataSource: 'MusicBrainz',
+          sourceUrl:
+            typeof rel.id === 'string' && /^[0-9a-f-]{36}$/i.test(rel.id)
+              ? `https://musicbrainz.org/release/${rel.id}`
+              : undefined,
         });
       }
     } catch {
@@ -1015,6 +1070,12 @@ async function lookupGames(
           coverUrl: sanitizeImageUrl(g.background_image),
           estimatedValue: 59,
           metadataSource: 'RAWG',
+          sourceUrl:
+            typeof g.slug === 'string' && /^[a-z0-9-]+$/i.test(g.slug)
+              ? `https://rawg.io/games/${encodeURIComponent(g.slug)}`
+              : typeof g.id === 'number' && Number.isInteger(g.id) && g.id > 0
+                ? `https://rawg.io/games/${g.id}`
+                : undefined,
         });
       }
     } catch {
@@ -1044,6 +1105,7 @@ async function lookupGames(
         coverUrl: sanitizeImageUrl(art),
         estimatedValue: 50,
         metadataSource: 'App Catalog',
+        sourceUrl: sanitizeSourceUrl(r.trackViewUrl) || undefined,
       });
     }
   } catch {
@@ -1583,6 +1645,7 @@ async function startServer() {
           cardNumber: c.cardNumber || undefined,
           estimatedValue: c.estimatedValue || undefined,
           metadataSource: c.metadataSource,
+          sourceUrl: c.externalUrl || undefined,
           notes: c.notes || undefined,
         }));
       }
