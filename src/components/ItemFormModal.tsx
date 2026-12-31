@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Calculator,
@@ -9,6 +9,7 @@ import {
   ImageDown,
   Loader2,
   Lock,
+  LockOpen,
   Puzzle,
   Search,
   Sparkles,
@@ -26,7 +27,6 @@ import {
   CurrencyCode,
   CustomFieldDef,
   FIELD_LIMITS,
-  GAME_PLATFORMS,
   ItemStatus,
   MetadataCandidate,
   STATUS_LABELS,
@@ -53,6 +53,8 @@ import {
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
 import { findMatchingVaultCard } from '../lib/checklistMatch';
+import { getAutocompleteOptions } from '../lib/autocompleteOptions';
+import { AutocompleteInput } from './AutocompleteInput';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
@@ -165,6 +167,33 @@ export function ItemFormModal({
   const [showPhotoLookup, setShowPhotoLookup] = useState(false);
   const [valuationSourceOverride, setValuationSourceOverride] = useState<string | undefined>(undefined);
   const [feedback, setFeedback] = useState('');
+  const [lockedEditionFields, setLockedEditionFields] = useState<{
+    barcode: boolean;
+    format: boolean;
+    platform: boolean;
+  }>({ barcode: false, format: false, platform: false });
+
+  const hasEditionBarcode = Boolean(barcode.trim());
+  const toggleEditionLock = (field: 'barcode' | 'format' | 'platform') => {
+    setLockedEditionFields((prev) => ({ ...prev, [field]: !prev[field] }));
+  };
+
+  const formatOptions = useMemo(
+    () => getAutocompleteOptions(collectionType, 'format', existingItems),
+    [collectionType, existingItems]
+  );
+  const genreOptions = useMemo(
+    () => getAutocompleteOptions(collectionType, 'genre', existingItems),
+    [collectionType, existingItems]
+  );
+  const styleOptions = useMemo(
+    () => getAutocompleteOptions('music', 'style', existingItems),
+    [existingItems]
+  );
+  const platformOptions = useMemo(
+    () => getAutocompleteOptions('games', 'platform', existingItems),
+    [existingItems]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -212,6 +241,15 @@ export function ItemFormModal({
     );
     const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
     setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
+    const initialHasBarcode = Boolean(initialItem?.barcode?.trim());
+    setLockedEditionFields({
+      barcode: initialHasBarcode,
+      format: initialHasBarcode && Boolean(initialItem?.format?.trim()),
+      platform:
+        initialHasBarcode &&
+        t === 'games' &&
+        Boolean(typeof initialPlatform === 'string' && initialPlatform.trim()),
+    });
     setMatchedExistingCard(null);
     setForceCreateNew(false);
     setShowPhotoLookup(false);
@@ -294,11 +332,19 @@ export function ItemFormModal({
     if (first.subtitle) setSubtitle(first.subtitle);
     if (first.creator) setCreator(first.creator);
     if (first.publisher) setPublisher(first.publisher);
+    let nextBarcode = barcode;
+    let nextFormat = format;
+    let nextPlatform = platform;
     if (collectionType === 'games') {
       if (first.platform || first.platforms?.length) {
         const normalized = matchGamePlatform(first.platform || first.platforms?.[0]);
-        if (normalized && (!platform.trim() || !first.platforms?.some((p) => matchGamePlatform(p) === platform))) {
+        if (
+          normalized &&
+          (!lockedEditionFields.platform || !platform.trim()) &&
+          (!platform.trim() || !first.platforms?.some((p) => matchGamePlatform(p) === platform))
+        ) {
           setPlatform(normalized);
+          nextPlatform = normalized;
         }
       }
       if (first.series) setGameSeries(first.series);
@@ -310,9 +356,24 @@ export function ItemFormModal({
       setMusicStyle(first.style);
     }
     if (first.releaseYear) setReleaseYear(String(first.releaseYear));
-    if (first.barcode) setBarcode(first.barcode);
+    if (first.barcode && (!lockedEditionFields.barcode || !barcode.trim())) {
+      setBarcode(first.barcode);
+      nextBarcode = first.barcode;
+    }
     if (first.genre) setGenre(first.genre);
-    if (first.format) setFormat(first.format);
+    if (first.format && (!lockedEditionFields.format || !format.trim())) {
+      setFormat(first.format);
+      nextFormat = first.format;
+    }
+    if (nextBarcode.trim()) {
+      setLockedEditionFields((prev) => ({
+        barcode: prev.barcode || Boolean(first.barcode?.trim()),
+        format: prev.format || Boolean(first.format?.trim() && nextFormat.trim()),
+        platform:
+          prev.platform ||
+          (collectionType === 'games' && Boolean((first.platform || first.platforms?.length) && nextPlatform.trim())),
+      }));
+    }
     if (first.coverUrl) setCoverUrl(first.coverUrl);
     if (collectionType === 'cards') {
       if (first.backCoverUrl) setBackCoverUrl(first.backCoverUrl);
@@ -749,13 +810,34 @@ export function ItemFormModal({
     if (candidate.subtitle) setSubtitle(candidate.subtitle);
     if (candidate.creator) setCreator(candidate.creator);
     if (candidate.publisher) setPublisher(candidate.publisher);
+    let nextBarcode = barcode;
+    let nextFormat = format;
+    let nextPlatform = platform;
     if (detectedType === 'games' && (candidate.platform || candidate.platforms?.length)) {
       const normalized = matchGamePlatform(candidate.platform || candidate.platforms?.[0]);
-      if (normalized) setPlatform(normalized);
+      if (normalized && (!lockedEditionFields.platform || !platform.trim())) {
+        setPlatform(normalized);
+        nextPlatform = normalized;
+      }
     }
     if (candidate.releaseYear) setReleaseYear(String(candidate.releaseYear));
-    if (candidate.barcode) setBarcode(candidate.barcode);
-    if (candidate.format) setFormat(candidate.format);
+    if (candidate.barcode && (!lockedEditionFields.barcode || !barcode.trim())) {
+      setBarcode(candidate.barcode);
+      nextBarcode = candidate.barcode;
+    }
+    if (candidate.format && (!lockedEditionFields.format || !format.trim())) {
+      setFormat(candidate.format);
+      nextFormat = candidate.format;
+    }
+    if (nextBarcode.trim()) {
+      setLockedEditionFields((prev) => ({
+        barcode: prev.barcode || Boolean(candidate.barcode?.trim()),
+        format: prev.format || Boolean(candidate.format?.trim() && nextFormat.trim()),
+        platform:
+          prev.platform ||
+          (detectedType === 'games' && Boolean((candidate.platform || candidate.platforms?.length) && nextPlatform.trim())),
+      }));
+    }
     if (candidate.genre) setGenre(candidate.genre);
     if (candidate.coverUrl) setCoverUrl(candidate.coverUrl);
     if (candidate.metadataSource) setMetadataSource(candidate.metadataSource);
@@ -1350,22 +1432,47 @@ export function ItemFormModal({
             {collectionType === 'games' && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Platform</label>
-                  <select
-                    value={platform}
-                    onChange={(e) => setPlatform(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
-                  >
-                    <option value="">Select platform…</option>
-                    {platform && !GAME_PLATFORMS.some((p) => p === platform) && (
-                      <option value={platform}>{platform}</option>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-medium text-[#98A2B3]">Platform</label>
+                    {(lockedEditionFields.platform || (hasEditionBarcode && platform.trim())) && (
+                      <button
+                        type="button"
+                        onClick={() => toggleEditionLock('platform')}
+                        aria-label={lockedEditionFields.platform ? 'Unlock Platform' : 'Lock Platform'}
+                        title={
+                          lockedEditionFields.platform
+                            ? 'Tied to barcode — click to unlock and edit'
+                            : 'Click to lock Platform to this barcode'
+                        }
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          lockedEditionFields.platform
+                            ? 'text-[#D99B26] hover:text-[#E6AC3C]'
+                            : 'text-[#667085] hover:text-[#F1F3F5]'
+                        }`}
+                      >
+                        {lockedEditionFields.platform ? (
+                          <>
+                            <Lock className="w-3 h-3" />
+                            Unlock
+                          </>
+                        ) : (
+                          <>
+                            <LockOpen className="w-3 h-3" />
+                            Lock
+                          </>
+                        )}
+                      </button>
                     )}
-                    {GAME_PLATFORMS.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
+                  </div>
+                  <AutocompleteInput
+                    value={platform}
+                    onChange={setPlatform}
+                    options={platformOptions}
+                    placeholder="e.g. PlayStation 5, Nintendo Switch"
+                    ariaLabel="Platform"
+                    disabled={lockedEditionFields.platform}
+                    maxResults={60}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Series</label>
@@ -1400,24 +1507,62 @@ export function ItemFormModal({
             {collectionType === 'music' && (
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Style</label>
-                <input
-                  type="text"
+                <AutocompleteInput
                   value={musicStyle}
-                  onChange={(e) => setMusicStyle(e.target.value)}
+                  onChange={setMusicStyle}
+                  options={styleOptions}
                   placeholder="e.g. Cool Jazz, Hard Bop, Post-Punk"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  ariaLabel="Style"
+                  multiValue
+                  maxResults={60}
                 />
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Barcode / ISBN / UPC</label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-medium text-[#98A2B3]">Barcode / ISBN / UPC</label>
+                {(lockedEditionFields.barcode || hasEditionBarcode) && (
+                  <button
+                    type="button"
+                    onClick={() => toggleEditionLock('barcode')}
+                    aria-label={
+                      lockedEditionFields.barcode
+                        ? 'Unlock Barcode / ISBN / UPC'
+                        : 'Lock Barcode / ISBN / UPC'
+                    }
+                    title={
+                      lockedEditionFields.barcode
+                        ? 'Barcode is locked — click to unlock and edit'
+                        : 'Click to lock this barcode'
+                    }
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      lockedEditionFields.barcode
+                        ? 'text-[#D99B26] hover:text-[#E6AC3C]'
+                        : 'text-[#667085] hover:text-[#F1F3F5]'
+                    }`}
+                  >
+                    {lockedEditionFields.barcode ? (
+                      <>
+                        <Lock className="w-3 h-3" />
+                        Unlock
+                      </>
+                    ) : (
+                      <>
+                        <LockOpen className="w-3 h-3" />
+                        Lock
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 value={barcode}
+                disabled={lockedEditionFields.barcode}
                 onChange={(e) => setBarcode(e.target.value)}
                 placeholder="978..."
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26] disabled:opacity-65 disabled:cursor-not-allowed disabled:bg-[#0D0F12]/60"
               />
             </div>
 
@@ -1609,29 +1754,66 @@ export function ItemFormModal({
         {/* Classification, Valuation & Storage */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-[#252B36]">
           <div>
-            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Format</label>
-            <input
-              list={`formats-${collectionType}`}
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-[#98A2B3]">Format</label>
+              {(lockedEditionFields.format || (hasEditionBarcode && format.trim())) && (
+                <button
+                  type="button"
+                  onClick={() => toggleEditionLock('format')}
+                  aria-label={lockedEditionFields.format ? 'Unlock Format' : 'Lock Format'}
+                  title={
+                    lockedEditionFields.format
+                      ? 'Tied to barcode — click to unlock and edit'
+                      : 'Click to lock Format to this barcode'
+                  }
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    lockedEditionFields.format
+                      ? 'text-[#D99B26] hover:text-[#E6AC3C]'
+                      : 'text-[#667085] hover:text-[#F1F3F5]'
+                  }`}
+                >
+                  {lockedEditionFields.format ? (
+                    <>
+                      <Lock className="w-3 h-3" />
+                      Unlock
+                    </>
+                  ) : (
+                    <>
+                      <LockOpen className="w-3 h-3" />
+                      Lock
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+            <AutocompleteInput
               value={format}
-              onChange={(e) => setFormat(e.target.value)}
-              placeholder={meta.defaultFormat}
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+              onChange={setFormat}
+              options={formatOptions}
+              placeholder={
+                collectionType === 'movies'
+                  ? 'e.g. 4K UHD Blu-ray, Steelbook'
+                  : collectionType === 'books'
+                  ? 'e.g. Hardcover, First Edition'
+                  : meta.defaultFormat
+              }
+              ariaLabel="Format"
+              disabled={lockedEditionFields.format}
+              multiValue={collectionType === 'movies' || collectionType === 'books'}
+              maxResults={40}
             />
-            <datalist id={`formats-${collectionType}`}>
-              {meta.formats.map((f) => (
-                <option key={f} value={f} />
-              ))}
-            </datalist>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Genre</label>
-            <input
-              type="text"
+            <AutocompleteInput
               value={genre}
-              onChange={(e) => setGenre(e.target.value)}
+              onChange={setGenre}
+              options={genreOptions}
               placeholder="e.g. Science Fiction"
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+              ariaLabel="Genre"
+              multiValue
+              maxResults={50}
             />
           </div>
 
