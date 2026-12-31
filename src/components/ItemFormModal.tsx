@@ -118,6 +118,7 @@ export function ItemFormModal({
   const [creator, setCreator] = useState('');
   const [publisher, setPublisher] = useState('');
   const [platform, setPlatform] = useState('');
+  const [gameSeries, setGameSeries] = useState('');
   const [releaseYear, setReleaseYear] = useState<string>('');
   const [barcode, setBarcode] = useState('');
   const [format, setFormat] = useState('');
@@ -196,7 +197,8 @@ export function ItemFormModal({
     const initialTcdb = initialItem?.customFields?.tcdbUrl;
     setTcdbUrlInput(typeof initialTcdb === 'string' ? initialTcdb : '');
     const initialSeries = initialItem?.customFields?.series;
-    setCardSeries(typeof initialSeries === 'string' ? initialSeries : '');
+    setCardSeries(t === 'cards' && typeof initialSeries === 'string' ? initialSeries : '');
+    setGameSeries(t === 'games' && typeof initialSeries === 'string' ? initialSeries : '');
     const initialCardNum = initialItem?.customFields?.cardNumber;
     setCardNumber(
       initialCardNum !== undefined && initialCardNum !== null ? String(initialCardNum) : ''
@@ -285,11 +287,14 @@ export function ItemFormModal({
     if (first.subtitle) setSubtitle(first.subtitle);
     if (first.creator) setCreator(first.creator);
     if (first.publisher) setPublisher(first.publisher);
-    if (collectionType === 'games' && (first.platform || first.platforms?.length)) {
-      const normalized = matchGamePlatform(first.platform || first.platforms?.[0]);
-      if (normalized && (!platform.trim() || !first.platforms?.some((p) => matchGamePlatform(p) === platform))) {
-        setPlatform(normalized);
+    if (collectionType === 'games') {
+      if (first.platform || first.platforms?.length) {
+        const normalized = matchGamePlatform(first.platform || first.platforms?.[0]);
+        if (normalized && (!platform.trim() || !first.platforms?.some((p) => matchGamePlatform(p) === platform))) {
+          setPlatform(normalized);
+        }
       }
+      if (first.series) setGameSeries(first.series);
     }
     if (first.releaseYear) setReleaseYear(String(first.releaseYear));
     if (first.barcode) setBarcode(first.barcode);
@@ -820,6 +825,12 @@ export function ItemFormModal({
       } else {
         delete nextCustomFields.platform;
       }
+      const trimmedSeries = gameSeries.trim();
+      if (trimmedSeries) {
+        nextCustomFields.series = trimmedSeries;
+      } else {
+        delete nextCustomFields.series;
+      }
     }
     if (collectionType === 'cards') {
       const trimmedBack = backCoverUrl.trim();
@@ -1314,24 +1325,36 @@ export function ItemFormModal({
             </div>
 
             {collectionType === 'games' && (
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Platform</label>
-                <select
-                  value={platform}
-                  onChange={(e) => setPlatform(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
-                >
-                  <option value="">Select platform…</option>
-                  {platform && !GAME_PLATFORMS.some((p) => p === platform) && (
-                    <option value={platform}>{platform}</option>
-                  )}
-                  {GAME_PLATFORMS.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Platform</label>
+                  <select
+                    value={platform}
+                    onChange={(e) => setPlatform(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+                  >
+                    <option value="">Select platform…</option>
+                    {platform && !GAME_PLATFORMS.some((p) => p === platform) && (
+                      <option value={platform}>{platform}</option>
+                    )}
+                    {GAME_PLATFORMS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Series</label>
+                  <input
+                    type="text"
+                    value={gameSeries}
+                    onChange={(e) => setGameSeries(e.target.value)}
+                    placeholder="e.g. The Legend of Zelda"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  />
+                </div>
+              </>
             )}
 
             <div>
@@ -1871,6 +1894,7 @@ export function ItemFormModal({
                   cand.creator,
                   cand.publisher,
                   cand.releaseYear || '',
+                  cand.series,
                   cand.platform,
                   cand.format,
                   cand.barcode,

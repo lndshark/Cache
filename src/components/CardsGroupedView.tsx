@@ -17,12 +17,14 @@ interface CardGroup {
 interface CardsGroupedViewProps {
   items: CollectionItem[];
   mode: Exclude<CardGroupMode, 'none' | 'checklists'>;
+  layout?: 'grid' | 'list';
   currency: CurrencyCode;
   onSelectItem: (item: CollectionItem) => void;
 }
 
-export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsGroupedViewProps) {
-  const [layout, setLayout] = useState<'grid' | 'list'>('grid');
+export function CardsGroupedView({ items, mode, layout: controlledLayout, currency, onSelectItem }: CardsGroupedViewProps) {
+  const [internalLayout, setInternalLayout] = useState<'grid' | 'list'>('grid');
+  const layout = controlledLayout ?? internalLayout;
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [flippedIds, setFlippedIds] = useState<Set<string>>(() => new Set());
 
@@ -93,28 +95,30 @@ export function CardsGroupedView({ items, mode, currency, onSelectItem }: CardsG
         <p className="text-xs text-[#98A2B3] font-mono tabular-nums">
           {groups.length} group{groups.length === 1 ? '' : 's'} · {items.length} card{items.length === 1 ? '' : 's'}
         </p>
-        <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
-          <button
-            type="button"
-            onClick={() => setLayout('grid')}
-            aria-label="Grid view"
-            className={`p-1.5 rounded-md cursor-pointer ${
-              layout === 'grid' ? 'bg-[#D99B26] text-[#0D0F12]' : 'text-[#98A2B3] hover:text-[#F1F3F5]'
-            }`}
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setLayout('list')}
-            aria-label="List view"
-            className={`p-1.5 rounded-md cursor-pointer ${
-              layout === 'list' ? 'bg-[#D99B26] text-[#0D0F12]' : 'text-[#98A2B3] hover:text-[#F1F3F5]'
-            }`}
-          >
-            <List className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        {!controlledLayout && (
+          <div className="flex items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg">
+            <button
+              type="button"
+              onClick={() => setInternalLayout('grid')}
+              aria-label="Grid view"
+              className={`p-1.5 rounded-md cursor-pointer ${
+                layout === 'grid' ? 'bg-[#D99B26] text-[#0D0F12]' : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setInternalLayout('list')}
+              aria-label="List view"
+              className={`p-1.5 rounded-md cursor-pointer ${
+                layout === 'list' ? 'bg-[#D99B26] text-[#0D0F12]' : 'text-[#98A2B3] hover:text-[#F1F3F5]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {layout === 'grid' ? (

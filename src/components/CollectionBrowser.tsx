@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   List,
   ListChecks,
+  Monitor,
   Plus,
   RotateCw,
   ScanBarcode,
@@ -40,6 +41,7 @@ import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
+import { GameGroupMode, GamesGroupedView } from './GamesGroupedView';
 import { CardChecklistsView } from './CardChecklistsView';
 import { ImportedChecklistData } from '../lib/cardImport';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
@@ -105,6 +107,7 @@ export function CollectionBrowser({
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
+  const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [flippedCardIds, setFlippedCardIds] = useState<Set<string>>(new Set());
@@ -120,6 +123,9 @@ export function CollectionBrowser({
   const showCardGrouping = activeCollection === 'cards' && !wishlistOnly;
   const isCardChecklists = showCardGrouping && cardGroupMode === 'checklists';
   const isCardsGrouped = showCardGrouping && cardGroupMode !== 'none' && cardGroupMode !== 'checklists';
+  const showGameGrouping = activeCollection === 'games' && !wishlistOnly;
+  const isGamesGrouped = showGameGrouping && gameGroupMode !== 'none';
+  const isAnyGroupedView = isComicsGrouped || isCardsGrouped || isGamesGrouped;
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -134,6 +140,9 @@ export function CollectionBrowser({
     }
     if (activeCollection !== 'cards' || wishlistOnly) {
       setCardGroupMode('none');
+    }
+    if (activeCollection !== 'games' || wishlistOnly) {
+      setGameGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
 
@@ -227,6 +236,8 @@ export function CollectionBrowser({
           item.barcode,
           item.genre,
           item.location,
+          typeof item.customFields?.series === 'string' ? item.customFields.series : '',
+          typeof item.customFields?.platform === 'string' ? item.customFields.platform : '',
           ...(item.tags || []),
         ]
           .filter(Boolean)
@@ -654,6 +665,41 @@ export function CollectionBrowser({
               })}
             </div>
           )}
+          {showGameGrouping && (
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#151920] border border-[#252B36] rounded-lg w-fit"
+              role="tablist"
+              aria-label="Group video games view"
+            >
+              {(
+                [
+                  { id: 'none', label: 'Games', icon: LayoutGrid },
+                  { id: 'series', label: 'By Series', icon: Layers },
+                  { id: 'platform', label: 'By Platform', icon: Monitor },
+                ] as const
+              ).map((tab) => {
+                const active = gameGroupMode === tab.id;
+                const TabIcon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setGameGroupMode(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#D99B26]/15 text-[#E6AC3C] border border-[#D99B26]/45'
+                        : 'text-[#98A2B3] hover:text-[#F1F3F5] border border-transparent'
+                    }`}
+                  >
+                    <TabIcon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -803,7 +849,7 @@ export function CollectionBrowser({
             aria-label="View layout"
           >
             {(
-              isComicsGrouped
+              isAnyGroupedView
                 ? ([
                     { id: 'grid', icon: LayoutGrid, label: 'Grid' },
                     { id: 'list', icon: List, label: 'List' },
@@ -814,7 +860,7 @@ export function CollectionBrowser({
                     { id: 'gallery', icon: GalleryVerticalEnd, label: 'Gallery' },
                   ] as const)
             ).map(({ id, icon: Icon, label }) => {
-              const isActive = isComicsGrouped
+              const isActive = isAnyGroupedView
                 ? (viewLayout === 'list' ? 'list' : 'grid') === id
                 : viewLayout === id;
               return (
@@ -989,8 +1035,21 @@ export function CollectionBrowser({
         <CardsGroupedView
           items={filteredItems}
           mode={cardGroupMode as Exclude<CardGroupMode, 'none' | 'checklists'>}
+          layout={viewLayout === 'list' ? 'list' : 'grid'}
           currency={currency}
           onSelectItem={onSelectItem}
+        />
+      ) : isGamesGrouped ? (
+        <GamesGroupedView
+          items={filteredItems}
+          mode={gameGroupMode as Exclude<GameGroupMode, 'none'>}
+          layout={viewLayout === 'list' ? 'list' : 'grid'}
+          currency={currency}
+          selectMode={selectMode}
+          canEdit={canEdit}
+          selectedIds={selectedIds}
+          onSelectItem={onSelectItem}
+          onToggleSelectItem={toggleItemSelected}
         />
       ) : viewLayout === 'grid' ? (
         /* Grid View */

@@ -652,6 +652,20 @@ export function mergeCandidateIntoItem(
     }
   }
 
+  if (item.collectionType === 'games' && candidate.series?.trim()) {
+    const incomingSeries = candidate.series.trim().slice(0, 140);
+    const currentSeries =
+      typeof item.customFields?.series === 'string' ? item.customFields.series.trim() : '';
+    if (incomingSeries && (mode === 'overwrite' ? incomingSeries !== currentSeries : !currentSeries)) {
+      const cf: Record<string, string | number | boolean> = { ...(next.customFields || {}) };
+      if ('series' in cf || Object.keys(cf).length < FIELD_LIMITS.customFieldsMax) {
+        cf.series = incomingSeries;
+        next.customFields = cf;
+        changed.push('series');
+      }
+    }
+  }
+
   if (changed.length > 0) {
     next.metadataSource = (candidate.metadataSource || item.metadataSource || 'Metadata Sync').slice(
       0,

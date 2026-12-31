@@ -11,6 +11,7 @@ export interface IgdbCandidate {
   genre?: string;
   platform?: string;
   platforms?: string[];
+  series?: string;
   coverUrl?: string;
   estimatedValue?: number;
   metadataSource: 'IGDB';
@@ -145,6 +146,15 @@ export function mapIgdbGameToCandidate(
 
   const summary = sanitizeText(game.summary, 1200);
 
+  const seriesFromCollections = Array.isArray(game.collections)
+    ? game.collections.map((c: any) => sanitizeText(c?.name, 140)).find(Boolean)
+    : '';
+  const seriesFromFranchises = Array.isArray(game.franchises)
+    ? game.franchises.map((f: any) => sanitizeText(f?.name, 140)).find(Boolean)
+    : '';
+  const seriesFromFranchise = sanitizeText(game.franchise?.name, 140);
+  const series = seriesFromCollections || seriesFromFranchises || seriesFromFranchise || '';
+
   const slug =
     typeof game.slug === 'string' && /^[a-z0-9-]+$/i.test(game.slug.trim())
       ? game.slug.trim()
@@ -175,6 +185,7 @@ export function mapIgdbGameToCandidate(
     genre: genres,
     platform: platform || undefined,
     platforms: platforms.length > 0 ? platforms : undefined,
+    series: series || undefined,
     coverUrl: buildIgdbCoverUrl(game.cover?.image_id),
     estimatedValue: 59,
     metadataSource: 'IGDB',
@@ -245,6 +256,7 @@ async function queryIgdbGamesOnce(
     const apicalypse =
       `search "${safeQuery}"; ` +
       'fields name,slug,url,summary,first_release_date,cover.image_id,platforms.name,genres.name,' +
+      'collections.name,franchises.name,franchise.name,' +
       'involved_companies.developer,involved_companies.publisher,involved_companies.company.name; ' +
       'limit 8;';
 
