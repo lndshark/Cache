@@ -28,6 +28,8 @@ import {
   sleepAbortable,
   SYNC_PACING_MS,
 } from '../lib/metadataSync';
+import { getUserStorageLocations } from '../lib/autocompleteOptions';
+import { AutocompleteInput } from './AutocompleteInput';
 
 type LookupStatus = 'pending' | 'loading' | 'matched' | 'not_found' | 'error';
 
@@ -63,6 +65,10 @@ export function BarcodeBatchImporter({
 }: BarcodeBatchImporterProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const locationOptions = useMemo(
+    () => getUserStorageLocations(existingItems),
+    [existingItems]
+  );
 
   const [rawInput, setRawInput] = useState('');
   const [collectionType, setCollectionType] = useState<CollectionType>('books');
@@ -316,13 +322,15 @@ export function BarcodeBatchImporter({
 
         <div>
           <label className="block text-xs text-[#98A2B3] mb-1.5">Default Location (Optional)</label>
-          <input
-            type="text"
+          <AutocompleteInput
             value={location}
+            onChange={setLocation}
+            options={locationOptions}
             disabled={lookingUp || importing}
-            onChange={(e) => setLocation(e.target.value)}
             placeholder="e.g. Shelf A, Box 3"
-            className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+            ariaLabel="Default Location"
+            compact
+            maxResults={50}
           />
         </div>
       </div>

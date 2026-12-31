@@ -41,6 +41,8 @@ import {
   normalizeBarcodeKey,
   parseBarcodeList,
 } from '../lib/batchAdd';
+import { getUserStorageLocations } from '../lib/autocompleteOptions';
+import { AutocompleteInput } from './AutocompleteInput';
 import { CoverArtwork } from './CoverArtwork';
 
 type RowStatus = 'queued' | 'loading' | 'matched' | 'not_found' | 'error';
@@ -156,6 +158,10 @@ export function BatchAddModal({
 
   const existingByBarcode = useMemo(
     () => buildExistingBarcodeIndex(existingItems),
+    [existingItems]
+  );
+  const locationOptions = useMemo(
+    () => getUserStorageLocations(existingItems),
     [existingItems]
   );
 
@@ -672,16 +678,18 @@ export function BatchAddModal({
               </select>
             </label>
 
-            <label className={`${collectionType === 'books' ? 'lg:col-span-3' : 'lg:col-span-4'} space-y-1`}>
-              <span className="block text-[11px] font-medium text-[#98A2B3]">Shelf / Location (optional)</span>
-              <input
-                type="text"
+            <div className={`${collectionType === 'books' ? 'lg:col-span-3' : 'lg:col-span-4'} space-y-1`}>
+              <label className="block text-[11px] font-medium text-[#98A2B3]">Shelf / Location (optional)</label>
+              <AutocompleteInput
                 value={location}
-                onChange={(e) => setLocation(e.target.value)}
+                onChange={setLocation}
+                options={locationOptions}
                 placeholder="e.g. Living Room Shelf A"
-                className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                ariaLabel="Shelf / Location"
+                compact
+                maxResults={50}
               />
-            </label>
+            </div>
           </div>
 
           {/* Input Mode Switcher */}

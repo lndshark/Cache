@@ -14,6 +14,7 @@ interface AutocompleteInputProps {
   multiValue?: boolean;
   maxResults?: number;
   disabled?: boolean;
+  compact?: boolean;
   className?: string;
 }
 
@@ -46,6 +47,7 @@ export function AutocompleteInput({
   multiValue = false,
   maxResults = 45,
   disabled = false,
+  compact = false,
   className = '',
 }: AutocompleteInputProps) {
   const listboxId = useId();
@@ -189,7 +191,9 @@ export function AutocompleteInput({
         }}
         placeholder={placeholder}
         autoComplete="off"
-        className="w-full pl-3.5 pr-9 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26] disabled:opacity-65 disabled:cursor-not-allowed disabled:bg-[#0D0F12]/60"
+        className={`w-full pl-3.5 pr-9 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] ${
+          compact ? 'text-xs' : 'text-sm'
+        } text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26] disabled:opacity-65 disabled:cursor-not-allowed disabled:bg-[#0D0F12]/60`}
       />
       <button
         type="button"
@@ -234,7 +238,7 @@ export function AutocompleteInput({
                   e.preventDefault();
                   applyOption(opt);
                 }}
-                className={`px-3 py-1.5 text-sm cursor-pointer flex items-center justify-between gap-2 ${
+                className={`px-3 py-1.5 ${compact ? 'text-xs' : 'text-sm'} cursor-pointer flex items-center justify-between gap-2 ${
                   isHighlighted
                     ? 'bg-[#1C212A] text-[#F1F3F5]'
                     : 'text-[#D0D5DD] hover:bg-[#1C212A]'

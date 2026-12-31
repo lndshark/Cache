@@ -398,3 +398,21 @@ export function getAutocompleteOptions(
   }
   return mergeUniqueSuggestions(GAME_PLATFORMS, vaultValues);
 }
+
+/**
+ * Returns unique, sorted storage locations created by the user across all vault items.
+ * Contains zero hardcoded defaults.
+ */
+export function getUserStorageLocations(existingItems: CollectionItem[]): string[] {
+  const seen = new Set<string>();
+  const locations: string[] = [];
+  for (const item of existingItems) {
+    const clean = item.location?.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    locations.push(clean);
+  }
+  return locations.sort((a, b) => a.localeCompare(b));
+}

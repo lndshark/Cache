@@ -53,7 +53,7 @@ import {
   parseTcdbCardHtmlClient,
 } from '../lib/cardImport';
 import { findMatchingVaultCard } from '../lib/checklistMatch';
-import { getAutocompleteOptions } from '../lib/autocompleteOptions';
+import { getAutocompleteOptions, getUserStorageLocations } from '../lib/autocompleteOptions';
 import { AutocompleteInput } from './AutocompleteInput';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
@@ -192,6 +192,10 @@ export function ItemFormModal({
   );
   const platformOptions = useMemo(
     () => getAutocompleteOptions('games', 'platform', existingItems),
+    [existingItems]
+  );
+  const locationOptions = useMemo(
+    () => getUserStorageLocations(existingItems),
     [existingItems]
   );
 
@@ -1819,12 +1823,13 @@ export function ItemFormModal({
 
           <div>
             <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Storage Location</label>
-            <input
-              type="text"
+            <AutocompleteInput
               value={location}
-              onChange={(e) => setLocation(e.target.value)}
+              onChange={setLocation}
+              options={locationOptions}
               placeholder="e.g. Study · Shelf A2"
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
+              ariaLabel="Storage Location"
+              maxResults={50}
             />
           </div>
 
