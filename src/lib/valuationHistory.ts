@@ -106,6 +106,17 @@ export function getLocalValuationHistory(itemId: string): ValuationHistoryEntry[
   return [...list].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
 }
 
+export function getAllLocalValuationHistory(): ValuationHistoryEntry[] {
+  const map = readLocalHistoryMap();
+  const all: ValuationHistoryEntry[] = [];
+  for (const list of Object.values(map)) {
+    if (Array.isArray(list)) {
+      all.push(...list);
+    }
+  }
+  return all.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+}
+
 export function recordLocalValuationEntry(
   itemId: string,
   prevValue: number | null,

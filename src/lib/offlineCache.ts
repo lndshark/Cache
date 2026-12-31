@@ -1,4 +1,4 @@
-import { CollectionItem, CustomFieldDef, LoanRecord, UserProfile } from '../types';
+import { CollectionItem, CustomFieldDef, LoanRecord, SaleRecord, UserProfile } from '../types';
 import { decryptString, encryptString } from './crypto';
 
 const DB_NAME = 'foliovault_encrypted_cache';
@@ -10,6 +10,7 @@ export interface VaultSnapshot {
   items: CollectionItem[];
   customFieldDefs: CustomFieldDef[];
   loans: LoanRecord[];
+  sales?: SaleRecord[];
   profile: UserProfile | null;
   savedAt: string;
 }

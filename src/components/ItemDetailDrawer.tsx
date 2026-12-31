@@ -2,15 +2,18 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  BadgeDollarSign,
   CheckCircle2,
   ExternalLink,
   Heart,
+  History,
   ImageDown,
   Loader2,
   Lock,
   Pencil,
   RefreshCw,
   RotateCw,
+  Tag,
   Trash2,
   TrendingUp,
   UserCheck,
@@ -23,6 +26,7 @@ import {
   CONDITION_LABELS,
   CurrencyCode,
   CustomFieldDef,
+  LoanRecord,
   MetadataCandidate,
   STATUS_LABELS,
   ValuationHistoryEntry,
@@ -60,6 +64,7 @@ import {
   MarketValuationResult,
 } from './MarketValuationPanel';
 import { ItemValuationTrend } from './ItemValuationTrend';
+import { ItemLoanHistoryTab } from './ItemLoanHistoryTab';
 
 interface ItemDetailDrawerProps {
   item: CollectionItem | null;
@@ -69,9 +74,11 @@ interface ItemDetailDrawerProps {
   encryptionPassphrase?: string;
   valuationHistory?: ValuationHistoryEntry[];
   valuationHistoryLoading?: boolean;
+  loans?: LoanRecord[];
   onClose: () => void;
   onEdit: (item: CollectionItem) => void;
   onDelete: (item: CollectionItem) => void | Promise<void>;
+  onSellItem?: (item: CollectionItem) => void;
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
   onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
@@ -86,6 +93,7 @@ interface ItemDetailDrawerProps {
     key: string,
     fromWishlist: boolean
   ) => void;
+  onOpenTag?: (tag: string, collectionType: CollectionType, fromWishlist: boolean) => void;
 }
 
 export function ItemDetailDrawer({
@@ -96,14 +104,17 @@ export function ItemDetailDrawer({
   encryptionPassphrase,
   valuationHistory = [],
   valuationHistoryLoading = false,
+  loans = [],
   onClose,
   onEdit,
   onDelete,
+  onSellItem,
   onLoanItem,
   onReturnLoan,
   onSyncSave,
   onOpenSeries,
   onOpenMusicGroup,
+  onOpenTag,
 }: ItemDetailDrawerProps) {
   const [decryptedNote, setDecryptedNote] = useState<string>('');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'ok' | 'locked'>('idle');
@@ -135,6 +146,12 @@ export function ItemDetailDrawer({
 
   // Trading card flip state
   const [cardFlipped, setCardFlipped] = useState(false);
+
+  // Drawer tab state (resets only when opening a different item)
+  const [activeTab, setActiveTab] = useState<'details' | 'loans'>('details');
+  useEffect(() => {
+    setActiveTab('details');
+  }, [item?.id]);
 
   useEffect(() => {
     setShowLoanForm(false);
@@ -463,6 +480,61 @@ export function ItemDetailDrawer({
           </button>
         </div>
 
+        {/* Drawer Tabs */}
+        {(() => {
+          const itemLoanCount = loans.filter((l) => l.itemId === item.id).length;
+          return (
+            <div
+              role="tablist"
+              aria-label="Item detail sections"
+              className="flex items-center gap-5 border-b border-[#252B36] -mt-2"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'details'}
+                onClick={() => setActiveTab('details')}
+                className={`pb-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'details'
+                    ? 'border-[#D99B26] text-[#F1F3F5]'
+                    : 'border-transparent text-[#98A2B3] hover:text-[#F1F3F5]'
+                }`}
+              >
+                Details
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'loans'}
+                onClick={() => setActiveTab('loans')}
+                className={`pb-2.5 inline-flex items-center gap-1.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'loans'
+                    ? 'border-[#D99B26] text-[#F1F3F5]'
+                    : 'border-transparent text-[#98A2B3] hover:text-[#F1F3F5]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                Loan History
+                {itemLoanCount > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] text-[#D99B26]">
+                    ({itemLoanCount})
+                  </span>
+                )}
+              </button>
+            </div>
+          );
+        })()}
+
+        {activeTab === 'loans' ? (
+          <ItemLoanHistoryTab
+            item={item}
+            loans={loans}
+            canEdit={canEdit}
+            onLoanItem={onLoanItem}
+            onReturnLoan={onReturnLoan}
+          />
+        ) : (
+        <>
         <div className="grid grid-cols-12 gap-5 items-start">
           <div className="col-span-5 space-y-2">
             {(() => {
@@ -844,6 +916,16 @@ export function ItemDetailDrawer({
                   {item.status === 'wishlist' ? 'Mark as Owned' : 'Add to Wishlist'}
                 </button>
               )}
+              {loans.some((l) => l.itemId === item.id) && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('loans')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#98A2B3] hover:text-[#D99B26] cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  View history
+                </button>
+              )}
               {canEdit && !item.loanedTo && item.status !== 'wishlist' && (
                 <button
                   onClick={() => setShowLoanForm((s) => !s)}
@@ -1104,9 +1186,33 @@ export function ItemDetailDrawer({
 
         {/* Tags */}
         {item.tags && item.tags.length > 0 && (
-          <div className="pt-2 border-t border-[#252B36]">
-            <p className="text-xs text-[#98A2B3] mb-1">Tags</p>
-            <p className="text-sm text-[#F1F3F5]">{item.tags.join(' · ')}</p>
+          <div className="pt-2 border-t border-[#252B36] space-y-2">
+            <p className="inline-flex items-center gap-1.5 text-xs text-[#98A2B3]">
+              <Tag className="w-3.5 h-3.5 text-[#D99B26]" />
+              Tags
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {item.tags.map((tag) =>
+                onOpenTag ? (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => onOpenTag(tag, item.collectionType, item.status === 'wishlist')}
+                    title={`Filter by tag "${tag}"`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#151920] border border-[#2C3340] text-xs font-medium text-[#E6AC3C] hover:bg-[#D99B26]/15 hover:border-[#D99B26] transition-colors cursor-pointer"
+                  >
+                    {tag}
+                  </button>
+                ) : (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center px-2.5 py-1 rounded-full bg-[#151920] border border-[#2C3340] text-xs font-medium text-[#F1F3F5]"
+                  >
+                    {tag}
+                  </span>
+                )
+              )}
+            </div>
           </div>
         )}
 
@@ -1281,6 +1387,8 @@ export function ItemDetailDrawer({
             )}
           </div>
         )}
+        </>
+        )}
 
         {/* Actions */}
         {canEdit && (
@@ -1292,7 +1400,17 @@ export function ItemDetailDrawer({
               <Trash2 className="w-4 h-4" />
               Delete
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onSellItem && item.status !== 'wishlist' && (
+                <button
+                  type="button"
+                  onClick={() => onSellItem(item)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1C212A] border border-[#D99B26]/40 text-xs font-medium text-[#E6AC3C] hover:border-[#D99B26] hover:bg-[#D99B26]/10 transition-colors cursor-pointer"
+                >
+                  <BadgeDollarSign className="w-3.5 h-3.5" />
+                  Sell
+                </button>
+              )}
               {onSyncSave && (
                 <button
                   type="button"

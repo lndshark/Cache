@@ -186,6 +186,30 @@ class SqliteAdapter implements SqlAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_loans_family ON loans(family_id);
 
+      CREATE TABLE IF NOT EXISTS sales (
+        id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        sale_type TEXT NOT NULL DEFAULT 'single',
+        lot_title TEXT NOT NULL,
+        sale_price REAL NOT NULL DEFAULT 0,
+        fees REAL NOT NULL DEFAULT 0,
+        shipping_cost REAL NOT NULL DEFAULT 0,
+        net_proceeds REAL NOT NULL DEFAULT 0,
+        total_cost_basis REAL NOT NULL DEFAULT 0,
+        profit REAL NOT NULL DEFAULT 0,
+        sale_date TEXT NOT NULL,
+        buyer TEXT NOT NULL DEFAULT '',
+        platform TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sales_family ON sales(family_id, sale_date);
+
       CREATE TABLE IF NOT EXISTS item_valuation_history (
         id TEXT PRIMARY KEY,
         family_id TEXT NOT NULL,
@@ -441,6 +465,28 @@ class MariaDbAdapter implements SqlAdapter {
         INDEX idx_loans_family (family_id),
         CONSTRAINT fk_loans_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
         CONSTRAINT fk_loans_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS sales (
+        id VARCHAR(128) PRIMARY KEY,
+        family_id VARCHAR(128) NOT NULL,
+        owner_id VARCHAR(128) NOT NULL,
+        sale_type VARCHAR(16) NOT NULL DEFAULT 'single',
+        lot_title VARCHAR(240) NOT NULL,
+        sale_price DECIMAL(14,2) NOT NULL DEFAULT 0,
+        fees DECIMAL(14,2) NOT NULL DEFAULT 0,
+        shipping_cost DECIMAL(14,2) NOT NULL DEFAULT 0,
+        net_proceeds DECIMAL(14,2) NOT NULL DEFAULT 0,
+        total_cost_basis DECIMAL(14,2) NOT NULL DEFAULT 0,
+        profit DECIMAL(14,2) NOT NULL DEFAULT 0,
+        sale_date VARCHAR(32) NOT NULL,
+        buyer VARCHAR(120) NOT NULL DEFAULT '',
+        platform VARCHAR(80) NOT NULL DEFAULT '',
+        notes TEXT NOT NULL,
+        items_json MEDIUMTEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_sales_family (family_id, sale_date),
+        CONSTRAINT fk_sales_family FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS item_valuation_history (
         id VARCHAR(128) PRIMARY KEY,

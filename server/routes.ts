@@ -237,6 +237,43 @@ function mapLoanRow(row: Record<string, unknown>) {
   };
 }
 
+function mapSaleRow(row: Record<string, unknown>) {
+  let items: Array<Record<string, unknown>> = [];
+  try {
+    const parsed = JSON.parse(String(row.items_json || '[]'));
+    if (Array.isArray(parsed)) items = parsed;
+  } catch {
+    items = [];
+  }
+  const salePrice = Number(row.sale_price || 0);
+  const fees = Number(row.fees || 0);
+  const shippingCost = Number(row.shipping_cost || 0);
+  const netProceeds = Number(row.net_proceeds ?? salePrice - fees - shippingCost);
+  const totalCostBasis = Number(row.total_cost_basis || 0);
+  const profit = Number(row.profit ?? netProceeds - totalCostBasis);
+
+  return {
+    id: String(row.id),
+    familyId: String(row.family_id),
+    ownerId: String(row.owner_id),
+    saleType: row.sale_type === 'lot' ? 'lot' : 'single',
+    lotTitle: String(row.lot_title || 'Item Sale'),
+    salePrice,
+    fees,
+    shippingCost,
+    netProceeds,
+    totalCostBasis,
+    profit,
+    saleDate: String(row.sale_date || ''),
+    buyer: row.buyer ? String(row.buyer) : undefined,
+    platform: row.platform ? String(row.platform) : undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+    items,
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
 async function getUserCount(): Promise<number> {
   const db = await storageManager.getAdapter();
   const row = await db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM users');
@@ -767,11 +804,15 @@ export function createLocalSqlRouter(): Router {
     try {
       const fid = req.localUser!.familyId;
       const db = await storageManager.getAdapter();
-      const [fam, itemRows, fieldRows, loanRows, memberRows] = await Promise.all([
+      const [fam, itemRows, fieldRows, loanRows, saleRows, memberRows] = await Promise.all([
         db.get<{ name: string }>('SELECT name FROM families WHERE id = ?', [fid]),
         db.all('SELECT * FROM items WHERE family_id = ? ORDER BY updated_at DESC LIMIT 25000', [fid]),
         db.all('SELECT * FROM custom_field_defs WHERE family_id = ? ORDER BY created_at ASC LIMIT 100', [fid]),
         db.all('SELECT * FROM loans WHERE family_id = ? ORDER BY created_at DESC LIMIT 500', [fid]),
+        db.all(
+          'SELECT * FROM sales WHERE family_id = ? ORDER BY sale_date DESC, created_at DESC LIMIT 1000',
+          [fid]
+        ),
         db.all(
           `SELECT uid, username, email, display_name, family_id, role,
                   currency, backup_schedule, last_backup_at, encryption_enabled,
@@ -786,6 +827,7 @@ export function createLocalSqlRouter(): Router {
         items: itemRows.map(mapItemRow),
         customFieldDefs: fieldRows.map(mapCustomFieldRow),
         loans: loanRows.map(mapLoanRow),
+        sales: saleRows.map(mapSaleRow),
         users: memberRows.map(mapUserRow),
         engine: storageManager.getStatus().activeEngine,
       });
@@ -1261,6 +1303,37 @@ export function createLocalSqlRouter(): Router {
       });
     } catch {
       res.status(500).json({ error: 'Unable to load valuation history.' });
+    }
+  });
+
+  router.get('/local/valuation-history', requireLocalAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const db = await storageManager.getAdapter();
+      const rows = await db.all<{
+        id: string;
+        item_id: string;
+        value: number;
+        source: string;
+        recorded_at: string;
+      }>(
+        `SELECT id, item_id, value, source, recorded_at
+         FROM item_valuation_history
+         WHERE family_id = ?
+         ORDER BY recorded_at ASC
+         LIMIT 10000`,
+        [req.localUser!.familyId]
+      );
+      res.json({
+        history: rows.map((r) => ({
+          id: String(r.id),
+          itemId: String(r.item_id),
+          value: Number(r.value || 0),
+          source: String(r.source || 'Manual Edit'),
+          recordedAt: String(r.recorded_at || ''),
+        })),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load portfolio valuation history.' });
     }
   });
 
@@ -1740,6 +1813,209 @@ export function createLocalSqlRouter(): Router {
       res.json({ ok: true, returnedDate });
     } catch {
       res.status(500).json({ error: 'Unable to mark loan returned.' });
+    }
+  });
+
+  // ---- Sales (Single Items & Lots) ----
+  router.post('/local/sales', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const rawItemIds: unknown[] = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+    const itemIds = Array.from(
+      new Set(
+        rawItemIds
+          .map((x) => cleanId(x))
+          .filter((id): id is string => Boolean(id))
+      )
+    ).slice(0, 500);
+
+    if (itemIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one valid item to sell.' });
+      return;
+    }
+
+    const rawSalePrice = Number(req.body?.salePrice);
+    if (!Number.isFinite(rawSalePrice) || rawSalePrice < 0 || rawSalePrice > 100_000_000) {
+      res.status(400).json({ error: 'Sale price must be a non-negative amount.' });
+      return;
+    }
+
+    const salePrice = cleanNum(rawSalePrice, 0, 100_000_000, 0);
+    const fees = cleanNum(req.body?.fees, 0, 100_000_000, 0);
+    const shippingCost = cleanNum(req.body?.shippingCost, 0, 100_000_000, 0);
+    const netProceeds = Math.round((salePrice - fees - shippingCost) * 100) / 100;
+
+    const now = new Date().toISOString();
+    const rawDate = cleanStr(req.body?.saleDate, 10);
+    const saleDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : now.slice(0, 10);
+    const buyer = cleanStr(req.body?.buyer, 120);
+    const platform = cleanStr(req.body?.platform, 80);
+    const notes = cleanStr(req.body?.notes, 2000);
+    const requestedTitle = cleanStr(req.body?.lotTitle, 240);
+
+    const familyId = req.localUser!.familyId;
+    const ownerId = req.localUser!.uid;
+
+    try {
+      const db = await storageManager.getAdapter();
+      const placeholders = itemIds.map(() => '?').join(', ');
+      const itemRows = await db.all<Record<string, unknown>>(
+        `SELECT id, collection_type, title, subtitle, creator, barcode, format,
+                item_condition, quantity, purchase_price, current_value, cover_url
+         FROM items
+         WHERE family_id = ? AND id IN (${placeholders})`,
+        [familyId, ...itemIds]
+      );
+
+      if (itemRows.length !== itemIds.length) {
+        res.status(404).json({ error: 'One or more selected items were not found in your collection.' });
+        return;
+      }
+
+      const roundMoney = (v: number) => Math.round(v * 100) / 100;
+      const valueWeights = itemRows.map(
+        (r) => Math.max(0, Number(r.current_value || 0)) * Math.max(1, Math.round(Number(r.quantity || 1)))
+      );
+      const valueSum = valueWeights.reduce((s, w) => s + w, 0);
+      const costWeights = itemRows.map(
+        (r) => Math.max(0, Number(r.purchase_price || 0)) * Math.max(1, Math.round(Number(r.quantity || 1)))
+      );
+      const costSum = costWeights.reduce((s, w) => s + w, 0);
+      const weights = valueSum > 0 ? valueWeights : costSum > 0 ? costWeights : itemRows.map(() => 1);
+      const weightSum = weights.reduce((s, w) => s + w, 0) || itemRows.length;
+
+      let assigned = 0;
+      const snapshots = itemRows.map((row, idx) => {
+        let allocatedSalePrice: number;
+        if (itemRows.length === 1) {
+          allocatedSalePrice = salePrice;
+        } else if (idx === itemRows.length - 1) {
+          allocatedSalePrice = Math.max(0, roundMoney(salePrice - assigned));
+        } else {
+          allocatedSalePrice = roundMoney((salePrice * weights[idx]) / weightSum);
+          assigned += allocatedSalePrice;
+        }
+        const qty = Math.max(1, Math.round(Number(row.quantity || 1)));
+        return {
+          id: makeServerId('sitem'),
+          itemId: String(row.id),
+          collectionType: String(row.collection_type || 'books'),
+          title: cleanStr(row.title, 240) || 'Untitled Item',
+          subtitle: cleanStr(row.subtitle, 240),
+          creator: cleanStr(row.creator, 240),
+          barcode: cleanStr(row.barcode, 64),
+          format: cleanStr(row.format, 120),
+          condition: cleanStr(row.item_condition, 40) || 'near_mint',
+          quantity: qty,
+          purchasePrice: Math.max(0, roundMoney(Number(row.purchase_price || 0))),
+          estimatedValue: Math.max(0, roundMoney(Number(row.current_value || 0))),
+          coverUrl: cleanCoverUrl(row.cover_url),
+          allocatedSalePrice,
+        };
+      });
+
+      const totalCostBasis = roundMoney(
+        snapshots.reduce((sum, s) => sum + s.purchasePrice * s.quantity, 0)
+      );
+      const profit = roundMoney(netProceeds - totalCostBasis);
+      const saleType = snapshots.length > 1 ? 'lot' : 'single';
+
+      let lotTitle = requestedTitle;
+      if (!lotTitle) {
+        if (snapshots.length === 1) {
+          lotTitle = snapshots[0].title;
+        } else {
+          const typeLabels: Record<string, string> = {
+            books: 'Books',
+            movies: 'Movies',
+            comics: 'Comics',
+            cards: 'Trading Cards',
+            music: 'Music',
+            games: 'Video Games',
+          };
+          const types = new Set(snapshots.map((s) => s.collectionType));
+          lotTitle =
+            types.size === 1
+              ? `${snapshots.length}-Item ${typeLabels[snapshots[0].collectionType] || 'Collection'} Lot`
+              : `${snapshots.length}-Item Mixed Lot`;
+        }
+      }
+
+      const saleId = makeServerId('sale');
+      await db.run(
+        `INSERT INTO sales (
+          id, family_id, owner_id, sale_type, lot_title,
+          sale_price, fees, shipping_cost, net_proceeds,
+          total_cost_basis, profit, sale_date, buyer, platform,
+          notes, items_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          saleId,
+          familyId,
+          ownerId,
+          saleType,
+          lotTitle,
+          salePrice,
+          fees,
+          shippingCost,
+          netProceeds,
+          totalCostBasis,
+          profit,
+          saleDate,
+          buyer,
+          platform,
+          notes,
+          JSON.stringify(snapshots),
+          now,
+          now,
+        ]
+      );
+
+      // Remove sold item(s) and their active/past metadata from the live collection.
+      await db.run(
+        `DELETE FROM item_valuation_history WHERE family_id = ? AND item_id IN (${placeholders})`,
+        [familyId, ...itemIds]
+      );
+      await db.run(`DELETE FROM loans WHERE family_id = ? AND item_id IN (${placeholders})`, [
+        familyId,
+        ...itemIds,
+      ]);
+      await db.run(`DELETE FROM items WHERE family_id = ? AND id IN (${placeholders})`, [
+        familyId,
+        ...itemIds,
+      ]);
+
+      const saleRow = await db.get<Record<string, unknown>>(
+        'SELECT * FROM sales WHERE id = ? AND family_id = ?',
+        [saleId, familyId]
+      );
+      res.status(201).json({ sale: mapSaleRow(saleRow!), removedItemIds: itemIds });
+    } catch {
+      res.status(500).json({ error: 'Unable to record sale.' });
+    }
+  });
+
+  router.delete('/local/sales/:id', requireLocalAuth, requireEditor, async (req: AuthedRequest, res: Response) => {
+    const saleId = cleanId(req.params.id);
+    if (!saleId) {
+      res.status(400).json({ error: 'Invalid sale ID.' });
+      return;
+    }
+    try {
+      const db = await storageManager.getAdapter();
+      const existing = await db.get<{ id: string }>(
+        'SELECT id FROM sales WHERE id = ? AND family_id = ?',
+        [saleId, req.localUser!.familyId]
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'Sale record not found.' });
+        return;
+      }
+      await db.run('DELETE FROM sales WHERE id = ? AND family_id = ?', [
+        saleId,
+        req.localUser!.familyId,
+      ]);
+      res.json({ ok: true, id: saleId });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete sale record.' });
     }
   });
 

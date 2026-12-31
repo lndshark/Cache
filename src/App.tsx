@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  BadgeDollarSign,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -33,6 +34,7 @@ import {
   FamilyRole,
   LoanRecord,
   MetadataCandidate,
+  SaleRecord,
   UserProfile,
   ValuationHistoryEntry,
   ViewLayout,
@@ -44,10 +46,12 @@ import {
   bulkImportLocalSqlItems,
   changeOwnPassword,
   createLocalSqlLoan,
+  createLocalSqlSale,
   createLocalUser,
   deleteLocalSqlCollection,
   deleteLocalSqlCustomField,
   deleteLocalSqlItem,
+  deleteLocalSqlSale,
   deleteLocalUser,
   fetchLocalItemValuationHistory,
   fetchLocalVault,
@@ -96,6 +100,9 @@ import { BatchAddModal } from './components/BatchAddModal';
 import { ItemFormModal } from './components/ItemFormModal';
 import { ItemDetailDrawer } from './components/ItemDetailDrawer';
 import { LoansView } from './components/LoansView';
+import { SalesView } from './components/SalesView';
+import { SellItemsModal, SellSubmissionPayload } from './components/SellItemsModal';
+import { buildSaleRecord } from './lib/sales';
 import { ReportsView } from './components/ReportsView';
 import { LocalUsersView } from './components/LocalUsersView';
 import { DatabaseConfigPanel } from './components/DatabaseConfigPanel';
@@ -123,6 +130,7 @@ const COLLECTION_NAV: { id: AppSection; label: string; icon: typeof BookOpen }[]
 const MGMT_NAV: { id: AppSection; label: string; icon: typeof Users }[] = [
   { id: 'wishlist', label: 'Wishlist', icon: Heart },
   { id: 'loans', label: 'Loans', icon: ArrowLeftRight },
+  { id: 'sales', label: 'Sales', icon: BadgeDollarSign },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'family', label: 'Users & Family', icon: Users },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -147,6 +155,7 @@ export default function App() {
   const [matchedExistingOnOpen, setMatchedExistingOnOpen] = useState(false);
   const [customFieldDefs, setCustomFieldDefs] = useState<CustomFieldDef[]>([]);
   const [loans, setLoans] = useState<LoanRecord[]>([]);
+  const [sales, setSales] = useState<SaleRecord[]>([]);
 
   const [activeSection, setActiveSection] = useState<AppSection>('all');
   const [viewLayout, setViewLayout] = useState<ViewLayout>('grid');
@@ -154,6 +163,7 @@ export default function App() {
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const [batchAddOpen, setBatchAddOpen] = useState(false);
+  const [sellModalItems, setSellModalItems] = useState<CollectionItem[] | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Partial<CollectionItem> | null>(null);
   const [selectedItem, setSelectedItem] = useState<CollectionItem | null>(null);
@@ -185,6 +195,10 @@ export default function App() {
     key: string;
     fromWishlist: boolean;
   } | null>(null);
+  const [incomingTagNav, setIncomingTagNav] = useState<{
+    id: number;
+    tag: string;
+  } | null>(null);
   const [checklistRevision, setChecklistRevision] = useState(0);
   const [checklistNotice, setChecklistNotice] = useState('');
 
@@ -201,6 +215,7 @@ export default function App() {
     setItems(data.items);
     setCustomFieldDefs(data.customFieldDefs);
     setLoans(data.loans);
+    setSales(data.sales || []);
     setSqlUsers(data.users);
     setSqlEngine(data.engine);
   }, []);
@@ -367,6 +382,7 @@ export default function App() {
           items,
           customFieldDefs,
           loans,
+          sales,
           profile,
           savedAt: nowIso,
         },
@@ -377,7 +393,7 @@ export default function App() {
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [items, customFieldDefs, loans, profile, cacheScope, activeFamilyId, runtimeMode, authReady, sessionPassphrase]);
+  }, [items, customFieldDefs, loans, sales, profile, cacheScope, activeFamilyId, runtimeMode, authReady, sessionPassphrase]);
 
   const enterBrowserOfflineMode = useCallback(async () => {
     setRuntimeMode('browser');
@@ -386,12 +402,14 @@ export default function App() {
       setItems(cached.items || []);
       setCustomFieldDefs(cached.customFieldDefs || []);
       setLoans(cached.loans || []);
+      setSales(cached.sales || []);
       setProfile(cached.profile);
       setLastBackupAt(cached.savedAt);
     } else {
       setItems([]);
       setCustomFieldDefs([]);
       setLoans([]);
+      setSales([]);
       setProfile({
         uid: LOCAL_UID,
         displayName: 'Local Collector',
@@ -448,6 +466,7 @@ export default function App() {
     setItems([]);
     setCustomFieldDefs([]);
     setLoans([]);
+    setSales([]);
     setSqlUsers([]);
     setActiveSection('all');
     const s = await fetchStorageStatus().catch(() => null);
@@ -738,6 +757,58 @@ export default function App() {
     }
   };
 
+  const handleRecordSale = async (payload: SellSubmissionPayload) => {
+    const chosenItems = items.filter((item) => payload.itemIds.includes(item.id));
+    if (chosenItems.length === 0) {
+      throw new Error('Selected items are no longer in your collection.');
+    }
+
+    let createdSale: SaleRecord;
+    let removedIds: string[];
+
+    if (isSqlMode) {
+      const res = await createLocalSqlSale(payload);
+      createdSale = res.sale;
+      removedIds = res.removedItemIds;
+    } else {
+      createdSale = buildSaleRecord({
+        items: chosenItems,
+        familyId: activeFamilyId,
+        ownerId: activeUid,
+        lotTitle: payload.lotTitle,
+        salePrice: payload.salePrice,
+        fees: payload.fees,
+        shippingCost: payload.shippingCost,
+        saleDate: payload.saleDate,
+        buyer: payload.buyer,
+        platform: payload.platform,
+        notes: payload.notes,
+      });
+      removedIds = chosenItems.map((i) => i.id);
+      deleteLocalValuationHistory(removedIds);
+    }
+
+    const removedSet = new Set(removedIds);
+    setSales((prev) => [createdSale, ...prev]);
+    setItems((prev) => prev.filter((item) => !removedSet.has(item.id)));
+    setLoans((prev) => prev.filter((loan) => !removedSet.has(loan.itemId)));
+    if (selectedItem && removedSet.has(selectedItem.id)) {
+      setSelectedItem(null);
+    }
+    setChecklistNotice(
+      createdSale.saleType === 'lot'
+        ? `Sold lot "${createdSale.lotTitle}" (${createdSale.items.length} items) and moved record to Sales.`
+        : `Sold "${createdSale.lotTitle}" and moved record to Sales.`
+    );
+  };
+
+  const handleDeleteSale = async (saleId: string) => {
+    if (isSqlMode) {
+      await deleteLocalSqlSale(saleId);
+    }
+    setSales((prev) => prev.filter((s) => s.id !== saleId));
+  };
+
   const handleUpdatePreferences = async (updates: {
     displayName?: string;
     currency?: CurrencyCode;
@@ -787,6 +858,7 @@ export default function App() {
           items,
           customFieldDefs,
           loans,
+          sales,
           profile: nextProfile,
           savedAt: nowIso,
         },
@@ -806,6 +878,7 @@ export default function App() {
         items,
         customFieldDefs,
         loans,
+        sales,
         profile,
         savedAt: nowIso,
       },
@@ -964,12 +1037,21 @@ export default function App() {
       games: 0,
       wishlist: visibleItems.filter((i) => i.status === 'wishlist').length,
       loans: loans.filter((l) => l.status === 'active').length,
+      sales: sales.length,
     };
     visibleItems.forEach((i) => {
       counts[i.collectionType] = (counts[i.collectionType] || 0) + 1;
     });
     return counts;
-  }, [visibleItems, loans]);
+  }, [visibleItems, loans, sales]);
+
+  const existingSalePlatforms = useMemo(
+    () =>
+      Array.from(
+        new Set(sales.map((s) => s.platform?.trim() || '').filter(Boolean))
+      ),
+    [sales]
+  );
 
   const currentCollectionType: CollectionType =
     (activeSection === 'books' ||
@@ -986,6 +1068,7 @@ export default function App() {
     if (activeSection === 'all') return 'All Collections';
     if (activeSection === 'wishlist') return 'Wishlist';
     if (activeSection === 'loans') return 'Loans';
+    if (activeSection === 'sales') return 'Sales';
     if (activeSection === 'reports') return 'Reports';
     if (activeSection === 'family') return isSqlMode ? 'Users & Family' : 'Family Sharing';
     if (activeSection === 'settings') return 'Settings';
@@ -1115,6 +1198,11 @@ export default function App() {
                 {id === 'loans' && collectionCounts.loans > 0 && (
                   <span className="font-mono tabular-nums text-xs text-[#D99B26]">
                     {collectionCounts.loans}
+                  </span>
+                )}
+                {id === 'sales' && collectionCounts.sales > 0 && (
+                  <span className="font-mono tabular-nums text-xs text-[#98A2B3]">
+                    {collectionCounts.sales}
                   </span>
                 )}
               </button>
@@ -1259,11 +1347,20 @@ export default function App() {
               onCreateLoan={handleCreateLoan}
               onReturnLoan={handleReturnLoanRecord}
             />
+          ) : activeSection === 'sales' ? (
+            <SalesView
+              sales={sales}
+              currency={activeCurrency}
+              canEdit={canEdit}
+              onStartSale={() => setSellModalItems([])}
+              onDeleteSale={handleDeleteSale}
+            />
           ) : activeSection === 'reports' ? (
             <ReportsView
               items={visibleItems}
               enabledCollections={enabledCollections}
               currency={activeCurrency}
+              isSqlMode={isSqlMode}
               onExportCsv={() => exportItemsToCsv(items)}
               onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
@@ -1387,6 +1484,7 @@ export default function App() {
               onOpenBatchAdd={() => setBatchAddOpen(true)}
               onLoadSamples={handleLoadSamples}
               onBulkDeleteItems={handleBulkDeleteItems}
+              onSellItems={(chosen) => setSellModalItems(chosen)}
               onClearCollection={handleClearCollection}
               checklistRevision={checklistRevision}
               incomingTcdbChecklist={incomingTcdbChecklist}
@@ -1395,6 +1493,8 @@ export default function App() {
               onConsumedSeriesNav={() => setIncomingSeriesNav(null)}
               incomingMusicNav={incomingMusicNav}
               onConsumedMusicNav={() => setIncomingMusicNav(null)}
+              incomingTagNav={incomingTagNav}
+              onConsumedTagNav={() => setIncomingTagNav(null)}
             />
           )}
         </main>
@@ -1491,6 +1591,7 @@ export default function App() {
         encryptionPassphrase={sessionPassphrase || undefined}
         valuationHistory={selectedItemHistory}
         valuationHistoryLoading={selectedItemHistoryLoading}
+        loans={loans}
         onClose={() => setSelectedItem(null)}
         onEdit={(item) => {
           setSelectedItem(null);
@@ -1498,6 +1599,7 @@ export default function App() {
           setFormOpen(true);
         }}
         onDelete={handleDeleteItem}
+        onSellItem={(item) => setSellModalItems([item])}
         onLoanItem={handleCreateLoan}
         onReturnLoan={handleReturnByItem}
         onSyncSave={(updated, valuationSource) => handleSaveItem(updated, false, valuationSource)}
@@ -1522,6 +1624,24 @@ export default function App() {
             fromWishlist,
           });
         }}
+        onOpenTag={(tag, collectionType, fromWishlist) => {
+          setSelectedItem(null);
+          setActiveSection(fromWishlist ? 'wishlist' : collectionType);
+          setIncomingTagNav({
+            id: Date.now(),
+            tag,
+          });
+        }}
+      />
+
+      <SellItemsModal
+        open={sellModalItems !== null}
+        initialItems={sellModalItems || []}
+        allItems={items.filter((i) => i.status !== 'wishlist')}
+        existingPlatforms={existingSalePlatforms}
+        currency={activeCurrency}
+        onClose={() => setSellModalItems(null)}
+        onConfirmSale={handleRecordSale}
       />
     </div>
     </MetadataSyncProvider>

@@ -31,6 +31,7 @@ export type AppSection =
   | 'games'
   | 'wishlist'
   | 'loans'
+  | 'sales'
   | 'reports'
   | 'family'
   | 'settings';
@@ -96,6 +97,44 @@ export interface LoanRecord {
   returnedDate?: string;
   status: 'active' | 'returned';
   notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaleItemSnapshot {
+  id: string;
+  itemId: string;
+  collectionType: CollectionType;
+  title: string;
+  subtitle?: string;
+  creator?: string;
+  barcode?: string;
+  format?: string;
+  condition: ConditionGrade;
+  quantity: number;
+  purchasePrice: number;
+  estimatedValue: number;
+  coverUrl?: string;
+  allocatedSalePrice: number;
+}
+
+export interface SaleRecord {
+  id: string;
+  familyId: string;
+  ownerId: string;
+  saleType: 'single' | 'lot';
+  lotTitle: string;
+  salePrice: number;
+  fees: number;
+  shippingCost: number;
+  netProceeds: number;
+  totalCostBasis: number;
+  profit: number;
+  saleDate: string;
+  buyer?: string;
+  platform?: string;
+  notes?: string;
+  items: SaleItemSnapshot[];
   createdAt?: string;
   updatedAt?: string;
 }

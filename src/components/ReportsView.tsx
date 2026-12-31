@@ -21,11 +21,13 @@ import {
   formatMoney,
 } from '../types';
 import { AppreciationChart } from './AppreciationChart';
+import { PortfolioValuationTrendChart } from './PortfolioValuationTrendChart';
 
 interface ReportsViewProps {
   items: CollectionItem[];
   enabledCollections?: CollectionType[];
   currency: CurrencyCode;
+  isSqlMode?: boolean;
   onExportCsv: () => void;
   onExportCollectionClzCsv?: (type: CollectionType) => void;
   onExportJson: () => void;
@@ -35,6 +37,7 @@ export function ReportsView({
   items,
   enabledCollections = ALL_COLLECTION_TYPES,
   currency,
+  isSqlMode = false,
   onExportCsv,
   onExportCollectionClzCsv,
   onExportJson,
@@ -203,6 +206,14 @@ export function ReportsView({
           </p>
         </div>
       </div>
+
+      {/* Historical Portfolio Valuation Trend */}
+      <PortfolioValuationTrendChart
+        items={items}
+        enabledCollections={enabledCollections}
+        currency={currency}
+        isSqlMode={isSqlMode}
+      />
 
       {/* Price Appreciation Over Time */}
       <AppreciationChart items={items} currency={currency} />

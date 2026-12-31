@@ -54,7 +54,9 @@ import {
 } from '../lib/cardImport';
 import { findMatchingVaultCard } from '../lib/checklistMatch';
 import { getAutocompleteOptions, getUserStorageLocations } from '../lib/autocompleteOptions';
+import { dedupeTags, getVaultTagStats } from '../lib/tags';
 import { AutocompleteInput } from './AutocompleteInput';
+import { TagPicker } from './TagPicker';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
@@ -135,7 +137,7 @@ export function ItemFormModal({
   const [rating, setRating] = useState('0');
   const [quantity, setQuantity] = useState('1');
   const [coverUrl, setCoverUrl] = useState('');
-  const [tagsInput, setTagsInput] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [privateNote, setPrivateNote] = useState('');
   const [metadataSource, setMetadataSource] = useState('');
@@ -198,6 +200,10 @@ export function ItemFormModal({
     () => getUserStorageLocations(existingItems),
     [existingItems]
   );
+  const availableVaultTags = useMemo(
+    () => getVaultTagStats(existingItems),
+    [existingItems]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -220,7 +226,7 @@ export function ItemFormModal({
     setRating(String(initialItem?.rating ?? 0));
     setQuantity(String(initialItem?.quantity ?? 1));
     setCoverUrl(initialItem?.coverUrl || '');
-    setTagsInput((initialItem?.tags || []).join(', '));
+    setTags(dedupeTags(initialItem?.tags || []));
     setNotes(initialItem?.notes || '');
     setMetadataSource(initialItem?.metadataSource || '');
     setCustomFields({ ...(initialItem?.customFields || {}) });
@@ -464,7 +470,7 @@ export function ItemFormModal({
         setQuantity((prev) => (Number(prev) > 1 ? prev : String(matched!.quantity ?? 1)));
         setCondition(matched.condition || 'near_mint');
         setStatus(matched.status || 'owned');
-        setTagsInput((prev) => (prev.trim() ? prev : (matched!.tags || []).join(', ')));
+        setTags((prev) => (prev.length > 0 ? prev : dedupeTags(matched!.tags || [])));
         setNotes((prev) => (prev.trim() ? prev : matched!.notes || ''));
         setCoverUrl((prev) => (prev.trim() ? prev : matched!.coverUrl || ''));
         const matchedBack =
@@ -973,11 +979,7 @@ export function ItemFormModal({
         encryptedPrivateNotes = await encryptString(privateNote.trim(), encryptionPassphrase);
       }
 
-      const tags = tagsInput
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .slice(0, 10);
+      const cleanTagsList = dedupeTags(tags);
 
       const item: CollectionItem = {
         id: effectiveExisting?.id || makeSafeId('item'),
@@ -1002,7 +1004,7 @@ export function ItemFormModal({
         quantity: Math.max(1, Math.round(Number(quantity) || 1)),
         coverUrl: coverUrl.trim(),
         notes: notes.trim(),
-        tags,
+        tags: cleanTagsList,
         customFields: nextCustomFields,
         loanedTo: isNew ? '' : effectiveExisting?.loanedTo || '',
         loanDate: isNew ? '' : effectiveExisting?.loanDate || '',
@@ -2025,18 +2027,11 @@ export function ItemFormModal({
 
         {/* Tags & Notes */}
         <div className="space-y-4 pt-4 border-t border-[#252B36]">
-          <div>
-            <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
-              Tags (comma separated, max 10)
-            </label>
-            <input
-              type="text"
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              placeholder="classic, signed, steelbook"
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
-            />
-          </div>
+          <TagPicker
+            tags={tags}
+            onChange={setTags}
+            availableTags={availableVaultTags}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

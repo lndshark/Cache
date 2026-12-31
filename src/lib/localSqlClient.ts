@@ -4,6 +4,7 @@ import {
   CustomFieldDef,
   FamilyRole,
   LoanRecord,
+  SaleRecord,
   ValuationHistoryEntry,
 } from '../types';
 
@@ -175,6 +176,7 @@ export async function fetchLocalVault(): Promise<{
   items: CollectionItem[];
   customFieldDefs: CustomFieldDef[];
   loans: LoanRecord[];
+  sales?: SaleRecord[];
   users: LocalAccount[];
   engine: SqlEngine;
 }> {
@@ -247,6 +249,13 @@ export async function fetchLocalItemValuationHistory(
 ): Promise<ValuationHistoryEntry[]> {
   const res = await apiJson<{ history: ValuationHistoryEntry[] }>(
     `/api/local/items/${encodeURIComponent(itemId)}/valuation-history`
+  );
+  return Array.isArray(res?.history) ? res.history : [];
+}
+
+export async function fetchLocalPortfolioValuationHistory(): Promise<ValuationHistoryEntry[]> {
+  const res = await apiJson<{ history: ValuationHistoryEntry[] }>(
+    '/api/local/valuation-history'
   );
   return Array.isArray(res?.history) ? res.history : [];
 }
@@ -348,6 +357,29 @@ export async function createLocalSqlLoan(payload: {
 export async function returnLocalSqlLoan(loanId: string): Promise<{ returnedDate: string }> {
   return apiJson(`/api/local/loans/${encodeURIComponent(loanId)}/return`, {
     method: 'POST',
+  });
+}
+
+export async function createLocalSqlSale(payload: {
+  itemIds: string[];
+  lotTitle?: string;
+  salePrice: number;
+  fees?: number;
+  shippingCost?: number;
+  saleDate: string;
+  buyer?: string;
+  platform?: string;
+  notes?: string;
+}): Promise<{ sale: SaleRecord; removedItemIds: string[] }> {
+  return apiJson('/api/local/sales', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteLocalSqlSale(saleId: string): Promise<void> {
+  await apiJson(`/api/local/sales/${encodeURIComponent(saleId)}`, {
+    method: 'DELETE',
   });
 }
 

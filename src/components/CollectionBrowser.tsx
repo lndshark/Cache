@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
+  BadgeDollarSign,
   Building2,
   Check,
   CheckSquare,
@@ -44,6 +45,7 @@ import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from '.
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
+import { getVaultTagStats, itemMatchesTagKeys, normalizeTagKey } from '../lib/tags';
 import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { GameGroupMode, GamesGroupedView } from './GamesGroupedView';
 import { MusicGroupMode, MusicGroupedView } from './MusicGroupedView';
@@ -73,6 +75,7 @@ interface CollectionBrowserProps {
   onOpenBatchAdd?: () => void;
   onLoadSamples: () => void;
   onBulkDeleteItems?: (ids: string[]) => Promise<void>;
+  onSellItems?: (items: CollectionItem[]) => void;
   onClearCollection?: (scope: 'all' | CollectionType, includeCustomFields: boolean) => Promise<void>;
   checklistRevision?: number;
   incomingTcdbChecklist?: { id: number; checklist: ImportedChecklistData } | null;
@@ -92,6 +95,11 @@ interface CollectionBrowserProps {
     fromWishlist?: boolean;
   } | null;
   onConsumedMusicNav?: () => void;
+  incomingTagNav?: {
+    id: number;
+    tag: string;
+  } | null;
+  onConsumedTagNav?: () => void;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -117,6 +125,7 @@ export function CollectionBrowser({
   onOpenBatchAdd,
   onLoadSamples,
   onBulkDeleteItems,
+  onSellItems,
   onClearCollection,
   checklistRevision = 0,
   incomingTcdbChecklist,
@@ -125,12 +134,16 @@ export function CollectionBrowser({
   onConsumedSeriesNav,
   incomingMusicNav,
   onConsumedMusicNav,
+  incomingTagNav,
+  onConsumedTagNav,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | CollectionType>('all');
   const [conditionFilter, setConditionFilter] = useState<'all' | ConditionGrade>('all');
   const [locationFilter, setLocationFilter] = useState('all');
+  const [selectedTagKeys, setSelectedTagKeys] = useState<string[]>([]);
+  const [showAllTags, setShowAllTags] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
@@ -175,6 +188,8 @@ export function CollectionBrowser({
     // Exit selection mode and clear picks when switching collection/wishlist tabs
     setSelectMode(false);
     setSelectedIds(new Set());
+    setSelectedTagKeys([]);
+    setShowAllTags(false);
     if (activeCollection !== 'comics' || wishlistOnly) {
       setComicGroupMode('none');
     }
@@ -252,6 +267,24 @@ export function CollectionBrowser({
   }, [incomingMusicNav, activeCollection, wishlistOnly, onConsumedMusicNav]);
 
   useEffect(() => {
+    if (!incomingTagNav) return;
+    const key = normalizeTagKey(incomingTagNav.tag);
+    if (key) {
+      setSearch('');
+      setConditionFilter('all');
+      setLocationFilter('all');
+      setSelectedTagKeys([key]);
+      setComicGroupMode('none');
+      setCardGroupMode('none');
+      setGameGroupMode('none');
+      setMusicGroupMode('none');
+      setSeriesGroupMode('none');
+      setVisibleCount(PAGE_SIZE);
+    }
+    onConsumedTagNav?.();
+  }, [incomingTagNav, onConsumedTagNav]);
+
+  useEffect(() => {
     if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
       setTypeFilter('all');
     }
@@ -308,6 +341,15 @@ export function CollectionBrowser({
     return Array.from(set).sort();
   }, [scopedItems]);
 
+  const availableTags = useMemo(() => getVaultTagStats(scopedItems), [scopedItems]);
+
+  const toggleTagKey = (key: string) => {
+    setSelectedTagKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+    setVisibleCount(PAGE_SIZE);
+  };
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = scopedItems.filter((item) => {
@@ -326,6 +368,7 @@ export function CollectionBrowser({
       }
       if (conditionFilter !== 'all' && item.condition !== conditionFilter) return false;
       if (locationFilter !== 'all' && item.location !== locationFilter) return false;
+      if (!itemMatchesTagKeys(item, selectedTagKeys)) return false;
       if (q) {
         const hay = [
           item.title,
@@ -356,7 +399,7 @@ export function CollectionBrowser({
       if (sortBy === 'rating_desc') return b.rating - a.rating;
       return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
     });
-  }, [scopedItems, search, statusFilter, conditionFilter, locationFilter, sortBy]);
+  }, [scopedItems, search, statusFilter, conditionFilter, locationFilter, selectedTagKeys, sortBy]);
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
@@ -1059,6 +1102,86 @@ export function CollectionBrowser({
         </div>
       </div>
 
+      {/* Filterable Tag Pills */}
+      {(availableTags.length > 0 || selectedTagKeys.length > 0) && !isCardChecklists && (
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Filter by tag"
+        >
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#667085] mr-1 shrink-0">
+            <Tag className="w-3 h-3 text-[#D99B26]" />
+            Tags
+          </span>
+          {(() => {
+            const DEFAULT_VISIBLE = 14;
+            const visibleTags = showAllTags
+              ? availableTags
+              : availableTags.filter(
+                  (t, idx) => idx < DEFAULT_VISIBLE || selectedTagKeys.includes(t.key)
+                );
+            const hiddenCount = Math.max(0, availableTags.length - visibleTags.length);
+            return (
+              <>
+                {visibleTags.map((entry) => {
+                  const active = selectedTagKeys.includes(entry.key);
+                  return (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleTagKey(entry.key)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#D99B26]/15 border-[#D99B26] text-[#E6AC3C]'
+                          : 'bg-[#151920] border-[#252B36] text-[#98A2B3] hover:text-[#F1F3F5] hover:border-[#3A4352]'
+                      }`}
+                    >
+                      <span>{entry.tag}</span>
+                      <span
+                        className={`font-mono tabular-nums text-[10px] ${
+                          active ? 'text-[#E6AC3C]/80' : 'text-[#667085]'
+                        }`}
+                      >
+                        {entry.count}
+                      </span>
+                    </button>
+                  );
+                })}
+                {hiddenCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTags(true)}
+                    className="px-2.5 py-1 rounded-full text-xs text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                  >
+                    +{hiddenCount} more
+                  </button>
+                )}
+                {showAllTags && availableTags.length > DEFAULT_VISIBLE && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTags(false)}
+                    className="px-2.5 py-1 rounded-full text-xs text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                  >
+                    Show less
+                  </button>
+                )}
+                {selectedTagKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTagKeys([])}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    Clear tags
+                  </button>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
+
       {/* Multi-Select Bulk Action Bar */}
       {selectMode && canEdit && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#151920] border border-[#D99B26]/50 px-4 py-3">
@@ -1091,7 +1214,35 @@ export function CollectionBrowser({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onSellItems && !wishlistOnly && (
+              <button
+                type="button"
+                disabled={
+                  selectedIds.size === 0 ||
+                  !items.some((item) => selectedIds.has(item.id) && item.status !== 'wishlist')
+                }
+                onClick={() => {
+                  const chosen = items.filter(
+                    (item) => selectedIds.has(item.id) && item.status !== 'wishlist'
+                  );
+                  if (chosen.length === 0) return;
+                  onSellItems(chosen);
+                  exitSelectMode();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D99B26] text-[#0D0F12] text-xs font-semibold hover:bg-[#E6AC3C] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <BadgeDollarSign className="w-3.5 h-3.5" />
+                {(() => {
+                  const sellableCount = items.filter(
+                    (item) => selectedIds.has(item.id) && item.status !== 'wishlist'
+                  ).length;
+                  return sellableCount > 1
+                    ? `Sell Lot (${sellableCount.toLocaleString()})`
+                    : `Sell (${sellableCount.toLocaleString()})`;
+                })()}
+              </button>
+            )}
             <button
               type="button"
               disabled={selectedIds.size === 0}
