@@ -174,6 +174,7 @@ export default function App() {
     collectionType: CollectionType;
     series: string;
     fromWishlist: boolean;
+    mode?: 'series' | 'genre';
   } | null>(null);
   const [incomingMusicNav, setIncomingMusicNav] = useState<{
     id: number;
@@ -1467,7 +1468,7 @@ export default function App() {
         onLoanItem={handleCreateLoan}
         onReturnLoan={handleReturnByItem}
         onSyncSave={(updated, valuationSource) => handleSaveItem(updated, false, valuationSource)}
-        onOpenSeries={(collectionType, series, fromWishlist) => {
+        onOpenSeries={(collectionType, series, fromWishlist, mode) => {
           setSelectedItem(null);
           setActiveSection(collectionType);
           setIncomingSeriesNav({
@@ -1475,6 +1476,7 @@ export default function App() {
             collectionType,
             series,
             fromWishlist,
+            mode,
           });
         }}
         onOpenMusicGroup={(mode, key, fromWishlist) => {

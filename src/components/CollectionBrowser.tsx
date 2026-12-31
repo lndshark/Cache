@@ -80,6 +80,7 @@ interface CollectionBrowserProps {
     collectionType: CollectionType;
     series: string;
     fromWishlist?: boolean;
+    mode?: 'series' | 'genre';
   } | null;
   onConsumedSeriesNav?: () => void;
   incomingMusicNav?: {
@@ -132,7 +133,7 @@ export function CollectionBrowser({
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
   const [musicGroupMode, setMusicGroupMode] = useState<MusicGroupMode>('none');
-  const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series'>('none');
+  const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series' | 'genre'>('none');
   const [pendingGroupRequest, setPendingGroupRequest] = useState<{
     id: number;
     collectionType: CollectionType;
@@ -159,7 +160,7 @@ export function CollectionBrowser({
   const isMusicGrouped = showMusicGrouping && musicGroupMode !== 'none';
   const showBookMovieGrouping =
     (activeCollection === 'books' || activeCollection === 'movies') && !wishlistOnly;
-  const isBookMovieGrouped = showBookMovieGrouping && seriesGroupMode === 'series';
+  const isBookMovieGrouped = showBookMovieGrouping && seriesGroupMode !== 'none';
   const isAnyGroupedView =
     isComicsGrouped || isCardsGrouped || isGamesGrouped || isMusicGrouped || isBookMovieGrouped;
 
@@ -184,6 +185,8 @@ export function CollectionBrowser({
       setMusicGroupMode('none');
     }
     if ((activeCollection !== 'books' && activeCollection !== 'movies') || wishlistOnly) {
+      setSeriesGroupMode('none');
+    } else if (activeCollection === 'books' && seriesGroupMode === 'genre') {
       setSeriesGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
@@ -217,7 +220,7 @@ export function CollectionBrowser({
     } else if (col === 'comics') {
       setComicGroupMode('title');
     } else if (col === 'books' || col === 'movies') {
-      setSeriesGroupMode('series');
+      setSeriesGroupMode(col === 'movies' && incomingSeriesNav.mode === 'genre' ? 'genre' : 'series');
     }
     setPendingGroupRequest({ id: incomingSeriesNav.id, collectionType: col, key });
     onConsumedSeriesNav?.();
@@ -836,11 +839,16 @@ export function CollectionBrowser({
               role="tablist"
               aria-label={`Group ${activeCollection} view`}
             >
-              {(
-                [
-                  { id: 'none', label: activeCollection === 'books' ? 'Books' : 'Movies', icon: LayoutGrid },
-                  { id: 'series', label: 'By Series', icon: Layers },
-                ] as const
+              {(activeCollection === 'movies'
+                ? ([
+                    { id: 'none', label: 'Movies', icon: LayoutGrid },
+                    { id: 'series', label: 'By Series', icon: Layers },
+                    { id: 'genre', label: 'By Genre', icon: Tag },
+                  ] as const)
+                : ([
+                    { id: 'none', label: 'Books', icon: LayoutGrid },
+                    { id: 'series', label: 'By Series', icon: Layers },
+                  ] as const)
               ).map((tab) => {
                 const active = seriesGroupMode === tab.id;
                 const TabIcon = tab.icon;
@@ -1247,6 +1255,7 @@ export function CollectionBrowser({
         <SeriesGroupedView
           items={filteredItems}
           collectionType={activeCollection as 'books' | 'movies'}
+          mode={activeCollection === 'movies' && seriesGroupMode === 'genre' ? 'genre' : 'series'}
           layout={viewLayout === 'list' ? 'list' : 'grid'}
           currency={currency}
           selectMode={selectMode}

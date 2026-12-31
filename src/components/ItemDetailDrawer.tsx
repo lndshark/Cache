@@ -33,6 +33,7 @@ import {
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { extractComicSeries } from '../lib/comicGrouping';
 import { getMusicStyles, MusicGroupMode } from './MusicGroupedView';
+import { getMovieGenres } from './SeriesGroupedView';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
@@ -74,7 +75,12 @@ interface ItemDetailDrawerProps {
   onLoanItem: (item: CollectionItem, borrowerName: string, contact: string, dueDate: string) => Promise<void>;
   onReturnLoan: (item: CollectionItem) => Promise<void>;
   onSyncSave?: (item: CollectionItem, valuationSource?: string) => Promise<void>;
-  onOpenSeries?: (collectionType: CollectionType, series: string, fromWishlist: boolean) => void;
+  onOpenSeries?: (
+    collectionType: CollectionType,
+    series: string,
+    fromWishlist: boolean,
+    mode?: 'series' | 'genre'
+  ) => void;
   onOpenMusicGroup?: (
     mode: Exclude<MusicGroupMode, 'none'>,
     key: string,
@@ -944,6 +950,23 @@ export function ItemDetailDrawer({
                   >
                     {item.genre}
                   </button>
+                ) : item.collectionType === 'movies' && onOpenSeries && getMovieGenres(item).length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                    {getMovieGenres(item).map((g, idx) => (
+                      <span key={g} className="inline-flex items-center gap-1.5">
+                        {idx > 0 && <span className="text-[#667085]" aria-hidden="true">·</span>}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenSeries('movies', g, item.status === 'wishlist', 'genre')
+                          }
+                          className="text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                        >
+                          {g}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 ) : (
                   item.genre || '—'
                 )}

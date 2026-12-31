@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Layers,
+  Tag,
 } from 'lucide-react';
 import {
   CONDITION_LABELS,
@@ -31,6 +32,7 @@ interface SeriesGroup {
 interface SeriesGroupedViewProps {
   items: CollectionItem[];
   collectionType: Extract<CollectionType, 'books' | 'movies'>;
+  mode?: 'series' | 'genre';
   layout: 'grid' | 'list';
   currency: CurrencyCode;
   selectMode: boolean;
@@ -48,9 +50,27 @@ function getItemSeries(item: CollectionItem): string {
   return typeof item.customFields?.series === 'string' ? item.customFields.series.trim() : '';
 }
 
+export function getMovieGenres(item: CollectionItem): string[] {
+  const raw = (item.genre || '').trim();
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;/]+/)) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
 export function SeriesGroupedView({
   items,
   collectionType,
+  mode = 'series',
   layout,
   currency,
   selectMode,
@@ -66,28 +86,48 @@ export function SeriesGroupedView({
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
   const lastConsumedId = useRef<number | null>(null);
   const prevCollectionRef = useRef(collectionType);
+  const prevModeRef = useRef(mode);
 
   const singular = collectionType === 'books' ? 'book' : 'movie';
   const plural = collectionType === 'books' ? 'books' : 'movies';
 
   const groups = useMemo<SeriesGroup[]>(() => {
     const map = new Map<string, { label: string; isUnassigned: boolean; items: CollectionItem[] }>();
+    const unassignedLabel = mode === 'genre' ? 'Unassigned Genre' : 'Standalone / Unassigned';
+
     for (const item of items) {
-      const raw = getItemSeries(item);
-      const isUnassigned = !raw;
-      const label = raw || 'Standalone / Unassigned';
-      const key = isUnassigned ? '__unassigned__' : label.toLowerCase();
-      const bucket = map.get(key) || { label, isUnassigned, items: [] };
-      bucket.items.push(item);
-      map.set(key, bucket);
+      const labels = mode === 'genre' ? getMovieGenres(item) : (() => {
+        const s = getItemSeries(item);
+        return s ? [s] : [];
+      })();
+      if (labels.length === 0) {
+        const bucket = map.get('__unassigned__') || {
+          label: unassignedLabel,
+          isUnassigned: true,
+          items: [],
+        };
+        bucket.items.push(item);
+        map.set('__unassigned__', bucket);
+      } else {
+        for (const label of labels) {
+          const key = label.toLowerCase();
+          const bucket = map.get(key) || { label, isUnassigned: false, items: [] };
+          if (!bucket.items.some((existing) => existing.id === item.id)) {
+            bucket.items.push(item);
+          }
+          map.set(key, bucket);
+        }
+      }
     }
 
     const out: SeriesGroup[] = [];
     for (const [key, bucket] of map.entries()) {
       const sorted = [...bucket.items].sort((a, b) => {
-        const ya = a.releaseYear || 9999;
-        const yb = b.releaseYear || 9999;
-        if (ya !== yb) return ya - yb;
+        if (mode === 'series') {
+          const ya = a.releaseYear || 9999;
+          const yb = b.releaseYear || 9999;
+          if (ya !== yb) return ya - yb;
+        }
         return a.title.localeCompare(b.title);
       });
       const years = sorted
@@ -103,7 +143,7 @@ export function SeriesGroupedView({
       out.push({
         key,
         label: bucket.label,
-        subtitle: yearRange || 'Series',
+        subtitle: yearRange || (mode === 'genre' ? 'Genre' : 'Series'),
         isUnassigned: bucket.isUnassigned,
         items: sorted,
         totalValue: sorted.reduce((sum, i) => sum + i.currentValue * (i.quantity || 1), 0),
@@ -120,7 +160,7 @@ export function SeriesGroupedView({
       }
       return b.items.length - a.items.length || a.label.localeCompare(b.label);
     });
-  }, [items, groupSort]);
+  }, [items, groupSort, mode]);
 
   const activeGroup = useMemo(
     () => (activeGroupKey ? groups.find((g) => g.key === activeGroupKey) || null : null),
@@ -128,12 +168,13 @@ export function SeriesGroupedView({
   );
 
   useEffect(() => {
-    if (prevCollectionRef.current !== collectionType) {
+    if (prevCollectionRef.current !== collectionType || prevModeRef.current !== mode) {
       prevCollectionRef.current = collectionType;
+      prevModeRef.current = mode;
       setExpanded(new Set());
       setActiveGroupKey(null);
     }
-  }, [collectionType]);
+  }, [collectionType, mode]);
 
   useEffect(() => {
     if (
@@ -194,16 +235,20 @@ export function SeriesGroupedView({
     );
   }
 
-  const totalValue = groups.reduce((sum, g) => sum + g.totalValue, 0);
+  const totalValue = items.reduce((sum, i) => sum + i.currentValue * (i.quantity || 1), 0);
+  const ModeIcon = mode === 'genre' ? Tag : Layers;
+  const modeLabel = mode === 'genre' ? 'By Genre' : 'By Series';
+  const groupNoun =
+    mode === 'genre' ? (groups.length === 1 ? 'genre' : 'genres') : 'series';
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#151920] border border-[#252B36]">
         <div className="flex items-start gap-2.5 min-w-0">
-          <Layers className="w-4 h-4 text-[#D99B26] mt-0.5 shrink-0" />
+          <ModeIcon className="w-4 h-4 text-[#D99B26] mt-0.5 shrink-0" />
           <div className="min-w-0">
             <p className="text-xs font-medium text-[#F1F3F5]">
-              {groups.length.toLocaleString()} series
+              {groups.length.toLocaleString()} {groupNoun}
               <span className="text-[#667085] font-mono tabular-nums font-normal ml-2">
                 {items.length.toLocaleString()} {items.length === 1 ? singular : plural}
                 {' · '}
@@ -211,9 +256,11 @@ export function SeriesGroupedView({
               </span>
             </p>
             <p className="text-[11px] text-[#98A2B3] mt-0.5 leading-relaxed">
-              {collectionType === 'books'
-                ? 'Books grouped by series and ordered chronologically.'
-                : 'Movies grouped by collection or series and ordered chronologically.'}
+              {mode === 'genre'
+                ? 'Movies grouped by genre (multi-genre movies appear in each).'
+                : collectionType === 'books'
+                  ? 'Books grouped by series and ordered chronologically.'
+                  : 'Movies grouped by collection or series and ordered chronologically.'}
             </p>
           </div>
         </div>
@@ -224,7 +271,7 @@ export function SeriesGroupedView({
             <select
               value={groupSort}
               onChange={(e) => setGroupSort(e.target.value as SeriesGroupSort)}
-              aria-label="Sort series groups"
+              aria-label={`Sort ${mode === 'genre' ? 'genre' : 'series'} groups`}
               className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
             >
               <option value="count_desc" className="bg-[#151920]">
@@ -257,7 +304,7 @@ export function SeriesGroupedView({
                   className="inline-flex items-center gap-1 text-[#98A2B3] hover:text-[#E6AC3C] transition-colors cursor-pointer shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  By Series
+                  {modeLabel}
                 </button>
                 <span className="text-[#475467]">/</span>
                 <span className="font-display font-semibold text-sm text-[#F1F3F5] truncate">
