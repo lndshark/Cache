@@ -1,4 +1,5 @@
 import { COLLECTION_META, CollectionItem, CollectionType, GAME_PLATFORMS } from '../types';
+import { extractComicSeries } from './comicGrouping';
 
 const EXTRA_FORMATS: Record<CollectionType, readonly string[]> = {
   books: [
@@ -415,4 +416,34 @@ export function getUserStorageLocations(existingItems: CollectionItem[]): string
     locations.push(clean);
   }
   return locations.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Returns unique, sorted series / set names created by the user for a collection type.
+ * Contains zero hardcoded defaults. For comics, falls back to the series derived from
+ * titles like "Series #1" so autocomplete matches Series grouping.
+ */
+export function getUserSeriesOptions(
+  collectionType: CollectionType,
+  existingItems: CollectionItem[]
+): string[] {
+  const seen = new Set<string>();
+  const seriesList: string[] = [];
+  for (const item of existingItems) {
+    if (item.collectionType !== collectionType) continue;
+    let raw = typeof item.customFields?.series === 'string' ? item.customFields.series : '';
+    if (!raw.trim() && collectionType === 'comics') {
+      const derived = extractComicSeries(item);
+      if (derived && derived !== 'Untitled Series') {
+        raw = derived;
+      }
+    }
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    seriesList.push(clean);
+  }
+  return seriesList.sort((a, b) => a.localeCompare(b));
 }

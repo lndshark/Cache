@@ -63,7 +63,11 @@ import {
   parseAutoImportJson,
 } from '../lib/autoImporter';
 import { findMatchingVaultCard } from '../lib/checklistMatch';
-import { getAutocompleteOptions, getUserStorageLocations } from '../lib/autocompleteOptions';
+import {
+  getAutocompleteOptions,
+  getUserSeriesOptions,
+  getUserStorageLocations,
+} from '../lib/autocompleteOptions';
 import { dedupeTags, getVaultTagStats } from '../lib/tags';
 import { AutocompleteInput } from './AutocompleteInput';
 import { TagPicker } from './TagPicker';
@@ -218,6 +222,10 @@ export function ItemFormModal({
   const locationOptions = useMemo(
     () => getUserStorageLocations(existingItems),
     [existingItems]
+  );
+  const seriesOptions = useMemo(
+    () => getUserSeriesOptions(collectionType, existingItems),
+    [collectionType, existingItems]
   );
   const availableVaultTags = useMemo(
     () => getVaultTagStats(existingItems),
@@ -1742,12 +1750,13 @@ export function ItemFormModal({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Series</label>
-                  <input
-                    type="text"
+                  <AutocompleteInput
                     value={gameSeries}
-                    onChange={(e) => setGameSeries(e.target.value)}
+                    onChange={setGameSeries}
+                    options={seriesOptions}
                     placeholder="e.g. The Legend of Zelda"
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                    ariaLabel="Series"
+                    maxResults={60}
                   />
                 </div>
               </>
@@ -1756,16 +1765,17 @@ export function ItemFormModal({
             {(collectionType === 'books' || collectionType === 'movies') && (
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Series</label>
-                <input
-                  type="text"
+                <AutocompleteInput
                   value={gameSeries}
-                  onChange={(e) => setGameSeries(e.target.value)}
+                  onChange={setGameSeries}
+                  options={seriesOptions}
                   placeholder={
                     collectionType === 'books'
                       ? 'e.g. Dune, Harry Potter'
                       : 'e.g. The Lord of the Rings, Star Wars'
                   }
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                  ariaLabel="Series"
+                  maxResults={60}
                 />
               </div>
             )}
@@ -1892,12 +1902,13 @@ export function ItemFormModal({
               <>
                 <div>
                   <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">Set / Series</label>
-                  <input
-                    type="text"
+                  <AutocompleteInput
                     value={cardSeries}
-                    onChange={(e) => setCardSeries(e.target.value)}
+                    onChange={setCardSeries}
+                    options={seriesOptions}
                     placeholder="e.g. 1989 Upper Deck"
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
+                    ariaLabel="Set / Series"
+                    maxResults={60}
                   />
                 </div>
                 <div>
@@ -2260,6 +2271,20 @@ export function ItemFormModal({
                           </option>
                         ))}
                       </select>
+                    ) : def.fieldType === 'text' && def.fieldKey.toLowerCase() === 'series' ? (
+                      <AutocompleteInput
+                        value={String(val ?? '')}
+                        onChange={(next) =>
+                          setCustomFields((prev) => ({
+                            ...prev,
+                            [def.fieldKey]: next,
+                          }))
+                        }
+                        options={seriesOptions}
+                        placeholder={`Select or type ${def.label.toLowerCase()}…`}
+                        ariaLabel={def.label}
+                        maxResults={60}
+                      />
                     ) : (
                       <input
                         type={def.fieldType === 'number' ? 'number' : def.fieldType === 'date' ? 'date' : 'text'}
