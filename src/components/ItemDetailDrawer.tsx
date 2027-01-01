@@ -46,7 +46,9 @@ import {
   SOURCE_URL_KEY,
   clearItemSyncFlag,
   getComicVineUrl,
+  getCovrPriceUrl,
   getItemComicVineId,
+  getItemCovrPriceId,
   getItemSourceUrl,
   getItemSyncedAt,
   lookupByComicVineId,
@@ -429,6 +431,8 @@ export function ItemDetailDrawer({
   })();
   const comicVineId = getItemComicVineId(item);
   const comicVineUrl = comicVineId ? getComicVineUrl(comicVineId) : undefined;
+  const covrPriceId = getItemCovrPriceId(item);
+  const covrPriceUrl = covrPriceId ? getCovrPriceUrl(covrPriceId) : undefined;
   const sourceLink = resolveItemSourceLink(item);
 
   const handleLoanSubmit = async (e: React.FormEvent) => {
@@ -1201,6 +1205,26 @@ export function ItemDetailDrawer({
                     >
                       {comicVineId ? 'Change' : 'Enter ID'}
                     </button>
+                  )}
+                </dd>
+              </div>
+            )}
+            {covrPriceId && (
+              <div>
+                <dt className="text-xs text-[#98A2B3]">CovrPrice ID</dt>
+                <dd className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                  {covrPriceUrl ? (
+                    <a
+                      href={covrPriceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors truncate max-w-full"
+                    >
+                      <span className="truncate">{covrPriceId}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  ) : (
+                    <span className="text-[#F1F3F5] truncate">{covrPriceId}</span>
                   )}
                 </dd>
               </div>

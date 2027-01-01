@@ -43,6 +43,7 @@ import {
   BOOK_COVER_SOURCE_LABELS,
   BookCoverSource,
   COMIC_VINE_ID_KEY,
+  COVRPRICE_ID_KEY,
   METADATA_SYNCED_AT_KEY,
   SOURCE_URL_KEY,
   lookupByComicVineId,
@@ -1004,6 +1005,8 @@ export function ItemFormModal({
         ) {
           next[COMIC_VINE_ID_KEY] = imported.externalId;
           setComicVineInput(imported.externalId);
+        } else if (imported.provider === 'covrprice') {
+          next[COVRPRICE_ID_KEY] = imported.externalId.trim().toLowerCase();
         }
       }
       return next;

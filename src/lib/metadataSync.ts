@@ -22,6 +22,7 @@ export const BOOK_COVER_SOURCE_LABELS: Record<BookCoverSource, string> = {
 
 export const METADATA_SYNCED_AT_KEY = 'metadataSyncedAt';
 export const COMIC_VINE_ID_KEY = 'comicVineId';
+export const COVRPRICE_ID_KEY = 'covrPriceId';
 export const SOURCE_URL_KEY = 'sourceUrl';
 
 export function getItemSyncedAt(item: CollectionItem): string {
@@ -66,6 +67,20 @@ export function getItemComicVineId(item: CollectionItem): string {
 export function getComicVineUrl(comicVineId: string): string | undefined {
   const match = String(comicVineId || '').trim().match(/^(4000|4050)-(\d{1,12})$/);
   return match ? `https://comicvine.gamespot.com/c/${match[1]}-${match[2]}/` : undefined;
+}
+
+export function getItemCovrPriceId(item: CollectionItem): string {
+  const raw = item.customFields?.[COVRPRICE_ID_KEY];
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{0,199}$/.test(cleaned) ? cleaned : '';
+}
+
+export function getCovrPriceUrl(covrPriceId: string): string | undefined {
+  const cleaned = String(covrPriceId || '').trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{0,199}$/.test(cleaned)
+    ? `https://covrprice.com/issue/${encodeURIComponent(cleaned)}/`
+    : undefined;
 }
 
 export function getItemSourceUrl(item: CollectionItem): string | undefined {

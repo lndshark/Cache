@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { normalizeBarcodeKey } from './batchAdd';
 import { extractComicIssue, extractComicSeries } from './comicGrouping';
+import { COVRPRICE_ID_KEY } from './metadataSync';
 import {
   ImportedCardData,
   ImportedChecklistData,
@@ -657,15 +658,20 @@ export function evaluateImportMatches(
       reasons.push('Same source link');
     }
 
-    // 2. Provider External ID / Comic Vine ID
+    // 2. Provider External ID / Comic Vine ID / CovrPrice ID
     if (incomingExtId) {
       const existingCv = String(cf.comicVineId || '').trim().toLowerCase();
+      const existingCp = String(cf[COVRPRICE_ID_KEY] || '').trim().toLowerCase();
       const existingExt = String(cf.externalId || '').trim().toLowerCase();
       const existingExtSrc = String(cf.externalIdSource || '').trim().toLowerCase();
       if (incoming.provider === 'comicvine' && existingCv && existingCv === incomingExtId) {
         score = Math.max(score, 98);
         strongMatch = true;
         reasons.push('Same Comic Vine ID');
+      } else if (incoming.provider === 'covrprice' && existingCp && existingCp === incomingExtId) {
+        score = Math.max(score, 98);
+        strongMatch = true;
+        reasons.push('Same CovrPrice ID');
       } else if (
         existingExt &&
         existingExt === incomingExtId &&
@@ -927,6 +933,8 @@ export function buildPartialItemFromImport(
       /^(4000|4050)-\d+$/.test(incoming.externalId)
     ) {
       baseCf.comicVineId = incoming.externalId;
+    } else if (incoming.provider === 'covrprice') {
+      baseCf[COVRPRICE_ID_KEY] = incoming.externalId.trim().toLowerCase();
     }
   }
 
