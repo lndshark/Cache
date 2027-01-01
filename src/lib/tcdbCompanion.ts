@@ -389,6 +389,89 @@ ${directSendHelpers}
     }
   }
 
+  function captureCoverData(url, imgEl) {
+    var direct = imgEl ? grabCanvas(imgEl) : '';
+    if (direct) return Promise.resolve(direct);
+    var safe = '';
+    try {
+      var u = new URL(String(url || ''), location.origin);
+      if (u.protocol === 'https:' || u.protocol === 'http:') safe = u.toString();
+    } catch (e) {}
+    if (!safe) return Promise.resolve('');
+
+    function tryCrossOriginImage() {
+      return new Promise(function (resolve) {
+        var done = false;
+        var im = new Image();
+        im.crossOrigin = 'anonymous';
+        var timer = setTimeout(function () {
+          if (!done) { done = true; resolve(''); }
+        }, 4000);
+        im.onload = function () {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(grabCanvas(im));
+          }
+        };
+        im.onerror = function () {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve('');
+          }
+        };
+        im.src = safe;
+      });
+    }
+
+    function tryFetchBlob() {
+      return new Promise(function (resolve) {
+        if (typeof fetch !== 'function' || typeof FileReader !== 'function') {
+          resolve('');
+          return;
+        }
+        var done = false;
+        var timer = setTimeout(function () {
+          if (!done) { done = true; resolve(''); }
+        }, 4000);
+        fetch(safe, { credentials: 'include' })
+          .then(function (r) {
+            if (!r.ok) return null;
+            var ct = (r.headers.get('content-type') || '').toLowerCase();
+            if (ct && !/^image\\/(jpeg|jpg|png|webp|gif)/.test(ct)) return null;
+            return r.blob();
+          })
+          .then(function (blob) {
+            if (!blob || blob.size > 680000) {
+              if (!done) { done = true; clearTimeout(timer); resolve(''); }
+              return;
+            }
+            var fr = new FileReader();
+            fr.onload = function () {
+              if (!done) {
+                done = true;
+                clearTimeout(timer);
+                var du = typeof fr.result === 'string' ? fr.result : '';
+                resolve(/^data:image\\/(jpeg|jpg|png|webp|gif);base64,/i.test(du) && du.length < 950000 ? du : '');
+              }
+            };
+            fr.onerror = function () {
+              if (!done) { done = true; clearTimeout(timer); resolve(''); }
+            };
+            fr.readAsDataURL(blob);
+          })
+          .catch(function () {
+            if (!done) { done = true; clearTimeout(timer); resolve(''); }
+          });
+      });
+    }
+
+    return tryCrossOriginImage().then(function (du) {
+      return du || tryFetchBlob();
+    });
+  }
+
   function loadAndGrab(url) {
     var so = sameOriginUrl(url);
     return new Promise(function (resolve) {
@@ -1096,7 +1179,7 @@ ${
           if (it.format) bits.push(it.format);
           if (it.barcode) bits.push(it.barcode);
           else if (it.externalId) bits.push(it.externalId);
-          if (it.coverUrl) bits.push('Cover ready');
+          if (it.coverUrl) bits.push(res.coverCaptured || String(it.coverUrl).indexOf('data:image/') === 0 ? 'Cover captured' : 'Cover ready');
           statusEl.textContent = bits.length > 0 ? bits.join(' · ') : 'Ready to send to Cache';
           statusEl.style.color = '#34D399';
           primaryBtn.disabled = false;

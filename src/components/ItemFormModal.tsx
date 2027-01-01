@@ -181,6 +181,7 @@ export function ItemFormModal({
   const [rating, setRating] = useState('0');
   const [quantity, setQuantity] = useState('1');
   const [coverUrl, setCoverUrl] = useState('');
+  const [pendingImportedCover, setPendingImportedCover] = useState<{ url: string; label: string } | null>(null);
   const [tags, setTags] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [privateNote, setPrivateNote] = useState('');
@@ -278,6 +279,7 @@ export function ItemFormModal({
     setRating(String(initialItem?.rating ?? 0));
     setQuantity(String(initialItem?.quantity ?? 1));
     setCoverUrl(initialItem?.coverUrl || '');
+    setPendingImportedCover(null);
     setTags(dedupeTags(initialItem?.tags || []));
     setNotes(initialItem?.notes || '');
     setMetadataSource(initialItem?.metadataSource || '');
@@ -941,19 +943,31 @@ export function ItemFormModal({
     if (imported.notes && !notes.trim() && !activeTarget?.notes?.trim()) {
       setNotes(imported.notes);
     }
+    let coverNote = '';
     if (imported.coverUrl) {
-      const alreadyHasCover = Boolean(updatingExisting && (coverUrl.trim() || activeTarget?.coverUrl?.trim()));
+      const existingCover = (coverUrl.trim() || activeTarget?.coverUrl?.trim() || '');
+      const alreadyHasCover = Boolean(updatingExisting && existingCover);
       if (!alreadyHasCover) {
+        setPendingImportedCover(null);
         if (imported.coverUrl.startsWith('data:image/') && isSqlMode) {
           try {
             const uploadedUrl = await uploadCoverImage(imported.coverUrl);
             setCoverUrl(uploadedUrl);
+            coverNote = ' · Cover saved';
           } catch {
             setCoverUrl(imported.coverUrl);
+            coverNote = ' · Cover attached';
           }
         } else {
           setCoverUrl(imported.coverUrl);
+          coverNote = ' · Cover imported';
         }
+      } else if (imported.coverUrl !== existingCover) {
+        setPendingImportedCover({
+          url: imported.coverUrl,
+          label: imported.provider === 'covrprice' ? 'CovrPrice' : (imported.externalIdSource || 'Imported'),
+        });
+        coverNote = ` · New ${imported.provider === 'covrprice' ? 'CovrPrice' : 'imported'} cover available`;
       }
     }
     setMetadataSource(resolvedLabel);
@@ -998,8 +1012,8 @@ export function ItemFormModal({
         : '';
     setFeedback(
       updatingExisting
-        ? `Matched existing item "${matchedTitle}" — personal details preserved and missing fields filled from ${resolvedLabel}${valuationNote}.`
-        : `Imported "${imported.title}" from ${resolvedLabel}${valuationNote}.`
+        ? `Matched existing item "${matchedTitle}" — personal details preserved and missing fields filled from ${resolvedLabel}${valuationNote}${coverNote}.`
+        : `Imported "${imported.title}" from ${resolvedLabel}${valuationNote}${coverNote}.`
     );
   };
 
@@ -1658,6 +1672,31 @@ export function ItemFormModal({
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
                 />
+                {pendingImportedCover && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = pendingImportedCover;
+                      setPendingImportedCover(null);
+                      if (next.url.startsWith('data:image/') && isSqlMode) {
+                        try {
+                          const uploadedUrl = await uploadCoverImage(next.url);
+                          setCoverUrl(uploadedUrl);
+                          setFeedback(`Replaced cover with ${next.label} cover (saved locally).`);
+                          return;
+                        } catch {
+                          // fallback to data URL
+                        }
+                      }
+                      setCoverUrl(next.url);
+                      setFeedback(`Replaced cover with ${next.label} cover.`);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D99B26]/15 border border-[#D99B26]/40 text-[11px] font-medium text-[#E6AC3C] hover:bg-[#D99B26]/25 transition-colors cursor-pointer"
+                  >
+                    <ImageDown className="w-3.5 h-3.5" />
+                    Use {pendingImportedCover.label} cover
+                  </button>
+                )}
                 {collectionType === 'books' && (
                   <div className="space-y-2 pt-1">
                     <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#98A2B3]">

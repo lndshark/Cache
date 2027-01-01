@@ -7,7 +7,7 @@
  * server-side scraping of protected sites like Amazon, IMDb, or CovrPrice.
  */
 
-export const AUTO_IMPORTER_VERSION = '2.2.0';
+export const AUTO_IMPORTER_VERSION = '2.3.0';
 
 export const UNIVERSAL_SITE_MATCH_PATTERNS: readonly string[] = [
   // TCDB (existing card & checklist support)
@@ -710,13 +710,100 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     }
     if (estVal < 0 || estVal > 10000000) estVal = 0;
 
-    var imgEl = document.querySelector('img.issue-cover, .cover-image img, main img[src*="covrprice"], [itemprop="image"]');
-    var coverRaw = String(
-      (imgEl ? (imgEl.currentSrc || imgEl.getAttribute('src')) : '') ||
-      (Array.isArray(ld.image) ? ld.image[0] : ld.image) ||
-      metaContent('meta[property="og:image"]') ||
-      ''
+    function pickImgSrc(img) {
+      if (!img) return '';
+      var srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
+      var bestFromSrcset = '';
+      var bestW = 0;
+      if (srcset) {
+        srcset.split(',').forEach(function (part) {
+          var tokens = part.trim().split(/\\s+/);
+          var candUrl = tokens[0] || '';
+          var desc = tokens[1] || '';
+          var w = /w$/i.test(desc) ? parseInt(desc, 10) || 0 : (/x$/i.test(desc) ? (parseFloat(desc) || 1) * 500 : 100);
+          if (candUrl && w >= bestW) {
+            bestW = w;
+            bestFromSrcset = candUrl;
+          }
+        });
+      }
+      var raw =
+        img.currentSrc ||
+        img.getAttribute('data-src') ||
+        img.getAttribute('data-lazy-src') ||
+        img.getAttribute('data-original') ||
+        bestFromSrcset ||
+        img.getAttribute('src') ||
+        '';
+      if (!raw || /^data:image\\/svg/i.test(raw)) return '';
+      return safeAbsUrl(raw);
+    }
+
+    function isLikelyNonCover(url, alt, cls) {
+      var hint = (url + ' ' + alt + ' ' + cls).toLowerCase();
+      if (/\\.svg(?:\\?|$)/i.test(url)) return true;
+      return /(?:\\blogo\\b|\\bavatar\\b|\\bicon\\b|\\bbadge\\b|\\bspinner\\b|\\bplaceholder\\b|\\bfavicon\\b|\\bbanner\\b|\\bpromo\\b|\\bsocial\\b|\\bpaypal\\b|\\bstripe\\b|cgc-logo|cbcs-logo|no-cover|missing-cover)/.test(hint);
+    }
+
+    var bestCoverEl = null;
+    var bestCoverUrl = '';
+    var titleWords = (series || rawTitle || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\\s+/).filter(function (w) { return w.length >= 3; });
+
+    var explicitImgs = document.querySelectorAll(
+      'img.issue-cover, .cover-image img, .issue-image img, .comic-cover img, [data-cover] img, [itemprop="image"]'
     );
+    for (var ei = 0; ei < explicitImgs.length; ei++) {
+      var ex = explicitImgs[ei];
+      var exUrl = pickImgSrc(ex);
+      if (exUrl && !isLikelyNonCover(exUrl, ex.alt || '', ex.className || '')) {
+        bestCoverEl = ex;
+        bestCoverUrl = exUrl;
+        break;
+      }
+    }
+
+    if (!bestCoverUrl) {
+      var bestScore = -1;
+      var allImgs = document.querySelectorAll('img');
+      for (var ii = 0; ii < allImgs.length; ii++) {
+        var im = allImgs[ii];
+        var imUrl = pickImgSrc(im);
+        if (!imUrl) continue;
+        var alt = String(im.alt || '');
+        var cls = String(im.className || '');
+        if (isLikelyNonCover(imUrl, alt, cls)) continue;
+        var rect = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0, top: 9999 };
+        var w = Math.max(im.naturalWidth || 0, Math.round(rect.width || 0));
+        var h = Math.max(im.naturalHeight || 0, Math.round(rect.height || 0));
+        if (w > 0 && h > 0 && (w < 100 || h < 130)) continue;
+        var ratio = w > 0 ? h / w : 0;
+        var score = 0;
+        if (ratio >= 1.2 && ratio <= 1.95) score += 45;
+        else if (ratio >= 1.0 && ratio <= 2.2) score += 15;
+        else if (ratio > 0 && (ratio < 0.75 || ratio > 2.6)) continue;
+        if (w >= 200 && h >= 260) score += 30;
+        else if (w >= 140 && h >= 190) score += 15;
+        if (rect.top >= 0 && rect.top < 900) score += 15;
+        if (/cover|issue|comic/i.test(cls + ' ' + alt + ' ' + imUrl)) score += 20;
+        var altLower = alt.toLowerCase();
+        var hits = 0;
+        for (var tw = 0; tw < titleWords.length; tw++) {
+          if (altLower.indexOf(titleWords[tw]) >= 0) hits++;
+        }
+        if (hits > 0) score += Math.min(25, hits * 8);
+        if (im.closest && im.closest('header, nav, footer')) score -= 50;
+        if (score > bestScore && score >= 35) {
+          bestScore = score;
+          bestCoverEl = im;
+          bestCoverUrl = imUrl;
+        }
+      }
+    }
+
+    var ldImg = Array.isArray(ld.image) ? ld.image[0] : (ld.image && typeof ld.image === 'object' ? ld.image.url : ld.image);
+    var metaCover = safeAbsUrl(ldImg || metaContent('meta[property="og:image"]') || metaContent('meta[name="twitter:image"]') || '');
+    if (metaCover && isLikelyNonCover(metaCover, '', '')) metaCover = '';
+    var coverRaw = bestCoverUrl || metaCover || '';
 
     var keyInfo = findLabeled(/(?:^|\\n)\\s*Key(?:\\s+Info|\\s+Notes|\\s+Issue)?\\s*[:\\-]?\\s*([^\\n]{4,300})/i);
     var desc = String(ld.description || '').trim() ||
@@ -731,6 +818,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
 
     var displayTitle = rawTitle || (series && issueNumber ? series + ' #' + issueNumber : 'CovrPrice Comic');
     return {
+      __coverEl: bestCoverEl,
       collectionType: 'comics',
       title: displayTitle,
       subtitle: variantText && variantText !== displayTitle ? variantText.slice(0, 200) : undefined,
@@ -763,20 +851,37 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     else if (site.id === 'covrprice') item = extractCovrPrice();
     else item = extractOpenLibrary();
 
+    var coverEl = item.__coverEl || null;
+    if ('__coverEl' in item) delete item.__coverEl;
+
     if (overrideCollectionType) {
       item.collectionType = overrideCollectionType;
     }
-    var safeFile = 'cache-' + site.id + '-' + String(item.externalId || 'item').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) + '.json';
-    return Promise.resolve({
-      fileName: safeFile,
-      summaryTitle: item.title || site.label,
-      item: item,
-      payload: {
-        source: 'cache-auto-importer',
-        kind: 'item',
-        provider: site.id,
+
+    var shouldCapture = site.id === 'covrprice' && !!(item.coverUrl || coverEl);
+    var capturePromise = shouldCapture && typeof captureCoverData === 'function'
+      ? captureCoverData(item.coverUrl || '', coverEl)
+      : Promise.resolve('');
+
+    return capturePromise.then(function (dataUrl) {
+      var coverCaptured = false;
+      if (dataUrl && /^data:image\\//i.test(dataUrl)) {
+        item.coverUrl = dataUrl;
+        coverCaptured = true;
+      }
+      var safeFile = 'cache-' + site.id + '-' + String(item.externalId || 'item').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) + '.json';
+      return {
+        fileName: safeFile,
+        summaryTitle: item.title || site.label,
+        coverCaptured: coverCaptured,
         item: item,
-      },
+        payload: {
+          source: 'cache-auto-importer',
+          kind: 'item',
+          provider: site.id,
+          item: item,
+        },
+      };
     });
   }
 `;
