@@ -93,7 +93,7 @@ interface CollectionBrowserProps {
     collectionType: CollectionType;
     series: string;
     fromWishlist?: boolean;
-    mode?: 'series' | 'genre';
+    mode?: 'series' | 'genre' | 'author';
   } | null;
   onConsumedSeriesNav?: () => void;
   incomingMusicNav?: {
@@ -162,7 +162,7 @@ export function CollectionBrowser({
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
   const [musicGroupMode, setMusicGroupMode] = useState<MusicGroupMode>('none');
-  const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series' | 'genre'>('none');
+  const [seriesGroupMode, setSeriesGroupMode] = useState<'none' | 'series' | 'genre' | 'author'>('none');
   const [pendingGroupRequest, setPendingGroupRequest] = useState<{
     id: number;
     collectionType: CollectionType;
@@ -220,6 +220,8 @@ export function CollectionBrowser({
       setSeriesGroupMode('none');
     } else if (activeCollection === 'books' && seriesGroupMode === 'genre') {
       setSeriesGroupMode('none');
+    } else if (activeCollection === 'movies' && seriesGroupMode === 'author') {
+      setSeriesGroupMode('none');
     }
   }, [activeCollection, wishlistOnly]);
 
@@ -252,7 +254,13 @@ export function CollectionBrowser({
     } else if (col === 'comics') {
       setComicGroupMode('title');
     } else if (col === 'books' || col === 'movies') {
-      setSeriesGroupMode(col === 'movies' && incomingSeriesNav.mode === 'genre' ? 'genre' : 'series');
+      setSeriesGroupMode(
+        col === 'movies' && incomingSeriesNav.mode === 'genre'
+          ? 'genre'
+          : col === 'books' && incomingSeriesNav.mode === 'author'
+            ? 'author'
+            : 'series'
+      );
     }
     setPendingGroupRequest({ id: incomingSeriesNav.id, collectionType: col, key });
     onConsumedSeriesNav?.();
@@ -927,6 +935,7 @@ export function CollectionBrowser({
                 : ([
                     { id: 'none', label: 'Books', icon: LayoutGrid },
                     { id: 'series', label: 'By Series', icon: Layers },
+                    { id: 'author', label: 'By Author', icon: User },
                   ] as const)
               ).map((tab) => {
                 const active = seriesGroupMode === tab.id;
@@ -1469,7 +1478,13 @@ export function CollectionBrowser({
         <SeriesGroupedView
           items={filteredItems}
           collectionType={activeCollection as 'books' | 'movies'}
-          mode={activeCollection === 'movies' && seriesGroupMode === 'genre' ? 'genre' : 'series'}
+          mode={
+            activeCollection === 'movies' && seriesGroupMode === 'genre'
+              ? 'genre'
+              : activeCollection === 'books' && seriesGroupMode === 'author'
+                ? 'author'
+                : 'series'
+          }
           layout={viewLayout === 'list' ? 'list' : 'grid'}
           currency={currency}
           selectMode={selectMode}

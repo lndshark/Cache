@@ -38,7 +38,7 @@ import {
 import { isExternalTcdbImageUrl } from '../lib/cardImport';
 import { extractComicSeries } from '../lib/comicGrouping';
 import { getMusicStyles, MusicGroupMode } from './MusicGroupedView';
-import { getMovieGenres } from './SeriesGroupedView';
+import { getBookAuthors, getMovieGenres } from './SeriesGroupedView';
 import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
@@ -92,7 +92,7 @@ interface ItemDetailDrawerProps {
     collectionType: CollectionType,
     series: string,
     fromWishlist: boolean,
-    mode?: 'series' | 'genre'
+    mode?: 'series' | 'genre' | 'author'
   ) => void;
   onOpenMusicGroup?: (
     mode: Exclude<MusicGroupMode, 'none'>,
@@ -800,6 +800,23 @@ export function ItemDetailDrawer({
                 >
                   {item.creator}
                 </button>
+              ) : item.collectionType === 'books' && onOpenSeries && getBookAuthors(item).length > 0 ? (
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm font-medium">
+                  {getBookAuthors(item).map((author, idx) => (
+                    <span key={author} className="inline-flex items-center gap-1.5">
+                      {idx > 0 && <span className="text-[#667085]" aria-hidden="true">·</span>}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenSeries('books', author, item.status === 'wishlist', 'author')
+                        }
+                        className="text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                      >
+                        {author}
+                      </button>
+                    </span>
+                  ))}
+                </div>
               ) : (
                 <p className="text-sm font-medium text-[#F1F3F5]">{item.creator || '—'}</p>
               )}

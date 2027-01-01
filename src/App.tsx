@@ -218,7 +218,7 @@ export default function App() {
     collectionType: CollectionType;
     series: string;
     fromWishlist: boolean;
-    mode?: 'series' | 'genre';
+    mode?: 'series' | 'genre' | 'author';
   } | null>(null);
   const [incomingMusicNav, setIncomingMusicNav] = useState<{
     id: number;

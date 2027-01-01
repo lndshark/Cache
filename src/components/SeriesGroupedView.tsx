@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Layers,
   Tag,
+  User,
 } from 'lucide-react';
 import {
   CONDITION_LABELS,
@@ -33,7 +34,7 @@ interface SeriesGroup {
 interface SeriesGroupedViewProps {
   items: CollectionItem[];
   collectionType: Extract<CollectionType, 'books' | 'movies'>;
-  mode?: 'series' | 'genre';
+  mode?: 'series' | 'genre' | 'author';
   layout: 'grid' | 'list';
   currency: CurrencyCode;
   selectMode: boolean;
@@ -63,6 +64,35 @@ export function getMovieGenres(item: CollectionItem): string[] {
     if (!seen.has(key)) {
       seen.add(key);
       out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function getBookAuthors(item: CollectionItem): string[] {
+  const raw = (item.creator || '').trim();
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushAuthor = (name: string) => {
+    const cleaned = name.trim();
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  };
+
+  for (const chunk of raw.split(/\s*(?:;|\/|\s&\s|\sand\s)\s*/i)) {
+    const trimmedChunk = chunk.trim();
+    if (!trimmedChunk) continue;
+    const commaParts = trimmedChunk.split(',').map((p) => p.trim()).filter(Boolean);
+    // Split on commas only when each entry looks like a full name (avoids splitting "Tolkien, J.R.R.")
+    if (commaParts.length >= 2 && commaParts.every((p) => /\S+\s+\S+/.test(p))) {
+      for (const p of commaParts) pushAuthor(p);
+    } else {
+      pushAuthor(trimmedChunk);
     }
   }
   return out;
@@ -100,13 +130,23 @@ export function SeriesGroupedView({
 
   const groups = useMemo<SeriesGroup[]>(() => {
     const map = new Map<string, { label: string; isUnassigned: boolean; items: CollectionItem[] }>();
-    const unassignedLabel = mode === 'genre' ? 'Unassigned Genre' : 'Standalone / Unassigned';
+    const unassignedLabel =
+      mode === 'genre'
+        ? 'Unassigned Genre'
+        : mode === 'author'
+          ? 'Unknown Author'
+          : 'Standalone / Unassigned';
 
     for (const item of items) {
-      const labels = mode === 'genre' ? getMovieGenres(item) : (() => {
-        const s = getItemSeries(item);
-        return s ? [s] : [];
-      })();
+      const labels =
+        mode === 'genre'
+          ? getMovieGenres(item)
+          : mode === 'author'
+            ? getBookAuthors(item)
+            : (() => {
+                const s = getItemSeries(item);
+                return s ? [s] : [];
+              })();
       if (labels.length === 0) {
         const bucket = map.get('__unassigned__') || {
           label: unassignedLabel,
@@ -130,7 +170,7 @@ export function SeriesGroupedView({
     const out: SeriesGroup[] = [];
     for (const [key, bucket] of map.entries()) {
       const sorted = [...bucket.items].sort((a, b) => {
-        if (mode === 'series') {
+        if (mode === 'series' || mode === 'author') {
           const ya = a.releaseYear || 9999;
           const yb = b.releaseYear || 9999;
           if (ya !== yb) return ya - yb;
@@ -150,7 +190,9 @@ export function SeriesGroupedView({
       out.push({
         key,
         label: bucket.label,
-        subtitle: yearRange || (mode === 'genre' ? 'Genre' : 'Series'),
+        subtitle:
+          yearRange ||
+          (mode === 'genre' ? 'Genre' : mode === 'author' ? 'Author' : 'Series'),
         isUnassigned: bucket.isUnassigned,
         items: sorted,
         totalValue: sorted.reduce((sum, i) => sum + i.currentValue * (i.quantity || 1), 0),
@@ -246,10 +288,19 @@ export function SeriesGroupedView({
   }
 
   const totalValue = items.reduce((sum, i) => sum + i.currentValue * (i.quantity || 1), 0);
-  const ModeIcon = mode === 'genre' ? Tag : Layers;
-  const modeLabel = mode === 'genre' ? 'By Genre' : 'By Series';
+  const ModeIcon = mode === 'genre' ? Tag : mode === 'author' ? User : Layers;
+  const modeLabel =
+    mode === 'genre' ? 'By Genre' : mode === 'author' ? 'By Author' : 'By Series';
   const groupNoun =
-    mode === 'genre' ? (groups.length === 1 ? 'genre' : 'genres') : 'series';
+    mode === 'genre'
+      ? groups.length === 1
+        ? 'genre'
+        : 'genres'
+      : mode === 'author'
+        ? groups.length === 1
+          ? 'author'
+          : 'authors'
+        : 'series';
 
   return (
     <div className="space-y-4">
@@ -268,9 +319,11 @@ export function SeriesGroupedView({
             <p className="text-[11px] text-[#98A2B3] mt-0.5 leading-relaxed">
               {mode === 'genre'
                 ? 'Movies grouped by genre (multi-genre movies appear in each).'
-                : collectionType === 'books'
-                  ? 'Books grouped by series and ordered chronologically.'
-                  : 'Movies grouped by collection or series and ordered chronologically.'}
+                : mode === 'author'
+                  ? 'Books grouped by author and ordered chronologically (co-authored books appear under each).'
+                  : collectionType === 'books'
+                    ? 'Books grouped by series and ordered chronologically.'
+                    : 'Movies grouped by collection or series and ordered chronologically.'}
             </p>
           </div>
         </div>
@@ -281,7 +334,7 @@ export function SeriesGroupedView({
             <select
               value={groupSort}
               onChange={(e) => handleGroupSortChange(e.target.value as SeriesGroupSort)}
-              aria-label={`Sort ${mode === 'genre' ? 'genre' : 'series'} groups`}
+              aria-label={`Sort ${mode === 'genre' ? 'genre' : mode === 'author' ? 'author' : 'series'} groups`}
               className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
             >
               <option value="count_desc" className="bg-[#151920]">
