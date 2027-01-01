@@ -7,7 +7,7 @@
  * server-side scraping of protected sites like Amazon, IMDb, or CovrPrice.
  */
 
-export const AUTO_IMPORTER_VERSION = '2.3.0';
+export const AUTO_IMPORTER_VERSION = '2.4.0';
 
 export const UNIVERSAL_SITE_MATCH_PATTERNS: readonly string[] = [
   // TCDB (existing card & checklist support)
@@ -490,25 +490,74 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     var cvId = cvM ? cvM[1] : '';
     var isIssue = cvId.indexOf('4000-') === 0;
     var h1 = txt(document.querySelector('h1.wiki-item-display, h1'));
-    var series = txt(document.querySelector('.wiki-title a, .volume-name a'));
-    var issueMatch = h1.match(/#([A-Za-z0-9.\\-]+)/);
-    var issueNumber = issueMatch ? issueMatch[1] : '';
-    var pubEl = document.querySelector('[data-field="publisher"] a, .publisher a');
+    var seriesRaw = txt(document.querySelector('.wiki-title a, .volume-name a, a[href*="/4050-"]'));
+    var series = seriesRaw;
+    var volume = '';
+    var volFromSeries = seriesRaw.match(/\\b(?:vol\\.?|volume)\\s*(\\d+)\\b/i);
+    if (volFromSeries) {
+      volume = volFromSeries[1];
+      series = series.replace(/[,\\s]*\\(?\\b(?:vol\\.?|volume)\\s*\\d+\\b\\)?/i, '').trim();
+    }
+    var volYearM = series.match(/\\(((?:19|20)\\d{2})(?:\\s*[-\\u2013]\\s*(?:(?:19|20)\\d{2}|present)?)?\\)\\s*$/i);
+    if (volYearM) {
+      series = series.replace(volYearM[0], '').trim();
+    }
+    var issueMatch = h1.match(/#\\s*([A-Za-z0-9./\\-]+)/);
+    var issueNumber = issueMatch ? issueMatch[1].replace(/[\\s.,;:]+$/, '') : '';
+    var subtitle = '';
+    var subM = h1.match(/#[A-Za-z0-9./\\-]+\\s*[-\\u2013\\u2014:]\\s*(.+)$/);
+    if (subM) subtitle = subM[1].trim();
+    if (!issueNumber && isIssue) {
+      var slugIssue = location.pathname.match(/-(\\d+[a-z]?)\\/4000-\\d+/i);
+      if (slugIssue) issueNumber = slugIssue[1];
+    }
+    var pubEl = document.querySelector('[data-field="publisher"] a, .publisher a, a[href*="/4010-"]');
     var bodyText = document.body ? document.body.innerText : '';
-    var yearM = bodyText.match(/(?:Cover Date|In Store Date|Start Year)\\s*[:\\-]?\\s*([^\\n]{0,40})/i);
+    var yearM = bodyText.match(/(?:Cover Date|In Store Date|Release Date|Start Year)\\s*[:\\-]?\\s*([^\\n]{0,40})/i);
+    if (!volume) {
+      var volLab = bodyText.match(/(?:^|\\n)\\s*Volume\\s*[:\\-]?\\s*([^\\n]{1,30})/i);
+      if (volLab) {
+        var vm = volLab[1].match(/\\b(\\d+)\\b/);
+        if (vm) volume = vm[1];
+      }
+    }
+    var releaseYear = cleanYearStr(yearM ? yearM[1] : '') || (volYearM ? parseInt(volYearM[1], 10) || 0 : 0);
     var creators = Array.prototype.map.call(document.querySelectorAll('#credits a, .wiki-details .person a'), txt)
       .filter(Boolean).slice(0, 4).join(', ');
     var desc = metaContent('meta[property="og:description"]') || metaContent('meta[name="description"]');
+    var imgEl = document.querySelector('div.wiki-item-display img, .wiki-image img, img[itemprop="image"]');
+    var coverRaw = (imgEl ? (imgEl.currentSrc || imgEl.getAttribute('data-src') || imgEl.getAttribute('src')) : '') ||
+      metaContent('meta[property="og:image"]');
+    var cleanTitle = '';
+    if (h1 && !/^#/.test(h1)) {
+      cleanTitle = subM ? h1.replace(/\\s*[-\\u2013\\u2014:]\\s*.+$/, '').trim() : h1;
+    } else if (series && issueNumber) {
+      cleanTitle = series + ' #' + issueNumber;
+    } else {
+      cleanTitle = h1 || series || 'Comic Vine Entry';
+    }
+    if (!series && cleanTitle) {
+      var inferredSeries = cleanTitle.match(/^(.+?)\\s+#[A-Za-z0-9./\\-]+/);
+      if (inferredSeries) series = inferredSeries[1].trim();
+    }
+    var hasRealTitle = !!(h1 || series);
+    var readyScore = (hasRealTitle ? 2 : 0) + (releaseYear ? 1 : 0) + (coverRaw ? 1 : 0) + (issueNumber || !isIssue ? 1 : 0);
     return {
+      __coverEl: imgEl || null,
+      __readyScore: readyScore,
+      __readyTarget: isIssue ? 5 : 4,
+      __readyMissing: (!hasRealTitle ? 'title' : !releaseYear ? 'date' : !coverRaw ? 'cover' : ''),
       collectionType: 'comics',
-      title: h1 || (series && issueNumber ? series + ' #' + issueNumber : 'Comic Vine Entry'),
+      title: cleanTitle,
+      subtitle: subtitle || undefined,
       creator: creators || undefined,
       publisher: txt(pubEl) || undefined,
-      releaseYear: cleanYearStr(yearM ? yearM[1] : '') || undefined,
+      releaseYear: releaseYear || undefined,
       format: isIssue ? 'Single Issue' : 'Volume / Series',
       series: series || undefined,
       issueNumber: issueNumber || undefined,
-      coverUrl: safeAbsUrl(metaContent('meta[property="og:image"]')) || undefined,
+      volume: volume || undefined,
+      coverUrl: safeAbsUrl(coverRaw) || undefined,
       notes: desc ? desc.slice(0, 1500) : undefined,
       sourceUrl: cvId ? 'https://comicvine.gamespot.com/c/' + cvId + '/' : location.href,
       externalId: cvId || undefined,
@@ -621,18 +670,22 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       return m && m[1] ? m[1].replace(/\\s+/g, ' ').trim() : '';
     }
 
-    var h1 = txt(document.querySelector('h1.issue-title, h1.entry-title, h1'));
+    var h1 = txt(document.querySelector('h1.issue-title, h1.entry-title, main h1, h1'));
     var ogTitle = metaContent('meta[property="og:title"]')
       .replace(/\\s*[\\|\\u2014\\-]\\s*CovrPrice.*$/i, '')
       .trim();
     var rawTitle = h1 || String(ld.name || '').trim() || ogTitle || '';
+    var isGenericTitle = !rawTitle || /^covrprice\\b/i.test(rawTitle) || /^loading\\b/i.test(rawTitle);
 
     var series = '';
     var issueNumber = '';
-    var seriesMatch = rawTitle.match(/^(.+?)\\s+#([A-Za-z0-9.\\-]+)/);
+    var volume = '';
+    var titleSubtitle = '';
+    var seriesMatch = rawTitle.match(/^(.+?)\\s+#\\s*([A-Za-z0-9./\\-]+)(?:\\s*[-\\u2013\\u2014:]\\s*(.+))?$/);
     if (seriesMatch) {
       series = seriesMatch[1].trim();
-      issueNumber = seriesMatch[2].trim();
+      issueNumber = seriesMatch[2].replace(/[\\s.,;:]+$/, '').trim();
+      if (seriesMatch[3]) titleSubtitle = seriesMatch[3].trim();
     }
     var breadcrumbLinks = Array.prototype.slice.call(
       document.querySelectorAll('.breadcrumb a, nav[aria-label*="breadcrumb" i] a, a[href*="/series/"]')
@@ -647,15 +700,30 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       }
     }
     if (!issueNumber) {
-      var issueLab = findLabeled(/(?:^|\\n)\\s*Issue(?:\\s*#)?\\s*[:\\-]?\\s*#?([A-Za-z0-9.\\-]{1,20})/i);
+      var issueLab = findLabeled(/(?:^|\\n)\\s*Issue(?:\\s*#)?\\s*[:\\-]?\\s*#?([A-Za-z0-9./\\-]{1,20})/i);
       if (issueLab) issueNumber = issueLab;
     }
     if (!series && slug) {
-      var slugParts = slug.match(/^(.+?)(?:-vol-\\d+)?-(\\d+[a-z]?)(?:-|$)/i);
+      var slugParts = slug.match(/^(.+?)(?:-vol-(\\d+))?-(\\d+[a-z]?)(?:-|$)/i);
       if (slugParts) {
         series = slugParts[1].replace(/-/g, ' ').replace(/\\b\\w/g, function (c) { return c.toUpperCase(); });
-        if (!issueNumber) issueNumber = slugParts[2];
+        if (slugParts[2]) volume = slugParts[2];
+        if (!issueNumber) issueNumber = slugParts[3];
       }
+    }
+    var volInSeries = series.match(/\\b(?:vol\\.?|volume)\\s*(\\d+)\\b/i);
+    if (volInSeries) {
+      if (!volume) volume = volInSeries[1];
+      series = series.replace(/[,\\s]*\\(?\\b(?:vol\\.?|volume)\\s*\\d+\\b\\)?/i, '').trim();
+    }
+    var seriesYearM = series.match(/\\(((?:19|20)\\d{2})(?:\\s*[-\\u2013]\\s*(?:(?:19|20)\\d{2}|present)?)?\\)\\s*$/i);
+    if (seriesYearM) {
+      series = series.replace(seriesYearM[0], '').trim();
+    }
+    if (!volume) {
+      var volLab = findLabeled(/(?:^|\\n)\\s*(?:Vol\\.?|Volume)\\s*[:\\-]?\\s*(\\d{1,3})/i) ||
+        (slug.match(/-vol-(\\d+)(?:-|$)/i) ? slug.match(/-vol-(\\d+)(?:-|$)/i)[1] : '');
+      if (volLab) volume = volLab;
     }
 
     var publisher = (
@@ -666,7 +734,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       findLabeled(/(?:^|\\n)\\s*(?:Cover Date|Release Date|Publication Date|Street Date)\\s*[:\\-]?\\s*([^\\n]{4,40})/i) ||
       String(ld.datePublished || '')
     );
-    var releaseYear = cleanYearStr(coverDateRaw) || cleanYearStr(rawTitle);
+    var releaseYear = cleanYearStr(coverDateRaw) || cleanYearStr(rawTitle) || (seriesYearM ? parseInt(seriesYearM[1], 10) || 0 : 0);
 
     var upcRaw = (
       findLabeled(/(?:^|\\n)\\s*(?:UPC|Barcode|ISBN)\\s*[:\\-]?\\s*([0-9Xx\\-\\s]{10,24})/i) ||
@@ -677,7 +745,8 @@ export const UNIVERSAL_EXTRACTORS_JS = `
 
     var variantText = (
       txt(document.querySelector('.variant-description, .variant-title, .issue-subtitle, h2.variant')) ||
-      findLabeled(/(?:^|\\n)\\s*Variant(?:\\s+Description)?\\s*[:\\-]?\\s*([^\\n]{2,120})/i)
+      findLabeled(/(?:^|\\n)\\s*Variant(?:\\s+Description)?\\s*[:\\-]?\\s*([^\\n]{2,120})/i) ||
+      titleSubtitle
     );
     var formatHint = (rawTitle + ' ' + variantText + ' ' + slug).toLowerCase();
     var format = 'Single Issue';
@@ -701,14 +770,22 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     // Prefer Raw / Near Mint FMV over graded slab prices when visible
     var estVal = 0;
     var ldPrice = ld.offers && (Array.isArray(ld.offers) ? ld.offers[0] : ld.offers);
-    var rawPriceM =
-      bodyText.match(/(?:Raw(?:\\s+Value|\\s+FMV)?|NM\\s*(?:9\\.[0-8])?\\s*(?:FMV|Value)?|Fair Market Value|Est\\.?\\s*Value|FMV)\\s*[:\\-\\n\\s]{0,16}\\$\\s*([0-9,]+(?:\\.\\d{1,2})?)/i);
-    if (rawPriceM) {
-      estVal = parseFloat(rawPriceM[1].replace(/,/g, '')) || 0;
-    } else if (ldPrice && ldPrice.price) {
-      estVal = parseFloat(String(ldPrice.price).replace(/[^0-9.]/g, '')) || 0;
+    var rawPricePatterns = [
+      /(?:Raw(?:\\s+Value|\\s+FMV|\\s+Price)?|Ungraded(?:\\s+Value|\\s+FMV)?)\\s*[:\\-\\n\\s]{0,20}\\$\\s*([0-9,]+(?:\\.\\d{1,2})?)/i,
+      /(?:NM\\s*(?:9\\.[0-8])?\\s*(?:FMV|Value|Price)?|Near\\s+Mint\\s*(?:FMV|Value)?)\\s*[:\\-\\n\\s]{0,20}\\$\\s*([0-9,]+(?:\\.\\d{1,2})?)/i,
+      /(?:Fair\\s+Market\\s+Value|Current\\s+Value|Est\\.?\\s*Value|FMV)\\s*[:\\-\\n\\s]{0,20}\\$\\s*([0-9,]+(?:\\.\\d{1,2})?)/i,
+    ];
+    for (var pi = 0; pi < rawPricePatterns.length && estVal <= 0; pi++) {
+      var pm = bodyText.match(rawPricePatterns[pi]);
+      if (pm && pm[1]) {
+        var parsedP = parseFloat(pm[1].replace(/,/g, '')) || 0;
+        if (parsedP > 0 && parsedP <= 10000000) estVal = parsedP;
+      }
     }
-    if (estVal < 0 || estVal > 10000000) estVal = 0;
+    if (estVal <= 0 && ldPrice && ldPrice.price) {
+      var ldp = parseFloat(String(ldPrice.price).replace(/[^0-9.]/g, '')) || 0;
+      if (ldp > 0 && ldp <= 10000000) estVal = ldp;
+    }
 
     function pickImgSrc(img) {
       if (!img) return '';
@@ -750,7 +827,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     var titleWords = (series || rawTitle || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\\s+/).filter(function (w) { return w.length >= 3; });
 
     var explicitImgs = document.querySelectorAll(
-      'img.issue-cover, .cover-image img, .issue-image img, .comic-cover img, [data-cover] img, [itemprop="image"]'
+      'img.issue-cover, .cover-image img, .issue-image img, .comic-cover img, .product-gallery img, .issue-gallery img, [data-cover] img, [itemprop="image"]'
     );
     for (var ei = 0; ei < explicitImgs.length; ei++) {
       var ex = explicitImgs[ei];
@@ -767,14 +844,17 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       var allImgs = document.querySelectorAll('img');
       for (var ii = 0; ii < allImgs.length; ii++) {
         var im = allImgs[ii];
+        if (im.closest && im.closest('header, nav, footer, .related, .similar, .recommendations, [class*="recent"], [class*="trending"]')) continue;
         var imUrl = pickImgSrc(im);
         if (!imUrl) continue;
         var alt = String(im.alt || '');
         var cls = String(im.className || '');
         if (isLikelyNonCover(imUrl, alt, cls)) continue;
         var rect = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0, top: 9999 };
-        var w = Math.max(im.naturalWidth || 0, Math.round(rect.width || 0));
-        var h = Math.max(im.naturalHeight || 0, Math.round(rect.height || 0));
+        var attrW = parseInt(im.getAttribute('width') || '0', 10) || 0;
+        var attrH = parseInt(im.getAttribute('height') || '0', 10) || 0;
+        var w = Math.max(im.naturalWidth || 0, Math.round(rect.width || 0), attrW);
+        var h = Math.max(im.naturalHeight || 0, Math.round(rect.height || 0), attrH);
         if (w > 0 && h > 0 && (w < 100 || h < 130)) continue;
         var ratio = w > 0 ? h / w : 0;
         var score = 0;
@@ -791,7 +871,6 @@ export const UNIVERSAL_EXTRACTORS_JS = `
           if (altLower.indexOf(titleWords[tw]) >= 0) hits++;
         }
         if (hits > 0) score += Math.min(25, hits * 8);
-        if (im.closest && im.closest('header, nav, footer')) score -= 50;
         if (score > bestScore && score >= 35) {
           bestScore = score;
           bestCoverEl = im;
@@ -816,9 +895,30 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     if (desc && desc !== keyInfo) noteParts.push(desc);
     var notes = noteParts.join(' · ').slice(0, 1500);
 
-    var displayTitle = rawTitle || (series && issueNumber ? series + ' #' + issueNumber : 'CovrPrice Comic');
+    var displayTitle = !isGenericTitle
+      ? (seriesMatch && titleSubtitle ? (series + ' #' + issueNumber).trim() : rawTitle)
+      : (series && issueNumber ? series + ' #' + issueNumber : 'CovrPrice Comic');
+    var coverDecoded = !!(bestCoverEl && bestCoverEl.complete && bestCoverEl.naturalWidth > 0);
+    var readyScore =
+      (!isGenericTitle ? 3 : 0) +
+      (estVal > 0 ? 3 : 0) +
+      (coverDecoded ? 2 : coverRaw ? 1 : 0) +
+      (publisher ? 1 : 0) +
+      (releaseYear ? 1 : 0) +
+      (barcode ? 1 : 0);
+    var readyMissing = isGenericTitle
+      ? 'title'
+      : estVal <= 0
+        ? 'value'
+        : !coverRaw
+          ? 'cover'
+          : (!coverDecoded && bestCoverEl ? 'cover image' : '');
+
     return {
       __coverEl: bestCoverEl,
+      __readyScore: readyScore,
+      __readyTarget: 8,
+      __readyMissing: readyMissing,
       collectionType: 'comics',
       title: displayTitle,
       subtitle: variantText && variantText !== displayTitle ? variantText.slice(0, 200) : undefined,
@@ -829,6 +929,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       format: format,
       series: series || undefined,
       issueNumber: issueNumber || undefined,
+      volume: volume || undefined,
       estimatedValue: estVal > 0 ? Math.round(estVal * 100) / 100 : undefined,
       coverUrl: safeAbsUrl(coverRaw) || undefined,
       notes: notes || undefined,
@@ -852,13 +953,19 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     else item = extractOpenLibrary();
 
     var coverEl = item.__coverEl || null;
+    var readyScore = typeof item.__readyScore === 'number' ? item.__readyScore : 0;
+    var readyTarget = typeof item.__readyTarget === 'number' ? item.__readyTarget : 0;
+    var readyMissing = typeof item.__readyMissing === 'string' ? item.__readyMissing : '';
     if ('__coverEl' in item) delete item.__coverEl;
+    if ('__readyScore' in item) delete item.__readyScore;
+    if ('__readyTarget' in item) delete item.__readyTarget;
+    if ('__readyMissing' in item) delete item.__readyMissing;
 
     if (overrideCollectionType) {
       item.collectionType = overrideCollectionType;
     }
 
-    var shouldCapture = site.id === 'covrprice' && !!(item.coverUrl || coverEl);
+    var shouldCapture = (site.id === 'covrprice' || site.id === 'comicvine') && !!(item.coverUrl || coverEl);
     var capturePromise = shouldCapture && typeof captureCoverData === 'function'
       ? captureCoverData(item.coverUrl || '', coverEl)
       : Promise.resolve('');
@@ -869,11 +976,15 @@ export const UNIVERSAL_EXTRACTORS_JS = `
         item.coverUrl = dataUrl;
         coverCaptured = true;
       }
+      var finalScore = readyScore + (coverCaptured ? 2 : 0);
       var safeFile = 'cache-' + site.id + '-' + String(item.externalId || 'item').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) + '.json';
       return {
         fileName: safeFile,
         summaryTitle: item.title || site.label,
         coverCaptured: coverCaptured,
+        readyScore: finalScore,
+        readyTarget: readyTarget,
+        readyMissing: coverCaptured && readyMissing === 'cover image' ? '' : readyMissing,
         item: item,
         payload: {
           source: 'cache-auto-importer',

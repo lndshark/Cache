@@ -54,7 +54,7 @@ export function extractComicSeries(item: CollectionItem): string {
 }
 
 export function extractComicIssue(item: CollectionItem): string {
-  const rawIssue = item.customFields?.issue;
+  const rawIssue = item.customFields?.issue ?? item.customFields?.issueNumber;
   if (rawIssue !== undefined && rawIssue !== null && String(rawIssue).trim()) {
     return String(rawIssue).trim();
   }

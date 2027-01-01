@@ -437,21 +437,35 @@ async function importFromComicVine(parsed: URL): Promise<ServerImportedItem> {
   if (!first) {
     throw new AutoImportError(`No Comic Vine record found for ${cvId}.`, 404);
   }
-  const title = cleanText(first.title, 240) || `Comic Vine ${cvId}`;
-  const hashMatch = title.match(/^(.+?)\s+#([A-Za-z0-9.\-]+)$/);
+  const rawTitle = cleanText(first.title, 240) || `Comic Vine ${cvId}`;
+  const hashMatch = rawTitle.match(/^(.+?)\s+#\s*([A-Za-z0-9./\-]+)(?:\s*[-–—:]\s*(.+))?$/);
+  let series = hashMatch ? cleanText(hashMatch[1], 200) : '';
+  const issueNumber = hashMatch ? cleanText(hashMatch[2], 40) : '';
+  const parsedSub = hashMatch && hashMatch[3] ? cleanText(hashMatch[3], 200) : '';
+  let volume = '';
+  if (series) {
+    const volM = series.match(/\b(?:vol\.?|volume)\s*(\d+)\b/i);
+    if (volM) {
+      volume = volM[1];
+      series = series.replace(/[,\s]*\(?\b(?:vol\.?|volume)\s*\d+\b\)?/i, '').trim();
+    }
+    series = series.replace(/\s*\((?:19|20)\d{2}(?:\s*[-–]\s*(?:(?:19|20)\d{2}|present)?)?\)\s*$/i, '').trim();
+  }
+  const title = hashMatch && parsedSub ? `${series || hashMatch[1].trim()} #${issueNumber}` : rawTitle;
   return {
     provider: 'comicvine',
     collectionType: 'comics',
     title,
-    subtitle: cleanText(first.subtitle, 200) || undefined,
+    subtitle: cleanText(first.subtitle, 200) || parsedSub || undefined,
     creator: cleanText(first.creator, 240) || undefined,
     publisher: cleanText(first.publisher, 160) || undefined,
     releaseYear: cleanYear(first.releaseYear),
     barcode: cleanText(first.barcode, 64) || undefined,
     format: cleanText(first.format, 120) || undefined,
     genre: cleanText(first.genre, 180) || undefined,
-    series: hashMatch ? cleanText(hashMatch[1], 200) : undefined,
-    issueNumber: hashMatch ? cleanText(hashMatch[2], 40) : undefined,
+    series: series || undefined,
+    issueNumber: issueNumber || undefined,
+    volume: volume || undefined,
     coverUrl: safeHttpsUrl(first.coverUrl),
     sourceUrl: safeHttpsUrl(first.sourceUrl) || `https://comicvine.gamespot.com/c/${cvId}/`,
     externalId: cvId,

@@ -389,6 +389,27 @@ ${directSendHelpers}
     }
   }
 
+  function waitForImgLoad(imgEl, timeoutMs) {
+    return new Promise(function (resolve) {
+      if (!imgEl) { resolve(false); return; }
+      if (imgEl.complete) { resolve(!!imgEl.naturalWidth); return; }
+      var done = false;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        imgEl.removeEventListener('load', onLoad);
+        imgEl.removeEventListener('error', onErr);
+        resolve(ok);
+      }
+      function onLoad() { finish(!!imgEl.naturalWidth); }
+      function onErr() { finish(false); }
+      var timer = setTimeout(function () { finish(!!imgEl.naturalWidth); }, timeoutMs || 3500);
+      imgEl.addEventListener('load', onLoad, { once: true });
+      imgEl.addEventListener('error', onErr, { once: true });
+    });
+  }
+
   function captureCoverData(url, imgEl) {
     var direct = imgEl ? grabCanvas(imgEl) : '';
     if (direct) return Promise.resolve(direct);
@@ -397,16 +418,17 @@ ${directSendHelpers}
       var u = new URL(String(url || ''), location.origin);
       if (u.protocol === 'https:' || u.protocol === 'http:') safe = u.toString();
     } catch (e) {}
-    if (!safe) return Promise.resolve('');
+    if (!safe && !imgEl) return Promise.resolve('');
 
     function tryCrossOriginImage() {
+      if (!safe) return Promise.resolve('');
       return new Promise(function (resolve) {
         var done = false;
         var im = new Image();
         im.crossOrigin = 'anonymous';
         var timer = setTimeout(function () {
           if (!done) { done = true; resolve(''); }
-        }, 4000);
+        }, 6000);
         im.onload = function () {
           if (!done) {
             done = true;
@@ -427,14 +449,14 @@ ${directSendHelpers}
 
     function tryFetchBlob() {
       return new Promise(function (resolve) {
-        if (typeof fetch !== 'function' || typeof FileReader !== 'function') {
+        if (!safe || typeof fetch !== 'function' || typeof FileReader !== 'function') {
           resolve('');
           return;
         }
         var done = false;
         var timer = setTimeout(function () {
           if (!done) { done = true; resolve(''); }
-        }, 4000);
+        }, 6000);
         fetch(safe, { credentials: 'include' })
           .then(function (r) {
             if (!r.ok) return null;
@@ -467,8 +489,17 @@ ${directSendHelpers}
       });
     }
 
-    return tryCrossOriginImage().then(function (du) {
-      return du || tryFetchBlob();
+    var waitStep = (imgEl && !imgEl.complete)
+      ? waitForImgLoad(imgEl, 3500).then(function (loaded) {
+          return loaded ? grabCanvas(imgEl) : '';
+        })
+      : Promise.resolve('');
+
+    return waitStep.then(function (waitedDu) {
+      if (waitedDu) return waitedDu;
+      return tryCrossOriginImage().then(function (du) {
+        return du || tryFetchBlob();
+      });
     });
   }
 
@@ -1157,17 +1188,46 @@ ${
     minBtn.onclick = function () { minimized = true; syncVisibility(); };
     miniBtn.onclick = function () { minimized = false; syncVisibility(); };
 
-    function refreshData() {
-      primaryBtn.disabled = true;
-      primaryBtn.style.opacity = '0.6';
-      openTabBtn.style.display = 'none';
-      statusEl.textContent = UNIVERSAL_SITE
-        ? 'Extracting metadata...'
-        : (IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...');
+    var scanSeq = 0;
+    var bestReadyScore = -1;
+    var lastScannedUrl = location.href;
+    var autoRetryTimers = [];
+    var domObserver = null;
+    var domDebounce = null;
+    var isDynamicComicSite = !!(UNIVERSAL_SITE && (UNIVERSAL_SITE.id === 'covrprice' || UNIVERSAL_SITE.id === 'comicvine'));
+
+    function stopAutoRescans() {
+      autoRetryTimers.forEach(function (id) { clearTimeout(id); });
+      autoRetryTimers = [];
+      if (domDebounce) { clearTimeout(domDebounce); domDebounce = null; }
+      if (domObserver) {
+        try { domObserver.disconnect(); } catch (e) {}
+        domObserver = null;
+      }
+    }
+
+    function refreshData(opts) {
+      var isAuto = !!(opts && opts.auto);
+      var mySeq = ++scanSeq;
+      if (!isAuto) {
+        primaryBtn.disabled = true;
+        primaryBtn.style.opacity = '0.6';
+        openTabBtn.style.display = 'none';
+        statusEl.textContent = UNIVERSAL_SITE
+          ? 'Extracting metadata...'
+          : (IS_CARD ? 'Capturing front & back images...' : 'Scanning checklist rows...');
+      }
       var runner = UNIVERSAL_SITE
         ? extractUniversalSitePayload(UNIVERSAL_SITE, overrideCollectionType)
         : (IS_CARD ? extractCardPayload() : extractChecklistPayload());
       return runner.then(function (res) {
+        if (mySeq !== scanSeq) return res;
+        var nextScore = typeof res.readyScore === 'number' ? res.readyScore : 0;
+        // Never replace a richer auto-captured snapshot with a worse mid-render snapshot
+        if (isAuto && latestPayload && bestReadyScore > nextScore) {
+          return res;
+        }
+        bestReadyScore = nextScore;
         latestPayload = res.payload;
         latestFileName = res.fileName;
         titleEl.textContent = res.summaryTitle;
@@ -1176,14 +1236,23 @@ ${
           colSelect.value = overrideCollectionType || it.collectionType || UNIVERSAL_SITE.defaultCollection;
           var bits = [];
           if (it.releaseYear) bits.push(String(it.releaseYear));
+          if (it.estimatedValue) bits.push('$' + Number(it.estimatedValue).toFixed(2));
           if (it.format) bits.push(it.format);
           if (it.barcode) bits.push(it.barcode);
           else if (it.externalId) bits.push(it.externalId);
           if (it.coverUrl) bits.push(res.coverCaptured || String(it.coverUrl).indexOf('data:image/') === 0 ? 'Cover captured' : 'Cover ready');
+          var targetScore = typeof res.readyTarget === 'number' ? res.readyTarget : 0;
+          var stillLoading = isDynamicComicSite && targetScore > 0 && nextScore < targetScore && res.readyMissing;
+          if (stillLoading && isAuto) {
+            bits.push('syncing ' + res.readyMissing + '...');
+          }
           statusEl.textContent = bits.length > 0 ? bits.join(' · ') : 'Ready to send to Cache';
-          statusEl.style.color = '#34D399';
+          statusEl.style.color = stillLoading ? '#D99B26' : '#34D399';
           primaryBtn.disabled = false;
           primaryBtn.style.opacity = '1';
+          if (isDynamicComicSite && targetScore > 0 && nextScore >= targetScore) {
+            stopAutoRescans();
+          }
         } else if (IS_CARD) {
           var badges = [];
           badges.push(res.frontCaptured ? 'Front ready' : 'Front URL only');
@@ -1210,7 +1279,30 @@ ${
       });
     }
 
-    rescanBtn.onclick = function () { refreshData(); };
+    function scheduleHydrationRescans() {
+      stopAutoRescans();
+      if (!isDynamicComicSite) return;
+      [700, 1600, 3000, 5000].forEach(function (ms) {
+        autoRetryTimers.push(setTimeout(function () { refreshData({ auto: true }); }, ms));
+      });
+      if (typeof MutationObserver === 'function' && document.body) {
+        domObserver = new MutationObserver(function () {
+          if (domDebounce) clearTimeout(domDebounce);
+          domDebounce = setTimeout(function () {
+            refreshData({ auto: true });
+          }, 450);
+        });
+        try {
+          domObserver.observe(document.body, { childList: true, subtree: true });
+        } catch (e) {}
+        autoRetryTimers.push(setTimeout(stopAutoRescans, 10000));
+      }
+    }
+
+    rescanBtn.onclick = function () {
+      bestReadyScore = -1;
+      refreshData({ auto: false });
+    };
 
     function openCacheWindowFallback() {
       if (!latestPayload) return;
@@ -1299,9 +1391,28 @@ ${
     document.body.appendChild(root);
     syncVisibility();
 
-    refreshData();
-    if (IS_CARD) {
-      window.addEventListener('load', function () { refreshData(); }, { once: true });
+    refreshData({ auto: isDynamicComicSite });
+    if (IS_CARD || isDynamicComicSite) {
+      window.addEventListener('load', function () {
+        refreshData({ auto: isDynamicComicSite });
+      }, { once: true });
+    }
+    if (isDynamicComicSite) {
+      scheduleHydrationRescans();
+      setInterval(function () {
+        if (location.href !== lastScannedUrl) {
+          lastScannedUrl = location.href;
+          bestReadyScore = -1;
+          latestPayload = null;
+          primaryBtn.textContent = 'Send to Cache';
+          var detected = detectUniversalSite();
+          if (detected) {
+            UNIVERSAL_SITE = detected;
+            refreshData({ auto: true });
+            scheduleHydrationRescans();
+          }
+        }
+      }, 1000);
     }
   }
 

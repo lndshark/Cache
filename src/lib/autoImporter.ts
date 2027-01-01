@@ -527,21 +527,139 @@ function extractCanonicalProviderKey(rawUrl?: string): string {
   return `url:${host}${path.toLowerCase()}`;
 }
 
+interface ParsedComicIssue {
+  raw: string;
+  base: string;
+  variant: string;
+  isAnnual: boolean;
+}
+
+function parseComicIssueToken(raw?: string): ParsedComicIssue {
+  const original = String(raw || '').trim();
+  if (!original) return { raw: '', base: '', variant: '', isAnnual: false };
+
+  let s = original
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isAnnual = /\bannual\b/i.test(s);
+  if (isAnnual) {
+    s = s.replace(/\bannual\s*(?:#\s*)?/i, '').trim();
+  }
+
+  let variant = '';
+  const parenVar = s.match(/\(([^)]+)\)/);
+  if (parenVar) {
+    const inside = parenVar[1].toLowerCase().trim();
+    const coverLetter = inside.match(/^(?:cover|cov|var(?:iant)?)\s*([a-z0-9]{1,3})$/i);
+    if (coverLetter) {
+      variant = coverLetter[1].toLowerCase();
+    } else if (/newsstand|direct|foil|virgin|facsimile|incentive|ratio|sketch|incent/.test(inside)) {
+      variant = inside.replace(/[^a-z0-9]+/g, '');
+    }
+    s = s.replace(/\([^)]*\)/g, '').trim();
+  }
+
+  // Strip trailing " - Story Title" / subtitle
+  s = s.replace(/\s+[-–—:]\s+.+$/, '').trim();
+
+  // Match formats like "001A", "1-A", "1.1", "-1", "1/2", "300 Newsstand"
+  const m = s.match(/^(-?\d+(?:[./]\d+)?)\s*[-–]?\s*([A-Za-z][A-Za-z0-9]*)?$/);
+  if (m) {
+    let base = m[1];
+    if (/^-?\d+$/.test(base)) {
+      base = base.replace(/^(-?)0+(?=\d)/, '$1');
+    }
+    const suffix = (m[2] || '').toLowerCase();
+    if (suffix && !variant) variant = suffix;
+    return { raw: original, base, variant, isAnnual };
+  }
+
+  // Trailing word after number like "300 Newsstand"
+  const m2 = s.match(/^(-?\d+(?:[./]\d+)?)\s+(.+)$/);
+  if (m2) {
+    let base = m2[1];
+    if (/^-?\d+$/.test(base)) {
+      base = base.replace(/^(-?)0+(?=\d)/, '$1');
+    }
+    if (!variant) {
+      variant = m2[2].toLowerCase().replace(/[^a-z0-9]+/g, '');
+    }
+    return { raw: original, base, variant, isAnnual };
+  }
+
+  const fallback = s.toLowerCase().replace(/[^a-z0-9./-]+/g, '');
+  return { raw: original, base: fallback, variant, isAnnual };
+}
+
 function normIssueToken(raw?: string): string {
-  const cleaned = String(raw || '')
-    .trim()
-    .replace(/^#+/, '')
-    .replace(/\s+/g, '')
-    .toLowerCase();
-  return /^\d+$/.test(cleaned) ? cleaned.replace(/^0+(?=\d)/, '') : cleaned;
+  const parsed = parseComicIssueToken(raw);
+  return `${parsed.isAnnual ? 'annual:' : ''}${parsed.base}${parsed.variant ? `:${parsed.variant}` : ''}`;
+}
+
+function extractComicSeriesInfo(raw?: string): { token: string; volume: string; startYear: number } {
+  let s = String(raw || '').trim();
+  let volume = '';
+  let startYear = 0;
+
+  const volMatch = s.match(/\b(?:vol\.?|volume)\s*(\d+)\b/i);
+  if (volMatch) {
+    volume = volMatch[1];
+    s = s.replace(/[,\s]*\(?\b(?:vol\.?|volume)\s*\d+\b\)?/gi, ' ');
+  }
+
+  const yearMatch = s.match(/\(((?:19|20)\d{2})(?:\s*[-–]\s*(?:(?:19|20)\d{2}|present)?)?\)/i);
+  if (yearMatch) {
+    startYear = parseInt(yearMatch[1], 10) || 0;
+    s = s.replace(yearMatch[0], ' ');
+  }
+
+  const token = s
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^(?:the|a|an)\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { token, volume, startYear };
+}
+
+function normalizeComicPublisherKey(raw?: string): string {
+  const s = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!s) return '';
+  if (s.includes('marvel')) return 'marvel';
+  if (s === 'dc' || s.startsWith('dc comics') || s.includes('detective comics')) return 'dc';
+  if (s.startsWith('image')) return 'image';
+  if (s.startsWith('dark horse')) return 'darkhorse';
+  if (s.startsWith('idw')) return 'idw';
+  if (s.startsWith('boom')) return 'boom';
+  if (s.startsWith('dynamite')) return 'dynamite';
+  if (s.startsWith('valiant')) return 'valiant';
+  if (s.startsWith('archie')) return 'archie';
+  return s;
 }
 
 function normalizeSeriesToken(raw?: string): string {
-  return String(raw || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/^(?:the|a|an)\s+/, '')
-    .trim();
+  return extractComicSeriesInfo(raw).token;
+}
+
+function extractComicVineIdFromText(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/\b((?:4000|4050)-\d+)\b/);
+  return m ? m[1].toLowerCase() : '';
+}
+
+function extractCovrPriceSlugFromUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/covrprice\.com\/issue\/([a-z0-9-]+)/i);
+  return m ? m[1].toLowerCase() : '';
 }
 
 function compareTitleSimilarity(
@@ -612,19 +730,32 @@ export function evaluateImportMatches(
     incoming.collectionType === 'games' && incoming.platform
       ? matchGamePlatform(incoming.platform) || incoming.platform.trim()
       : '';
-  const incomingComicSeries =
+  const incomingComicSeriesInfo =
     incoming.collectionType === 'comics'
-      ? normalizeSeriesToken(
+      ? extractComicSeriesInfo(
           incoming.series ||
             incoming.title.replace(/\s*#[A-Za-z0-9./()-]+.*$/, '')
         )
-      : '';
-  const incomingComicIssue =
+      : { token: '', volume: '', startYear: 0 };
+  const incomingComicSeries = incomingComicSeriesInfo.token;
+  const incomingComicVolume = String(incoming.volume || incomingComicSeriesInfo.volume || '').replace(/\D+/g, '');
+  const incomingComicIssueParsed =
     incoming.collectionType === 'comics'
-      ? normIssueToken(
+      ? parseComicIssueToken(
           incoming.issueNumber ||
-            (incoming.title.match(/\s+#([A-Za-z0-9./()-]+)/)?.[1] || '')
+            (incoming.title.match(/\s+#\s*([A-Za-z0-9./()-]+(?:\s*\([^)]+\))?)/)?.[1] || '')
         )
+      : { raw: '', base: '', variant: '', isAnnual: false };
+  const incomingComicIssue = normIssueToken(incomingComicIssueParsed.raw);
+  const incomingPublisherKey =
+    incoming.collectionType === 'comics' ? normalizeComicPublisherKey(incoming.publisher) : '';
+  const incomingCvId =
+    incoming.provider === 'comicvine'
+      ? extractComicVineIdFromText(incoming.externalId) || extractComicVineIdFromText(incoming.sourceUrl)
+      : '';
+  const incomingCpSlug =
+    incoming.provider === 'covrprice'
+      ? (incomingExtId || extractCovrPriceSlugFromUrl(incoming.sourceUrl))
       : '';
 
   const candidates: ImportMatchCandidate[] = [];
@@ -658,21 +789,32 @@ export function evaluateImportMatches(
       reasons.push('Same source link');
     }
 
-    // 2. Provider External ID / Comic Vine ID / CovrPrice ID
-    if (incomingExtId) {
-      const existingCv = String(cf.comicVineId || '').trim().toLowerCase();
-      const existingCp = String(cf[COVRPRICE_ID_KEY] || '').trim().toLowerCase();
+    // 2. Provider External ID / Comic Vine ID / CovrPrice ID (checks dedicated fields, externalId, and sourceUrl)
+    const existingCv =
+      extractComicVineIdFromText(String(cf.comicVineId || '')) ||
+      (String(cf.externalIdSource || '').toLowerCase().includes('comic vine')
+        ? extractComicVineIdFromText(String(cf.externalId || ''))
+        : '') ||
+      extractComicVineIdFromText(rawExistingUrl);
+    const existingCp =
+      String(cf[COVRPRICE_ID_KEY] || '').trim().toLowerCase() ||
+      (String(cf.externalIdSource || '').toLowerCase().includes('covrprice')
+        ? String(cf.externalId || '').trim().toLowerCase()
+        : '') ||
+      extractCovrPriceSlugFromUrl(rawExistingUrl);
+
+    if (incomingCvId && existingCv && existingCv === incomingCvId) {
+      score = Math.max(score, 98);
+      strongMatch = true;
+      reasons.push('Same Comic Vine ID');
+    } else if (incomingCpSlug && existingCp && existingCp === incomingCpSlug) {
+      score = Math.max(score, 98);
+      strongMatch = true;
+      reasons.push('Same CovrPrice ID');
+    } else if (incomingExtId) {
       const existingExt = String(cf.externalId || '').trim().toLowerCase();
       const existingExtSrc = String(cf.externalIdSource || '').trim().toLowerCase();
-      if (incoming.provider === 'comicvine' && existingCv && existingCv === incomingExtId) {
-        score = Math.max(score, 98);
-        strongMatch = true;
-        reasons.push('Same Comic Vine ID');
-      } else if (incoming.provider === 'covrprice' && existingCp && existingCp === incomingExtId) {
-        score = Math.max(score, 98);
-        strongMatch = true;
-        reasons.push('Same CovrPrice ID');
-      } else if (
+      if (
         existingExt &&
         existingExt === incomingExtId &&
         (!existingExtSrc || !incomingExtSrc || existingExtSrc === incomingExtSrc)
@@ -711,25 +853,76 @@ export function evaluateImportMatches(
       hasConflict = true;
     }
 
-    // 5. Comics: exact series + issue match
+    // 5. Comics: structured series + issue + variant + volume + year + publisher match
     if (
       incoming.collectionType === 'comics' &&
       item.collectionType === 'comics' &&
       incomingComicSeries &&
-      incomingComicIssue
+      incomingComicIssueParsed.base
     ) {
-      const existingSeries = normalizeSeriesToken(extractComicSeries(item));
-      const existingIssue = normIssueToken(extractComicIssue(item));
+      const existingSeriesInfo = extractComicSeriesInfo(extractComicSeries(item));
+      const existingSeries = existingSeriesInfo.token;
+      const existingVolume = String(cf.volume || existingSeriesInfo.volume || '').replace(/\D+/g, '');
+      const existingIssueParsed = parseComicIssueToken(extractComicIssue(item));
+      const existingPubKey = normalizeComicPublisherKey(item.publisher);
+
       if (
         existingSeries &&
-        existingIssue &&
+        existingIssueParsed.base &&
         existingSeries === incomingComicSeries &&
-        existingIssue === incomingComicIssue
+        existingIssueParsed.base === incomingComicIssueParsed.base &&
+        existingIssueParsed.isAnnual === incomingComicIssueParsed.isAnnual
       ) {
-        score = Math.max(score, 90);
-        if (!hasConflict) strongMatch = true;
-        reasons.push(`Same series & issue #${incomingComicIssue}`);
-        if (hasConflict) {
+        const displayIssue = `${incomingComicIssueParsed.isAnnual ? 'Annual ' : '#'}${incomingComicIssueParsed.base}`;
+        const sameYear = incomingYear > 0 && existingYear > 0 && incomingYear === existingYear;
+        const offByOneYear = incomingYear > 0 && existingYear > 0 && Math.abs(incomingYear - existingYear) === 1;
+        const majorYearDiff = incomingYear > 0 && existingYear > 0 && Math.abs(incomingYear - existingYear) >= 2;
+        const volConflicts = Boolean(incomingComicVolume && existingVolume && incomingComicVolume !== existingVolume);
+        const pubMatches = Boolean(incomingPublisherKey && existingPubKey && incomingPublisherKey === existingPubKey);
+        const pubConflicts = Boolean(incomingPublisherKey && existingPubKey && incomingPublisherKey !== existingPubKey);
+
+        const bothVariants = Boolean(incomingComicIssueParsed.variant && existingIssueParsed.variant);
+        const oneVariant = Boolean(incomingComicIssueParsed.variant) !== Boolean(existingIssueParsed.variant);
+        const variantDiffers = bothVariants && incomingComicIssueParsed.variant !== existingIssueParsed.variant;
+
+        if (variantDiffers) {
+          hasConflict = true;
+          score = Math.max(score, 76);
+          reasons.push(`Different variant (${existingIssueParsed.variant} vs ${incomingComicIssueParsed.variant})`);
+        } else if (oneVariant) {
+          hasConflict = true;
+          score = Math.max(score, 82);
+          reasons.push(`Same series & issue ${displayIssue} (check variant)`);
+        } else {
+          score = Math.max(score, 90);
+          if (!hasConflict && !volConflicts && !offByOneYear && !majorYearDiff && !pubConflicts) {
+            strongMatch = true;
+          }
+          reasons.push(`Same series & issue ${displayIssue}`);
+        }
+
+        if (sameYear) {
+          score = Math.max(score, variantDiffers ? 78 : oneVariant ? 84 : 93);
+          reasons.push('Same year');
+        } else if (offByOneYear) {
+          hasConflict = true;
+          reasons.push(`Year differs slightly (${existingYear} vs ${incomingYear})`);
+        } else if (majorYearDiff) {
+          hasConflict = true;
+          reasons.push(`Year differs (${existingYear} vs ${incomingYear})`);
+        }
+        if (volConflicts) {
+          hasConflict = true;
+          reasons.push(`Volume differs (Vol. ${existingVolume} vs Vol. ${incomingComicVolume})`);
+        }
+        if (pubMatches) {
+          score += 2;
+          reasons.push('Same publisher');
+        } else if (pubConflicts) {
+          hasConflict = true;
+          reasons.push(`Publisher differs (${item.publisher} vs ${incoming.publisher})`);
+        }
+        if (hasConflict && !reasons.includes('Different barcode/edition') && incomingBarcode && existingBarcode && incomingBarcode !== existingBarcode) {
           reasons.push('Different barcode/edition');
         }
       }
@@ -758,7 +951,7 @@ export function evaluateImportMatches(
           // Avoid false positives between different issues sharing a series title
           if (incomingComicIssue && existingIssue && incomingComicIssue !== existingIssue) {
             // Skip — clearly a different issue
-          } else if (!strongMatch) {
+          } else if (!strongMatch && score < 76) {
             score = Math.max(score, 82);
             reasons.push('Same title');
             if (yearMatches) {
