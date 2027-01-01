@@ -3,7 +3,7 @@
  *  1) A Tampermonkey / Violentmonkey userscript (.user.js)
  *  2) A Manifest V3 Chrome / Edge / Brave extension (.zip)
  *
- * Supports: TCDB, TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, and IGDB.
+ * Supports: TCDB, TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and CovrPrice.
  * Pushes captured items straight into your ALREADY-OPEN Cache tab (zero new window,
  * zero re-login) via Tampermonkey GM storage or chrome.storage.local, with Copy JSON
  * and Save .json fallbacks.
@@ -1245,7 +1245,7 @@ export function buildTcdbUserscript(cacheAppUrl: string): string {
 // @name         Cache — Universal Auto-Importer
 // @namespace    cache-collection-manager
 // @version      ${AUTO_IMPORTER_VERSION}
-// @description  Opens a floating Cache bar on TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB pages and sends items directly into your already-open Cache tab.
+// @description  Opens a floating Cache bar on TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, CovrPrice, and TCDB pages and sends items directly into your already-open Cache tab.
 ${matchLines}
 // @grant        GM_setClipboard
 // @grant        GM_setValue
@@ -1269,7 +1269,7 @@ export function buildTcdbExtensionFiles(cacheAppUrl: string): Array<{ name: stri
       name: 'Cache Universal Auto-Importer',
       version: AUTO_IMPORTER_VERSION,
       description:
-        'Adds a floating Cache bar to TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB pages and sends items straight into your already-open Cache tab.',
+        'Adds a floating Cache bar to TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, CovrPrice, and TCDB pages and sends items straight into your already-open Cache tab.',
       permissions: ['storage'],
       content_scripts: [
         {
@@ -1301,6 +1301,7 @@ Supported Sites:
 - Comic Vine (issue 4000-* & volume 4050-* pages)
 - Open Library (openlibrary.org/books/*, /works/*, /isbn/*)
 - IGDB (igdb.com/games/*)
+- CovrPrice (covrprice.com/issue/*)
 - TCDB (tcdb.com/ViewCard.cfm*, Checklist.cfm*)
 
 Quick 3-step install (or update):

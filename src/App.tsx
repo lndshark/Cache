@@ -283,6 +283,7 @@ export default function App() {
       'https://comicvine.gamespot.com',
       'https://openlibrary.org',
       'https://www.igdb.com',
+      'https://covrprice.com',
     ];
     const tabId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const channel =

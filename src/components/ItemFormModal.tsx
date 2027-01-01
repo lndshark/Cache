@@ -921,7 +921,21 @@ export function ItemFormModal({
           : String(imported.rating)
       );
     }
-    if (imported.estimatedValue && Number(currentValue) === 0 && Number(activeTarget?.currentValue || 0) === 0) {
+    const previousValue =
+      activeTarget?.id && !forceCreateNew
+        ? Number(activeTarget.currentValue ?? 0)
+        : Number(currentValue) || 0;
+    const isCovrPriceValuation =
+      imported.provider === 'covrprice' &&
+      Boolean(imported.estimatedValue && imported.estimatedValue > 0);
+    if (isCovrPriceValuation && imported.estimatedValue) {
+      setCurrentValue(String(imported.estimatedValue));
+      setValuationSourceOverride('CovrPrice Valuation');
+    } else if (
+      imported.estimatedValue &&
+      Number(currentValue) === 0 &&
+      Number(activeTarget?.currentValue || 0) === 0
+    ) {
       setCurrentValue(String(imported.estimatedValue));
     }
     if (imported.notes && !notes.trim() && !activeTarget?.notes?.trim()) {
@@ -959,6 +973,9 @@ export function ItemFormModal({
         next.volume = imported.volume;
       }
       if (imported.asin) next.asin = imported.asin;
+      if (isCovrPriceValuation && imported.estimatedValue) {
+        next.covrPriceValue = imported.estimatedValue;
+      }
       if (imported.externalId) {
         next.externalId = imported.externalId;
         next.externalIdSource = imported.externalIdSource || imported.provider;
@@ -973,10 +990,16 @@ export function ItemFormModal({
       return next;
     });
     const matchedTitle = existingMatch?.title || activeTarget?.title || imported.title;
+    const valuationNote =
+      isCovrPriceValuation && imported.estimatedValue
+        ? updatingExisting && previousValue > 0 && previousValue !== imported.estimatedValue
+          ? ` · Value updated ${CURRENCY_SYMBOLS[currency]}${previousValue} → ${CURRENCY_SYMBOLS[currency]}${imported.estimatedValue}`
+          : ` · CovrPrice FMV ${CURRENCY_SYMBOLS[currency]}${imported.estimatedValue}`
+        : '';
     setFeedback(
       updatingExisting
-        ? `Matched existing item "${matchedTitle}" — personal details preserved and missing fields filled from ${resolvedLabel}.`
-        : `Imported "${imported.title}" from ${resolvedLabel}.`
+        ? `Matched existing item "${matchedTitle}" — personal details preserved and missing fields filled from ${resolvedLabel}${valuationNote}.`
+        : `Imported "${imported.title}" from ${resolvedLabel}${valuationNote}.`
     );
   };
 
@@ -995,7 +1018,7 @@ export function ItemFormModal({
   const handleImportUniversalUrl = async () => {
     const trimmed = autoImportUrl.trim();
     if (!trimmed) {
-      setFeedback('Paste a URL from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, or IGDB.');
+      setFeedback('Paste a URL from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, or CovrPrice.');
       return;
     }
     setFetchingAutoImportUrl(true);
@@ -1752,7 +1775,7 @@ export function ItemFormModal({
                     type="url"
                     value={autoImportUrl}
                     onChange={(e) => setAutoImportUrl(e.target.value)}
-                    placeholder="Paste TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, or IGDB URL…"
+                    placeholder="Paste TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, or CovrPrice URL…"
                     className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
                   />
                   <button

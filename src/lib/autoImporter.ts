@@ -22,7 +22,8 @@ export type AutoImportProviderId =
   | 'googlebooks'
   | 'comicvine'
   | 'openlibrary'
-  | 'igdb';
+  | 'igdb'
+  | 'covrprice';
 
 export interface AutoImportProviderInfo {
   id: AutoImportProviderId;
@@ -108,6 +109,15 @@ export const AUTO_IMPORT_PROVIDERS: readonly AutoImportProviderInfo[] = [
     hint: 'Game pages (/games/...)',
   },
   {
+    id: 'covrprice',
+    label: 'CovrPrice',
+    domain: 'covrprice.com',
+    defaultCollection: 'comics',
+    collectionLabel: 'Comics',
+    directUrlSupported: false,
+    hint: 'Issue pages (/issue/...)',
+  },
+  {
     id: 'tcdb',
     label: 'TCDB',
     domain: 'tcdb.com',
@@ -140,7 +150,9 @@ export function isAllowedImporterOrigin(origin: string): boolean {
       h === 'openlibrary.org' ||
       h === 'www.openlibrary.org' ||
       h === 'igdb.com' ||
-      h === 'www.igdb.com'
+      h === 'www.igdb.com' ||
+      h === 'covrprice.com' ||
+      h === 'www.covrprice.com'
     ) {
       return true;
     }
@@ -193,6 +205,7 @@ const VALID_PROVIDER_SET = new Set<string>([
   'comicvine',
   'openlibrary',
   'igdb',
+  'covrprice',
 ]);
 
 const VALID_COLLECTION_SET = new Set<string>(ALL_COLLECTION_TYPES);
@@ -206,6 +219,7 @@ const PROVIDER_LABELS: Record<Exclude<AutoImportProviderId, 'tcdb'>, string> = {
   comicvine: 'Comic Vine',
   openlibrary: 'Open Library',
   igdb: 'IGDB',
+  covrprice: 'CovrPrice',
 };
 
 const PROVIDER_DEFAULT_COLLECTION: Record<Exclude<AutoImportProviderId, 'tcdb'>, CollectionType> = {
@@ -217,6 +231,7 @@ const PROVIDER_DEFAULT_COLLECTION: Record<Exclude<AutoImportProviderId, 'tcdb'>,
   comicvine: 'comics',
   openlibrary: 'books',
   igdb: 'games',
+  covrprice: 'comics',
 };
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -503,6 +518,10 @@ function extractCanonicalProviderKey(rawUrl?: string): string {
   if (host === 'igdb.com') {
     const m = path.match(/^\/games\/([a-z0-9-]+)/i);
     if (m) return `igdb:${m[1].toLowerCase()}`;
+  }
+  if (host === 'covrprice.com') {
+    const m = path.match(/^\/issue\/([a-z0-9-]+)/i);
+    if (m) return `covrprice:${m[1].toLowerCase()}`;
   }
   return `url:${host}${path.toLowerCase()}`;
 }
@@ -897,6 +916,9 @@ export function buildPartialItemFromImport(
   if (incoming.issueNumber) baseCf.issueNumber = incoming.issueNumber;
   if (incoming.volume) baseCf.volume = incoming.volume;
   if (incoming.asin) baseCf.asin = incoming.asin;
+  if (incoming.provider === 'covrprice' && incoming.estimatedValue && incoming.estimatedValue > 0) {
+    baseCf.covrPriceValue = incoming.estimatedValue;
+  }
   if (incoming.externalId) {
     baseCf.externalId = incoming.externalId;
     baseCf.externalIdSource = incoming.externalIdSource || PROVIDER_LABELS[incoming.provider];

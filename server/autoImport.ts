@@ -3,7 +3,7 @@ import { fetchIgdbGameBySlug } from './igdb.ts';
 import { getEffectiveProviderKey } from './secrets.ts';
 
 export interface ServerImportedItem {
-  provider: 'tmdb' | 'imdb' | 'amazon' | 'discogs' | 'googlebooks' | 'comicvine' | 'openlibrary' | 'igdb';
+  provider: 'tmdb' | 'imdb' | 'amazon' | 'discogs' | 'googlebooks' | 'comicvine' | 'openlibrary' | 'igdb' | 'covrprice';
   collectionType: 'books' | 'movies' | 'comics' | 'cards' | 'music' | 'games';
   title: string;
   subtitle?: string;
@@ -91,7 +91,7 @@ async function fetchJsonStrict(url: string, headers: Record<string, string> = {}
 function parseInputUrl(raw: string): URL {
   const trimmed = String(raw || '').trim();
   if (!trimmed) {
-    throw new AutoImportError('Paste a URL from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, or IGDB.', 400);
+    throw new AutoImportError('Paste a URL from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, or CovrPrice.', 400);
   }
   let normalized = trimmed;
   if (!/^https?:\/\//i.test(normalized)) {
@@ -546,8 +546,15 @@ export async function importItemFromUrl(rawUrl: string): Promise<ServerImportedI
     );
   }
 
+  if (host === 'covrprice.com' || host === 'www.covrprice.com') {
+    throw new AutoImportError(
+      'CovrPrice blocks direct server lookups and keeps FMV pricing in your browser session. Open that CovrPrice issue page in your browser and click "Send to Cache" on the Auto-Importer bar (or use Copy JSON).',
+      422
+    );
+  }
+
   throw new AutoImportError(
-    'Unsupported URL. Supported sites: TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, and IGDB (plus TCDB for trading cards).',
+    'Unsupported URL. Supported sites: TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and CovrPrice (plus TCDB for trading cards).',
     400
   );
 }

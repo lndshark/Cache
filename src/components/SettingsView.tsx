@@ -749,7 +749,7 @@ export function SettingsView({
               Browser Auto-Importer
             </h2>
             <p className="text-xs text-[#98A2B3] leading-relaxed">
-              Install once to send items directly into Cache from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and TCDB. Amazon and IMDb work best via this browser companion because they restrict automated server lookups.
+              Install once to send items directly into Cache from TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, CovrPrice, and TCDB. Amazon, IMDb, and CovrPrice work best via this browser companion because they restrict automated server lookups.
             </p>
           </div>
           <TcdbCompanionSetup onStatusMessage={flash} />

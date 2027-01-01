@@ -1,13 +1,13 @@
 /**
  * Match patterns and browser-side DOM/JSON-LD extractors for the Universal Cache Auto-Importer.
- * Supports: TCDB, TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, and IGDB.
+ * Supports: TCDB, TMDB, IMDb, Amazon, Discogs, Google Books, Comic Vine, Open Library, IGDB, and CovrPrice.
  *
  * The extractor code is emitted directly inside the Tampermonkey userscript and Chrome MV3
  * extension content script so it runs inside the user's own signed-in browser tab with zero
- * server-side scraping of protected sites like Amazon or IMDb.
+ * server-side scraping of protected sites like Amazon, IMDb, or CovrPrice.
  */
 
-export const AUTO_IMPORTER_VERSION = '2.1.0';
+export const AUTO_IMPORTER_VERSION = '2.2.0';
 
 export const UNIVERSAL_SITE_MATCH_PATTERNS: readonly string[] = [
   // TCDB (existing card & checklist support)
@@ -82,6 +82,9 @@ export const UNIVERSAL_SITE_MATCH_PATTERNS: readonly string[] = [
   // IGDB
   'https://www.igdb.com/games/*',
   'https://igdb.com/games/*',
+  // CovrPrice
+  'https://covrprice.com/issue/*',
+  'https://www.covrprice.com/issue/*',
 ];
 
 /**
@@ -171,6 +174,9 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     }
     if ((h === 'igdb.com' || h === 'www.igdb.com') && /^\\/games\\/[a-z0-9-]+(?:\\/|$)/i.test(p)) {
       return { id: 'igdb', label: 'IGDB', defaultCollection: 'games' };
+    }
+    if ((h === 'covrprice.com' || h === 'www.covrprice.com') && /^\\/issue\\/[a-z0-9-]+(?:\\/|$)/i.test(p)) {
+      return { id: 'covrprice', label: 'CovrPrice', defaultCollection: 'comics' };
     }
     return null;
   }
@@ -603,6 +609,148 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     };
   }
 
+  function extractCovrPrice() {
+    var lds = readJsonLdObjects();
+    var ld = lds.find(function (x) { return /Product|ComicIssue|Book/i.test(String(x['@type'] || '')); }) || {};
+    var slugM = location.pathname.match(/^\\/issue\\/([a-z0-9-]+)/i);
+    var slug = slugM ? slugM[1].toLowerCase() : '';
+    var bodyText = document.body ? document.body.innerText : '';
+
+    function findLabeled(re) {
+      var m = bodyText.match(re);
+      return m && m[1] ? m[1].replace(/\\s+/g, ' ').trim() : '';
+    }
+
+    var h1 = txt(document.querySelector('h1.issue-title, h1.entry-title, h1'));
+    var ogTitle = metaContent('meta[property="og:title"]')
+      .replace(/\\s*[\\|\\u2014\\-]\\s*CovrPrice.*$/i, '')
+      .trim();
+    var rawTitle = h1 || String(ld.name || '').trim() || ogTitle || '';
+
+    var series = '';
+    var issueNumber = '';
+    var seriesMatch = rawTitle.match(/^(.+?)\\s+#([A-Za-z0-9.\\-]+)/);
+    if (seriesMatch) {
+      series = seriesMatch[1].trim();
+      issueNumber = seriesMatch[2].trim();
+    }
+    var breadcrumbLinks = Array.prototype.slice.call(
+      document.querySelectorAll('.breadcrumb a, nav[aria-label*="breadcrumb" i] a, a[href*="/series/"]')
+    ).map(txt).filter(Boolean);
+    if (!series && breadcrumbLinks.length > 0) {
+      for (var bi = breadcrumbLinks.length - 1; bi >= 0; bi--) {
+        var b = breadcrumbLinks[bi];
+        if (!/^home$/i.test(b) && !/^comics?$/i.test(b) && !/^issues?$/i.test(b)) {
+          series = b;
+          break;
+        }
+      }
+    }
+    if (!issueNumber) {
+      var issueLab = findLabeled(/(?:^|\\n)\\s*Issue(?:\\s*#)?\\s*[:\\-]?\\s*#?([A-Za-z0-9.\\-]{1,20})/i);
+      if (issueLab) issueNumber = issueLab;
+    }
+    if (!series && slug) {
+      var slugParts = slug.match(/^(.+?)(?:-vol-\\d+)?-(\\d+[a-z]?)(?:-|$)/i);
+      if (slugParts) {
+        series = slugParts[1].replace(/-/g, ' ').replace(/\\b\\w/g, function (c) { return c.toUpperCase(); });
+        if (!issueNumber) issueNumber = slugParts[2];
+      }
+    }
+
+    var publisher = (
+      txt(document.querySelector('a[href*="/publisher/"], .publisher a, [itemprop="publisher"]')) ||
+      findLabeled(/(?:^|\\n)\\s*Publisher\\s*[:\\-]?\\s*([^\\n]{2,60})/i)
+    );
+    var coverDateRaw = (
+      findLabeled(/(?:^|\\n)\\s*(?:Cover Date|Release Date|Publication Date|Street Date)\\s*[:\\-]?\\s*([^\\n]{4,40})/i) ||
+      String(ld.datePublished || '')
+    );
+    var releaseYear = cleanYearStr(coverDateRaw) || cleanYearStr(rawTitle);
+
+    var upcRaw = (
+      findLabeled(/(?:^|\\n)\\s*(?:UPC|Barcode|ISBN)\\s*[:\\-]?\\s*([0-9Xx\\-\\s]{10,24})/i) ||
+      String(ld.gtin13 || ld.gtin12 || ld.gtin || '')
+    );
+    var barcode = upcRaw.replace(/[^0-9Xx]/g, '').slice(0, 17);
+    if (barcode.length < 10) barcode = '';
+
+    var variantText = (
+      txt(document.querySelector('.variant-description, .variant-title, .issue-subtitle, h2.variant')) ||
+      findLabeled(/(?:^|\\n)\\s*Variant(?:\\s+Description)?\\s*[:\\-]?\\s*([^\\n]{2,120})/i)
+    );
+    var formatHint = (rawTitle + ' ' + variantText + ' ' + slug).toLowerCase();
+    var format = 'Single Issue';
+    if (/facsimile/.test(formatHint)) format = 'Facsimile Edition';
+    else if (/trade paperback|\\btpb\\b/.test(formatHint)) format = 'Trade Paperback';
+    else if (/hardcover|\\bhc\\b|omnibus/.test(formatHint)) format = 'Hardcover';
+    else if (/graded|\\bcgc\\b|\\bcbcs\\b/.test(formatHint)) format = 'Graded Slab';
+    else if (/newsstand/.test(formatHint)) format = 'Newsstand Edition';
+    else if (/foil|virgin|ratio|1:\\d+|incentive|variant/.test(formatHint)) format = 'Variant Cover';
+
+    var creatorNames = [];
+    Array.prototype.forEach.call(
+      document.querySelectorAll('a[href*="/creator/"], a[href*="/writer/"], a[href*="/artist/"]'),
+      function (a) {
+        var name = txt(a);
+        if (name && creatorNames.indexOf(name) < 0) creatorNames.push(name);
+      }
+    );
+    var creator = creatorNames.slice(0, 4).join(', ');
+
+    // Prefer Raw / Near Mint FMV over graded slab prices when visible
+    var estVal = 0;
+    var ldPrice = ld.offers && (Array.isArray(ld.offers) ? ld.offers[0] : ld.offers);
+    var rawPriceM =
+      bodyText.match(/(?:Raw(?:\\s+Value|\\s+FMV)?|NM\\s*(?:9\\.[0-8])?\\s*(?:FMV|Value)?|Fair Market Value|Est\\.?\\s*Value|FMV)\\s*[:\\-\\n\\s]{0,16}\\$\\s*([0-9,]+(?:\\.\\d{1,2})?)/i);
+    if (rawPriceM) {
+      estVal = parseFloat(rawPriceM[1].replace(/,/g, '')) || 0;
+    } else if (ldPrice && ldPrice.price) {
+      estVal = parseFloat(String(ldPrice.price).replace(/[^0-9.]/g, '')) || 0;
+    }
+    if (estVal < 0 || estVal > 10000000) estVal = 0;
+
+    var imgEl = document.querySelector('img.issue-cover, .cover-image img, main img[src*="covrprice"], [itemprop="image"]');
+    var coverRaw = String(
+      (imgEl ? (imgEl.currentSrc || imgEl.getAttribute('src')) : '') ||
+      (Array.isArray(ld.image) ? ld.image[0] : ld.image) ||
+      metaContent('meta[property="og:image"]') ||
+      ''
+    );
+
+    var keyInfo = findLabeled(/(?:^|\\n)\\s*Key(?:\\s+Info|\\s+Notes|\\s+Issue)?\\s*[:\\-]?\\s*([^\\n]{4,300})/i);
+    var desc = String(ld.description || '').trim() ||
+      metaContent('meta[property="og:description"]') ||
+      metaContent('meta[name="description"]');
+    var noteParts = [];
+    if (keyInfo) noteParts.push('Key Info: ' + keyInfo);
+    if (variantText && variantText !== rawTitle) noteParts.push('Variant: ' + variantText);
+    if (coverDateRaw && coverDateRaw.length < 40) noteParts.push('Cover Date: ' + coverDateRaw);
+    if (desc && desc !== keyInfo) noteParts.push(desc);
+    var notes = noteParts.join(' · ').slice(0, 1500);
+
+    var displayTitle = rawTitle || (series && issueNumber ? series + ' #' + issueNumber : 'CovrPrice Comic');
+    return {
+      collectionType: 'comics',
+      title: displayTitle,
+      subtitle: variantText && variantText !== displayTitle ? variantText.slice(0, 200) : undefined,
+      creator: creator || undefined,
+      publisher: publisher || undefined,
+      releaseYear: releaseYear || undefined,
+      barcode: barcode || undefined,
+      format: format,
+      series: series || undefined,
+      issueNumber: issueNumber || undefined,
+      estimatedValue: estVal > 0 ? Math.round(estVal * 100) / 100 : undefined,
+      coverUrl: safeAbsUrl(coverRaw) || undefined,
+      notes: notes || undefined,
+      sourceUrl: slug ? 'https://covrprice.com/issue/' + slug + '/' : location.href,
+      externalId: slug || undefined,
+      externalIdSource: 'CovrPrice',
+      metadataSource: 'CovrPrice Auto-Importer',
+    };
+  }
+
   function extractUniversalSitePayload(site, overrideCollectionType) {
     var item;
     if (site.id === 'tmdb') item = extractTmdb();
@@ -612,6 +760,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     else if (site.id === 'googlebooks') item = extractGoogleBooks();
     else if (site.id === 'comicvine') item = extractComicVine();
     else if (site.id === 'igdb') item = extractIgdb();
+    else if (site.id === 'covrprice') item = extractCovrPrice();
     else item = extractOpenLibrary();
 
     if (overrideCollectionType) {
