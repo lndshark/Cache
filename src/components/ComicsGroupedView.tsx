@@ -27,6 +27,7 @@ import {
   groupComics,
 } from '../lib/comicGrouping';
 import { CoverArtwork } from './CoverArtwork';
+import { SortDirection, SortDirectionButton } from './SortDirectionButton';
 
 interface ComicsGroupedViewProps {
   items: CollectionItem[];
@@ -87,6 +88,7 @@ export function ComicsGroupedView({
   onToggleSelectMany,
 }: ComicsGroupedViewProps) {
   const [groupSort, setGroupSort] = useState<ComicGroupSort>('count_desc');
+  const [groupSortDir, setGroupSortDir] = useState<SortDirection>('desc');
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
@@ -97,7 +99,15 @@ export function ComicsGroupedView({
   const lastConsumedId = useRef<number | null>(null);
   const prevModeRef = useRef(mode);
 
-  const grouped = useMemo(() => groupComics(items, mode, groupSort), [items, mode, groupSort]);
+  const handleGroupSortChange = (next: ComicGroupSort) => {
+    setGroupSort(next);
+    setGroupSortDir(next === 'name_asc' ? 'asc' : 'desc');
+  };
+
+  const grouped = useMemo(
+    () => groupComics(items, mode, groupSort, groupSortDir),
+    [items, mode, groupSort, groupSortDir]
+  );
 
   const activeGroup = useMemo(
     () => (activeGroupKey ? grouped.groups.find((g) => g.key === activeGroupKey) || null : null),
@@ -879,18 +889,24 @@ export function ComicsGroupedView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36]">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
+          <div className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36]">
+            <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3] shrink-0" />
             <select
               value={groupSort}
-              onChange={(e) => setGroupSort(e.target.value as ComicGroupSort)}
+              onChange={(e) => handleGroupSortChange(e.target.value as ComicGroupSort)}
               aria-label="Sort comic groups"
               className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
             >
-              <option value="count_desc" className="bg-[#151920]">Most Issues</option>
-              <option value="value_desc" className="bg-[#151920]">Highest Value</option>
-              <option value="name_asc" className="bg-[#151920]">Name A–Z</option>
+              <option value="count_desc" className="bg-[#151920]">Issue Count</option>
+              <option value="value_desc" className="bg-[#151920]">Value</option>
+              <option value="name_asc" className="bg-[#151920]">Name</option>
             </select>
+            <SortDirectionButton
+              direction={groupSortDir}
+              onToggle={() => setGroupSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              ascLabel={groupSort === 'name_asc' ? 'A–Z' : groupSort === 'count_desc' ? 'Fewest first' : 'Lowest first'}
+              descLabel={groupSort === 'name_asc' ? 'Z–A' : groupSort === 'count_desc' ? 'Most first' : 'Highest first'}
+            />
           </div>
           {layout === 'list' && visibleGroups.length > 0 && (
             <button

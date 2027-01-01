@@ -41,7 +41,14 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
-import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
+import {
+  CardEnlargeIconButton,
+  CardFlipIconButton,
+  FlippableCardArtwork,
+  getCardBackCoverUrl,
+  hasAnyCardImage,
+} from './FlippableCardArtwork';
+import { CardImageLightbox } from './CardImageLightbox';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ComicsGroupedView } from './ComicsGroupedView';
 import { ComicGroupMode } from '../lib/comicGrouping';
@@ -50,6 +57,7 @@ import { CardGroupMode, CardsGroupedView } from './CardsGroupedView';
 import { GameGroupMode, GamesGroupedView } from './GamesGroupedView';
 import { MusicGroupMode, MusicGroupedView } from './MusicGroupedView';
 import { SeriesGroupedView } from './SeriesGroupedView';
+import { SortDirection, SortDirectionButton } from './SortDirectionButton';
 import { CardChecklistsView } from './CardChecklistsView';
 import { ImportedChecklistData } from '../lib/cardImport';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
@@ -145,6 +153,11 @@ export function CollectionBrowser({
   const [selectedTagKeys, setSelectedTagKeys] = useState<string[]>([]);
   const [showAllTags, setShowAllTags] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('newest');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const handleSortFieldChange = (next: SortKey) => {
+    setSortBy(next);
+    setSortDir(next === 'title' ? 'asc' : 'desc');
+  };
   const [comicGroupMode, setComicGroupMode] = useState<ComicGroupMode>('none');
   const [cardGroupMode, setCardGroupMode] = useState<CardGroupMode>('none');
   const [gameGroupMode, setGameGroupMode] = useState<GameGroupMode>('none');
@@ -158,6 +171,7 @@ export function CollectionBrowser({
   const PAGE_SIZE = 120;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [flippedCardIds, setFlippedCardIds] = useState<Set<string>>(new Set());
+  const [enlargedCardItem, setEnlargedCardItem] = useState<CollectionItem | null>(null);
 
   // Multi-select & bulk management state
   const [selectMode, setSelectMode] = useState(false);
@@ -182,7 +196,7 @@ export function CollectionBrowser({
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [activeCollection, wishlistOnly, search, statusFilter, typeFilter, conditionFilter, locationFilter, sortBy, viewLayout]);
+  }, [activeCollection, wishlistOnly, search, statusFilter, typeFilter, conditionFilter, locationFilter, sortBy, sortDir, viewLayout]);
 
   useEffect(() => {
     // Exit selection mode and clear picks when switching collection/wishlist tabs
@@ -391,15 +405,25 @@ export function CollectionBrowser({
       return true;
     });
 
+    const dir = sortDir === 'asc' ? 1 : -1;
     return list.sort((a, b) => {
-      if (sortBy === 'title') return a.title.localeCompare(b.title);
-      if (sortBy === 'year_desc') return (b.releaseYear || 0) - (a.releaseYear || 0);
-      if (sortBy === 'value_desc') return b.currentValue - a.currentValue;
-      if (sortBy === 'purchase_desc') return b.purchasePrice - a.purchasePrice;
-      if (sortBy === 'rating_desc') return b.rating - a.rating;
-      return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+      if (sortBy === 'title') {
+        return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }) * dir;
+      }
+      if (sortBy === 'year_desc') {
+        const ya = a.releaseYear || 0;
+        const yb = b.releaseYear || 0;
+        if (!ya && !yb) return 0;
+        if (!ya) return 1;
+        if (!yb) return -1;
+        return (ya - yb) * dir;
+      }
+      if (sortBy === 'value_desc') return (a.currentValue - b.currentValue) * dir;
+      if (sortBy === 'purchase_desc') return (a.purchasePrice - b.purchasePrice) * dir;
+      if (sortBy === 'rating_desc') return (a.rating - b.rating) * dir;
+      return (a.updatedAt || a.createdAt || '').localeCompare(b.updatedAt || b.createdAt || '') * dir;
     });
-  }, [scopedItems, search, statusFilter, conditionFilter, locationFilter, selectedTagKeys, sortBy]);
+  }, [scopedItems, search, statusFilter, conditionFilter, locationFilter, selectedTagKeys, sortBy, sortDir]);
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
@@ -419,6 +443,15 @@ export function CollectionBrowser({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  };
+
+  const setCardFlippedState = (id: string, flipped: boolean) => {
+    setFlippedCardIds((prev) => {
+      const next = new Set(prev);
+      if (flipped) next.add(id);
+      else next.delete(id);
       return next;
     });
   };
@@ -674,7 +707,7 @@ export function CollectionBrowser({
               </div>
               <button
                 type="button"
-                onClick={() => setSortBy('newest')}
+                onClick={() => handleSortFieldChange('newest')}
                 className="text-[11px] font-medium text-[#D99B26] hover:text-[#E6AC3C] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sort by newest
@@ -1043,21 +1076,39 @@ export function CollectionBrowser({
           )}
 
           {!isComicsGrouped && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
-              <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
+            <div className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#151920] border border-[#252B36]">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3] shrink-0" />
               <select
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                onChange={(e) => handleSortFieldChange(e.target.value as SortKey)}
                 aria-label="Sort collection"
                 className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
               >
                 <option value="newest" className="bg-[#151920]">Recently Updated</option>
-                <option value="title" className="bg-[#151920]">Title A–Z</option>
+                <option value="title" className="bg-[#151920]">Title</option>
                 <option value="year_desc" className="bg-[#151920]">Release Year</option>
-                <option value="value_desc" className="bg-[#151920]">Highest Value</option>
+                <option value="value_desc" className="bg-[#151920]">Value</option>
                 <option value="purchase_desc" className="bg-[#151920]">Purchase Price</option>
-                <option value="rating_desc" className="bg-[#151920]">Highest Rated</option>
+                <option value="rating_desc" className="bg-[#151920]">Rating</option>
               </select>
+              <SortDirectionButton
+                direction={sortDir}
+                onToggle={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                ascLabel={
+                  sortBy === 'title'
+                    ? 'A–Z'
+                    : sortBy === 'year_desc' || sortBy === 'newest'
+                      ? 'Oldest first'
+                      : 'Lowest first'
+                }
+                descLabel={
+                  sortBy === 'title'
+                    ? 'Z–A'
+                    : sortBy === 'year_desc' || sortBy === 'newest'
+                      ? 'Newest first'
+                      : 'Highest first'
+                }
+              />
             </div>
           )}
 
@@ -1434,7 +1485,7 @@ export function CollectionBrowser({
       ) : viewLayout === 'grid' ? (
         /* Grid View */
         <div
-          key={`grid-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+          key={`grid-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}-${sortDir}`}
           className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5"
         >
           {visibleItems.map((item, idx) => {
@@ -1488,12 +1539,22 @@ export function CollectionBrowser({
                           <span className="text-[#E6AC3C]"> · Wishlist</span>
                         ) : null}
                       </p>
-                      {getCardBackCoverUrl(item) && (
-                        <CardFlipIconButton
-                          title={item.title}
-                          flipped={isFlipped}
-                          onToggle={() => toggleCardFlipped(item.id)}
-                        />
+                      {(hasAnyCardImage(item) || getCardBackCoverUrl(item)) && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hasAnyCardImage(item) && (
+                            <CardEnlargeIconButton
+                              title={item.title}
+                              onEnlarge={() => setEnlargedCardItem(item)}
+                            />
+                          )}
+                          {getCardBackCoverUrl(item) && (
+                            <CardFlipIconButton
+                              title={item.title}
+                              flipped={isFlipped}
+                              onToggle={() => toggleCardFlipped(item.id)}
+                            />
+                          )}
+                        </div>
                       )}
                     </div>
                     <h3 className="font-display text-sm font-semibold text-[#F1F3F5] line-clamp-1 group-hover:text-[#E6AC3C] transition-colors">
@@ -1517,7 +1578,7 @@ export function CollectionBrowser({
       ) : viewLayout === 'gallery' ? (
         /* Gallery View — large cover-forward wall */
         <div
-          key={`gallery-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+          key={`gallery-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}-${sortDir}`}
           className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"
         >
           {visibleItems.map((item, idx) => {
@@ -1568,12 +1629,22 @@ export function CollectionBrowser({
                         {item.format ? ` · ${item.format}` : ''}
                         {item.status === 'wishlist' ? ' · Wishlist' : ''}
                       </p>
-                      {getCardBackCoverUrl(item) && (
-                        <CardFlipIconButton
-                          title={item.title}
-                          flipped={isFlipped}
-                          onToggle={() => toggleCardFlipped(item.id)}
-                        />
+                      {(hasAnyCardImage(item) || getCardBackCoverUrl(item)) && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {hasAnyCardImage(item) && (
+                            <CardEnlargeIconButton
+                              title={item.title}
+                              onEnlarge={() => setEnlargedCardItem(item)}
+                            />
+                          )}
+                          {getCardBackCoverUrl(item) && (
+                            <CardFlipIconButton
+                              title={item.title}
+                              flipped={isFlipped}
+                              onToggle={() => toggleCardFlipped(item.id)}
+                            />
+                          )}
+                        </div>
                       )}
                     </div>
                     <h3 className="font-display text-lg font-semibold text-[#F1F3F5] mt-0.5 line-clamp-1">
@@ -1623,7 +1694,7 @@ export function CollectionBrowser({
               </tr>
             </thead>
             <tbody
-              key={`list-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}`}
+              key={`list-${activeCollection}-${wishlistOnly ? 'w' : 'a'}-${sortBy}-${sortDir}`}
               className="divide-y divide-[#1E232C] text-sm"
             >
               {visibleItems.map((item, idx) => {
@@ -1780,6 +1851,23 @@ export function CollectionBrowser({
             exitSelectMode();
           }
         }}
+      />
+
+      <CardImageLightbox
+        open={Boolean(enlargedCardItem)}
+        title={enlargedCardItem?.title || ''}
+        subtitle={
+          enlargedCardItem
+            ? [enlargedCardItem.creator, enlargedCardItem.releaseYear || ''].filter(Boolean).join(' · ') || undefined
+            : undefined
+        }
+        frontUrl={enlargedCardItem?.coverUrl}
+        backUrl={enlargedCardItem ? getCardBackCoverUrl(enlargedCardItem) : undefined}
+        initialFlipped={enlargedCardItem ? flippedCardIds.has(enlargedCardItem.id) : false}
+        onFlippedChange={(nextFlipped) => {
+          if (enlargedCardItem) setCardFlippedState(enlargedCardItem.id, nextFlipped);
+        }}
+        onClose={() => setEnlargedCardItem(null)}
       />
     </div>
   );

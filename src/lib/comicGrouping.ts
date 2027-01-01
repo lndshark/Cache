@@ -554,7 +554,11 @@ function computeYearRange(items: CollectionItem[]): string | undefined {
   return min === max ? `${min}` : `${min}–${max}`;
 }
 
-function buildSeriesBuckets(items: CollectionItem[], sortBy: ComicGroupSort): ComicSeriesBucket[] {
+function buildSeriesBuckets(
+  items: CollectionItem[],
+  sortBy: ComicGroupSort,
+  sortDir: 'asc' | 'desc' = sortBy === 'name_asc' ? 'asc' : 'desc'
+): ComicSeriesBucket[] {
   const map = new Map<string, CollectionItem[]>();
   for (const item of items) {
     const series = extractComicSeries(item);
@@ -587,10 +591,19 @@ function buildSeriesBuckets(items: CollectionItem[], sortBy: ComicGroupSort): Co
     });
   }
 
+  const mult = sortDir === 'asc' ? 1 : -1;
   buckets.sort((a, b) => {
-    if (sortBy === 'value_desc') return b.totalValue - a.totalValue || b.issueCount - a.issueCount;
-    if (sortBy === 'name_asc') return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
-    return b.issueCount - a.issueCount || b.totalValue - a.totalValue || a.label.localeCompare(b.label);
+    if (sortBy === 'value_desc') {
+      return (a.totalValue - b.totalValue) * mult || (a.issueCount - b.issueCount) * mult;
+    }
+    if (sortBy === 'name_asc') {
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }) * mult;
+    }
+    return (
+      (a.issueCount - b.issueCount) * mult ||
+      (a.totalValue - b.totalValue) * mult ||
+      a.label.localeCompare(b.label)
+    );
   });
 
   return buckets;
@@ -602,7 +615,8 @@ function finalizeGroup(
   items: CollectionItem[],
   mode: Exclude<ComicGroupMode, 'none'>,
   sortBy: ComicGroupSort,
-  options?: { isOther?: boolean; isUnassigned?: boolean }
+  options?: { isOther?: boolean; isUnassigned?: boolean },
+  sortDir: 'asc' | 'desc' = sortBy === 'name_asc' ? 'asc' : 'desc'
 ): ComicGroup {
   const sortedItems =
     mode === 'title'
@@ -614,7 +628,7 @@ function finalizeGroup(
           return cmp !== 0 ? cmp : compareComicIssues(a, b);
         });
 
-  const seriesBuckets = buildSeriesBuckets(sortedItems, sortBy);
+  const seriesBuckets = buildSeriesBuckets(sortedItems, sortBy, sortDir);
   const issueCount = sortedItems.reduce((sum, i) => sum + (i.quantity || 1), 0);
   const totalValue = sortedItems.reduce((sum, i) => sum + (i.currentValue || 0) * (i.quantity || 1), 0);
   const totalCost = sortedItems.reduce((sum, i) => sum + (i.purchasePrice || 0) * (i.quantity || 1), 0);
@@ -677,7 +691,8 @@ export interface GroupComicsResult {
 export function groupComics(
   items: CollectionItem[],
   mode: Exclude<ComicGroupMode, 'none'>,
-  sortBy: ComicGroupSort = 'count_desc'
+  sortBy: ComicGroupSort = 'count_desc',
+  sortDir: 'asc' | 'desc' = sortBy === 'name_asc' ? 'asc' : 'desc'
 ): GroupComicsResult {
   const buckets = new Map<string, { label: string; items: CollectionItem[]; isOther?: boolean; isUnassigned?: boolean }>();
   let unassignedItems: CollectionItem[] = [];
@@ -766,21 +781,38 @@ export function groupComics(
   const groups: ComicGroup[] = [];
   for (const [key, entry] of buckets.entries()) {
     groups.push(
-      finalizeGroup(key, entry.label, entry.items, mode, sortBy, {
-        isOther: entry.isOther,
-        isUnassigned: entry.isUnassigned,
-      })
+      finalizeGroup(
+        key,
+        entry.label,
+        entry.items,
+        mode,
+        sortBy,
+        {
+          isOther: entry.isOther,
+          isUnassigned: entry.isUnassigned,
+        },
+        sortDir
+      )
     );
   }
 
+  const mult = sortDir === 'asc' ? 1 : -1;
   groups.sort((a, b) => {
     // Keep "Other Titles" anchored at the bottom in Title Groups view
     if (Boolean(a.isOther) !== Boolean(b.isOther)) {
       return a.isOther ? 1 : -1;
     }
-    if (sortBy === 'value_desc') return b.totalValue - a.totalValue || b.issueCount - a.issueCount;
-    if (sortBy === 'name_asc') return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
-    return b.issueCount - a.issueCount || b.totalValue - a.totalValue || a.label.localeCompare(b.label);
+    if (sortBy === 'value_desc') {
+      return (a.totalValue - b.totalValue) * mult || (a.issueCount - b.issueCount) * mult;
+    }
+    if (sortBy === 'name_asc') {
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }) * mult;
+    }
+    return (
+      (a.issueCount - b.issueCount) * mult ||
+      (a.totalValue - b.totalValue) * mult ||
+      a.label.localeCompare(b.label)
+    );
   });
 
   return {

@@ -16,6 +16,7 @@ import {
   formatMoney,
 } from '../types';
 import { CoverArtwork } from './CoverArtwork';
+import { SortDirection, SortDirectionButton } from './SortDirectionButton';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 interface SeriesGroup {
@@ -82,11 +83,17 @@ export function SeriesGroupedView({
   onToggleSelectItem,
 }: SeriesGroupedViewProps) {
   const [groupSort, setGroupSort] = useState<SeriesGroupSort>('count_desc');
+  const [groupSortDir, setGroupSortDir] = useState<SortDirection>('desc');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
   const lastConsumedId = useRef<number | null>(null);
   const prevCollectionRef = useRef(collectionType);
   const prevModeRef = useRef(mode);
+
+  const handleGroupSortChange = (next: SeriesGroupSort) => {
+    setGroupSort(next);
+    setGroupSortDir(next === 'alpha' ? 'asc' : 'desc');
+  };
 
   const singular = collectionType === 'books' ? 'book' : 'movie';
   const plural = collectionType === 'books' ? 'books' : 'movies';
@@ -152,15 +159,18 @@ export function SeriesGroupedView({
       });
     }
 
+    const mult = groupSortDir === 'asc' ? 1 : -1;
     return out.sort((a, b) => {
       if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
-      if (groupSort === 'alpha') return a.label.localeCompare(b.label);
-      if (groupSort === 'value_desc') {
-        return b.totalValue - a.totalValue || a.label.localeCompare(b.label);
+      if (groupSort === 'alpha') {
+        return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }) * mult;
       }
-      return b.items.length - a.items.length || a.label.localeCompare(b.label);
+      if (groupSort === 'value_desc') {
+        return (a.totalValue - b.totalValue) * mult || a.label.localeCompare(b.label);
+      }
+      return (a.items.length - b.items.length) * mult || a.label.localeCompare(b.label);
     });
-  }, [items, groupSort, mode]);
+  }, [items, groupSort, groupSortDir, mode]);
 
   const activeGroup = useMemo(
     () => (activeGroupKey ? groups.find((g) => g.key === activeGroupKey) || null : null),
@@ -266,20 +276,26 @@ export function SeriesGroupedView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36]">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3]" />
+          <div className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36]">
+            <ArrowUpDown className="w-3.5 h-3.5 text-[#98A2B3] shrink-0" />
             <select
               value={groupSort}
-              onChange={(e) => setGroupSort(e.target.value as SeriesGroupSort)}
+              onChange={(e) => handleGroupSortChange(e.target.value as SeriesGroupSort)}
               aria-label={`Sort ${mode === 'genre' ? 'genre' : 'series'} groups`}
               className="bg-transparent text-xs font-medium text-[#F1F3F5] focus:outline-none"
             >
               <option value="count_desc" className="bg-[#151920]">
-                Most {collectionType === 'books' ? 'Books' : 'Movies'}
+                {collectionType === 'books' ? 'Book Count' : 'Movie Count'}
               </option>
-              <option value="value_desc" className="bg-[#151920]">Highest Value</option>
-              <option value="alpha" className="bg-[#151920]">Name A–Z</option>
+              <option value="value_desc" className="bg-[#151920]">Value</option>
+              <option value="alpha" className="bg-[#151920]">Name</option>
             </select>
+            <SortDirectionButton
+              direction={groupSortDir}
+              onToggle={() => setGroupSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              ascLabel={groupSort === 'alpha' ? 'A–Z' : groupSort === 'count_desc' ? 'Fewest first' : 'Lowest first'}
+              descLabel={groupSort === 'alpha' ? 'Z–A' : groupSort === 'count_desc' ? 'Most first' : 'Highest first'}
+            />
           </div>
           {layout === 'list' && groups.length > 1 && (
             <button

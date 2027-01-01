@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight, LayoutGrid, List } from 'lucide-react';
 import { CollectionItem, CurrencyCode, formatMoney } from '../types';
 import { CoverArtwork } from './CoverArtwork';
-import { CardFlipIconButton, FlippableCardArtwork, getCardBackCoverUrl } from './FlippableCardArtwork';
+import {
+  CardEnlargeIconButton,
+  CardFlipIconButton,
+  FlippableCardArtwork,
+  getCardBackCoverUrl,
+  hasAnyCardImage,
+} from './FlippableCardArtwork';
+import { CardImageLightbox } from './CardImageLightbox';
 import { getCardTiltHandlers, staggerStyle } from '../lib/tilt';
 
 export type CardGroupMode = 'none' | 'set' | 'category' | 'publisher' | 'checklists';
@@ -41,6 +48,7 @@ export function CardsGroupedView({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
   const [flippedIds, setFlippedIds] = useState<Set<string>>(() => new Set());
+  const [enlargedCardItem, setEnlargedCardItem] = useState<CollectionItem | null>(null);
   const lastConsumedId = useRef<number | null>(null);
   const prevModeRef = useRef(mode);
 
@@ -49,6 +57,15 @@ export function CardsGroupedView({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  };
+
+  const setCardFlippedState = (id: string, flipped: boolean) => {
+    setFlippedIds((prev) => {
+      const next = new Set(prev);
+      if (flipped) next.add(id);
+      else next.delete(id);
       return next;
     });
   };
@@ -249,12 +266,22 @@ export function CardsGroupedView({
                         <p className="text-xs font-mono tabular-nums text-[#D99B26] truncate">
                           {card.currentValue > 0 ? formatMoney(card.currentValue, currency) : '—'}
                         </p>
-                        {hasBack && (
-                          <CardFlipIconButton
-                            title={card.title}
-                            flipped={isFlipped}
-                            onToggle={() => toggleCardFlipped(card.id)}
-                          />
+                        {(hasAnyCardImage(card) || hasBack) && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {hasAnyCardImage(card) && (
+                              <CardEnlargeIconButton
+                                title={card.title}
+                                onEnlarge={() => setEnlargedCardItem(card)}
+                              />
+                            )}
+                            {hasBack && (
+                              <CardFlipIconButton
+                                title={card.title}
+                                flipped={isFlipped}
+                                onToggle={() => toggleCardFlipped(card.id)}
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -384,6 +411,23 @@ export function CardsGroupedView({
           })}
         </div>
       )}
+
+      <CardImageLightbox
+        open={Boolean(enlargedCardItem)}
+        title={enlargedCardItem?.title || ''}
+        subtitle={
+          enlargedCardItem
+            ? [enlargedCardItem.creator, enlargedCardItem.releaseYear || ''].filter(Boolean).join(' · ') || undefined
+            : undefined
+        }
+        frontUrl={enlargedCardItem?.coverUrl}
+        backUrl={enlargedCardItem ? getCardBackCoverUrl(enlargedCardItem) : undefined}
+        initialFlipped={enlargedCardItem ? flippedIds.has(enlargedCardItem.id) : false}
+        onFlippedChange={(nextFlipped) => {
+          if (enlargedCardItem) setCardFlippedState(enlargedCardItem.id, nextFlipped);
+        }}
+        onClose={() => setEnlargedCardItem(null)}
+      />
     </div>
   );
 }

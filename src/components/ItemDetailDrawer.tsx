@@ -10,6 +10,7 @@ import {
   ImageDown,
   Loader2,
   Lock,
+  Maximize2,
   Pencil,
   RefreshCw,
   RotateCw,
@@ -58,6 +59,7 @@ import {
 } from '../lib/metadataSync';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { CoverArtwork } from './CoverArtwork';
+import { CardImageLightbox } from './CardImageLightbox';
 import {
   fetchMarketValuation,
   MarketValuationPanel,
@@ -144,8 +146,9 @@ export function ItemDetailDrawer({
   const [marketError, setMarketError] = useState('');
   const [marketMsg, setMarketMsg] = useState('');
 
-  // Trading card flip state
+  // Trading card flip & enlarge state
   const [cardFlipped, setCardFlipped] = useState(false);
+  const [enlargedOpen, setEnlargedOpen] = useState(false);
 
   // Drawer tab state (resets only when opening a different item)
   const [activeTab, setActiveTab] = useState<'details' | 'loans'>('details');
@@ -169,6 +172,7 @@ export function ItemDetailDrawer({
     setMarketResult(null);
     setMarketError('');
     setCardFlipped(false);
+    setEnlargedOpen(false);
     setMarketMsg('');
     setConfirmDeleteOpen(false);
     if (item?.encryptedPrivateNotes && isEncryptedEnvelope(item.encryptedPrivateNotes)) {
@@ -557,19 +561,28 @@ export function ItemDetailDrawer({
                 </p>
               ) : null;
 
+              const frontValid =
+                item.collectionType === 'cards' &&
+                Boolean(item.coverUrl && isValidCoverUrl(item.coverUrl));
+              const backValid =
+                item.collectionType === 'cards' &&
+                Boolean(backUrl && isValidCoverUrl(backUrl));
+              const hasAnyCardImg = frontValid || backValid;
+
               if (hasBothSides) {
                 return (
                   <>
                     <div
-                      className="[perspective:1200px] cursor-pointer"
-                      onClick={() => setCardFlipped((f) => !f)}
+                      className="group relative [perspective:1200px] cursor-pointer"
+                      onClick={() => setEnlargedOpen(true)}
                       role="button"
                       tabIndex={0}
-                      aria-label={cardFlipped ? 'Show front of card' : 'Show back of card'}
+                      aria-label={`Enlarge ${item.title} (${cardFlipped ? 'back' : 'front'})`}
+                      title="Click to enlarge"
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setCardFlipped((f) => !f);
+                          setEnlargedOpen(true);
                         }
                       }}
                     >
@@ -578,7 +591,7 @@ export function ItemDetailDrawer({
                           cardFlipped ? '[transform:rotateY(180deg)]' : ''
                         }`}
                       >
-                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#252B36] [backface-visibility:hidden]">
+                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#252B36] group-hover:border-[#D99B26]/60 transition-colors [backface-visibility:hidden]">
                           <CoverArtwork
                             title={item.title}
                             creator={item.creator}
@@ -587,7 +600,7 @@ export function ItemDetailDrawer({
                             aspect="portrait"
                           />
                         </div>
-                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#D99B26]/50 [backface-visibility:hidden] [transform:rotateY(180deg)]">
+                        <div className="absolute inset-0 rounded-xl overflow-hidden border border-[#D99B26]/50 group-hover:border-[#D99B26] transition-colors [backface-visibility:hidden] [transform:rotateY(180deg)]">
                           <CoverArtwork
                             title={`${item.title} (Back)`}
                             creator={item.creator}
@@ -597,15 +610,31 @@ export function ItemDetailDrawer({
                           />
                         </div>
                       </div>
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-[#0D0F12]/80 border border-[#252B36] text-[#F1F3F5] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 text-[#D99B26]" />
+                      </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setCardFlipped((f) => !f)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer"
-                    >
-                      <RotateCw className="w-3.5 h-3.5 text-[#D99B26]" />
-                      {cardFlipped ? 'Flip to Front' : 'Flip to Back'}
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCardFlipped((f) => !f)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCw className="w-3.5 h-3.5 text-[#D99B26] shrink-0" />
+                        {cardFlipped ? 'Front' : 'Flip'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEnlargedOpen(true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 text-[#D99B26] shrink-0" />
+                        Enlarge
+                      </button>
+                    </div>
                     {hintNode}
                   </>
                 );
@@ -613,15 +642,56 @@ export function ItemDetailDrawer({
 
               return (
                 <>
-                  <div className="rounded-xl overflow-hidden border border-[#252B36]">
-                    <CoverArtwork
-                      title={item.title}
-                      creator={item.creator}
-                      collectionType={item.collectionType}
-                      coverUrl={item.coverUrl || backUrl}
-                      aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
-                    />
-                  </div>
+                  {hasAnyCardImg ? (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setEnlargedOpen(true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setEnlargedOpen(true);
+                        }
+                      }}
+                      aria-label={`Enlarge ${item.title}`}
+                      title="Click to enlarge"
+                      className="group relative rounded-xl overflow-hidden border border-[#252B36] hover:border-[#D99B26]/60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D99B26]"
+                    >
+                      <CoverArtwork
+                        title={item.title}
+                        creator={item.creator}
+                        collectionType="cards"
+                        coverUrl={item.coverUrl || backUrl}
+                        aspect="portrait"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-[#0D0F12]/80 border border-[#252B36] text-[#F1F3F5] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 text-[#D99B26]" />
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl overflow-hidden border border-[#252B36]">
+                      <CoverArtwork
+                        title={item.title}
+                        creator={item.creator}
+                        collectionType={item.collectionType}
+                        coverUrl={item.coverUrl || backUrl}
+                        aspect={item.collectionType === 'music' ? 'square' : 'portrait'}
+                      />
+                    </div>
+                  )}
+                  {hasAnyCardImg && (
+                    <button
+                      type="button"
+                      onClick={() => setEnlargedOpen(true)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 text-[#D99B26]" />
+                      Enlarge Image
+                    </button>
+                  )}
                   {item.collectionType === 'books' && canEdit && onSyncSave && (
                     <div className="space-y-1.5">
                       <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#98A2B3] px-0.5">
@@ -1444,6 +1514,19 @@ export function ItemDetailDrawer({
           await onDelete(item);
         }}
       />
+
+      {item.collectionType === 'cards' && (
+        <CardImageLightbox
+          open={enlargedOpen}
+          title={item.title}
+          subtitle={[item.creator, item.releaseYear || ''].filter(Boolean).join(' · ') || undefined}
+          frontUrl={item.coverUrl}
+          backUrl={typeof item.customFields?.backCoverUrl === 'string' ? item.customFields.backCoverUrl : undefined}
+          initialFlipped={cardFlipped}
+          onFlippedChange={setCardFlipped}
+          onClose={() => setEnlargedOpen(false)}
+        />
+      )}
     </div>
   );
 }

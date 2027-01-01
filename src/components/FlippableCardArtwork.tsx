@@ -1,4 +1,4 @@
-import { RotateCw } from 'lucide-react';
+import { Maximize2, RotateCw } from 'lucide-react';
 import { CollectionItem, isValidCoverUrl } from '../types';
 import { CoverArtwork } from './CoverArtwork';
 
@@ -15,6 +15,12 @@ export function getCardBackCoverUrl(item: CollectionItem): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   return trimmed && isValidCoverUrl(trimmed) ? trimmed : '';
+}
+
+export function hasAnyCardImage(item: CollectionItem): boolean {
+  if (item.collectionType !== 'cards') return false;
+  const front = item.coverUrl?.trim() || '';
+  return Boolean((front && isValidCoverUrl(front)) || getCardBackCoverUrl(item));
 }
 
 export function FlippableCardArtwork({
@@ -102,6 +108,36 @@ export function CardFlipIconButton({ title, flipped, onToggle }: CardFlipIconBut
       }`}
     >
       <RotateCw className={`w-3.5 h-3.5 transition-transform duration-300 ${flipped ? 'rotate-180' : ''}`} />
+    </button>
+  );
+}
+
+interface CardEnlargeIconButtonProps {
+  title: string;
+  onEnlarge: () => void;
+}
+
+export function CardEnlargeIconButton({ title, onEnlarge }: CardEnlargeIconButtonProps) {
+  const handleEnlarge = (e: React.MouseEvent | React.KeyboardEvent) => {
+    e.stopPropagation();
+    onEnlarge();
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleEnlarge}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleEnlarge(e);
+        }
+      }}
+      title="Enlarge card image"
+      aria-label={`Enlarge ${title}`}
+      className="shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-md border bg-[#0D0F12]/60 border-[#252B36] text-[#98A2B3] hover:border-[#D99B26] hover:text-[#E6AC3C] transition-colors cursor-pointer"
+    >
+      <Maximize2 className="w-3 h-3" />
     </button>
   );
 }

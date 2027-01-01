@@ -11,6 +11,7 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  Maximize2,
   Puzzle,
   Search,
   Sparkles,
@@ -32,6 +33,7 @@ import {
   MetadataCandidate,
   STATUS_LABELS,
   getSafeExternalSourceHref,
+  isValidCoverUrl,
   isValidTcdbUrl,
   makeSafeId,
   matchGamePlatform,
@@ -76,6 +78,7 @@ import { dedupeTags, getVaultTagStats } from '../lib/tags';
 import { AutocompleteInput } from './AutocompleteInput';
 import { TagPicker } from './TagPicker';
 import { CoverArtwork } from './CoverArtwork';
+import { CardImageLightbox } from './CardImageLightbox';
 import { ImportMatchModal } from './ImportMatchModal';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
 import { TcdbCompanionSetup } from './TcdbCompanionPanel';
@@ -198,6 +201,7 @@ export function ItemFormModal({
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadingBackCover, setUploadingBackCover] = useState(false);
   const [backCoverUrl, setBackCoverUrl] = useState('');
+  const [lightboxSide, setLightboxSide] = useState<'front' | 'back' | null>(null);
   const [tcdbUrlInput, setTcdbUrlInput] = useState('');
   const [fetchingTcdb, setFetchingTcdb] = useState(false);
   const [showCardBookmarkletPaste, setShowCardBookmarkletPaste] = useState(false);
@@ -288,6 +292,7 @@ export function ItemFormModal({
     setPlatform(typeof initialPlatform === 'string' ? initialPlatform : '');
     const initialBack = initialItem?.customFields?.backCoverUrl;
     setBackCoverUrl(typeof initialBack === 'string' ? initialBack : '');
+    setLightboxSide(null);
     const initialTcdb = initialItem?.customFields?.tcdbUrl;
     setTcdbUrlInput(typeof initialTcdb === 'string' ? initialTcdb : '');
     const initialSeries = initialItem?.customFields?.series;
@@ -1515,7 +1520,24 @@ export function ItemFormModal({
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-medium text-[#98A2B3]">Front</p>
-                  <div className="rounded-lg overflow-hidden border border-[#252B36]">
+                  <div
+                    role={isValidCoverUrl(coverUrl) ? 'button' : undefined}
+                    tabIndex={isValidCoverUrl(coverUrl) ? 0 : undefined}
+                    onClick={() => {
+                      if (isValidCoverUrl(coverUrl)) setLightboxSide('front');
+                    }}
+                    onKeyDown={(e) => {
+                      if (isValidCoverUrl(coverUrl) && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        setLightboxSide('front');
+                      }
+                    }}
+                    title={isValidCoverUrl(coverUrl) ? 'Click to enlarge front image' : undefined}
+                    aria-label={isValidCoverUrl(coverUrl) ? 'Enlarge card front image' : undefined}
+                    className={`group relative rounded-lg overflow-hidden border border-[#252B36] ${
+                      isValidCoverUrl(coverUrl) ? 'hover:border-[#D99B26]/60 cursor-pointer transition-colors' : ''
+                    }`}
+                  >
                     <CoverArtwork
                       title={title || 'Card Front'}
                       creator={creator}
@@ -1523,6 +1545,14 @@ export function ItemFormModal({
                       coverUrl={coverUrl}
                       aspect="portrait"
                     />
+                    {isValidCoverUrl(coverUrl) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1.5 right-1.5 p-1 rounded bg-[#0D0F12]/80 border border-[#252B36] text-[#D99B26] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                      </span>
+                    )}
                   </div>
                   <input
                     ref={coverFileInputRef}
@@ -1567,7 +1597,24 @@ export function ItemFormModal({
 
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-medium text-[#98A2B3]">Back</p>
-                  <div className="rounded-lg overflow-hidden border border-[#252B36]">
+                  <div
+                    role={isValidCoverUrl(backCoverUrl) ? 'button' : undefined}
+                    tabIndex={isValidCoverUrl(backCoverUrl) ? 0 : undefined}
+                    onClick={() => {
+                      if (isValidCoverUrl(backCoverUrl)) setLightboxSide('back');
+                    }}
+                    onKeyDown={(e) => {
+                      if (isValidCoverUrl(backCoverUrl) && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        setLightboxSide('back');
+                      }
+                    }}
+                    title={isValidCoverUrl(backCoverUrl) ? 'Click to enlarge back image' : undefined}
+                    aria-label={isValidCoverUrl(backCoverUrl) ? 'Enlarge card back image' : undefined}
+                    className={`group relative rounded-lg overflow-hidden border border-[#252B36] ${
+                      isValidCoverUrl(backCoverUrl) ? 'hover:border-[#D99B26]/60 cursor-pointer transition-colors' : ''
+                    }`}
+                  >
                     <CoverArtwork
                       title={title ? `${title} (Back)` : 'Card Back'}
                       creator={cardSeries || creator}
@@ -1575,6 +1622,14 @@ export function ItemFormModal({
                       coverUrl={backCoverUrl}
                       aspect="portrait"
                     />
+                    {isValidCoverUrl(backCoverUrl) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1.5 right-1.5 p-1 rounded bg-[#0D0F12]/80 border border-[#252B36] text-[#D99B26] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                      </span>
+                    )}
                   </div>
                   <input
                     ref={backCoverFileInputRef}
@@ -2832,6 +2887,18 @@ export function ItemFormModal({
         }}
         onCancel={() => setPendingMatchPrompt(null)}
       />
+
+      {collectionType === 'cards' && (
+        <CardImageLightbox
+          open={lightboxSide !== null}
+          title={title || 'Card Preview'}
+          subtitle={[cardSeries || creator, releaseYear || ''].filter(Boolean).join(' · ') || undefined}
+          frontUrl={coverUrl}
+          backUrl={backCoverUrl}
+          initialFlipped={lightboxSide === 'back'}
+          onClose={() => setLightboxSide(null)}
+        />
+      )}
     </div>
   );
 }
