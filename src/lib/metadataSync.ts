@@ -83,6 +83,32 @@ export function getCovrPriceUrl(covrPriceId: string): string | undefined {
     : undefined;
 }
 
+/**
+ * Parses either a raw CovrPrice issue slug (e.g. `the-amazing-spider-man-300-regular-marvel-1988`)
+ * or a pasted CovrPrice issue URL (e.g. `https://covrprice.com/issue/.../`).
+ */
+export function parseCovrPriceIdInput(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^[a-z0-9][a-z0-9-]{0,199}$/i.test(s)) {
+    return s.toLowerCase();
+  }
+  try {
+    const parsed = new URL(s);
+    if (/(^|\.)covrprice\.com$/i.test(parsed.hostname)) {
+      const m = parsed.pathname.match(/^\/issue\/([a-z0-9][a-z0-9-]{0,199})(?:\/|$)/i);
+      if (m) return m[1].toLowerCase();
+    }
+  } catch {
+    // Allow forgiving copy-paste without protocol, e.g. "covrprice.com/issue/some-slug/"
+    const embedded = s.match(
+      /^(?:www\.)?covrprice\.com\/issue\/([a-z0-9][a-z0-9-]{0,199})(?:\/|$|\?|#)/i
+    );
+    if (embedded) return embedded[1].toLowerCase();
+  }
+  return '';
+}
+
 export function getItemSourceUrl(item: CollectionItem): string | undefined {
   const raw = item.customFields?.[SOURCE_URL_KEY];
   return typeof raw === 'string' ? getSafeExternalSourceHref(raw) : undefined;
@@ -107,6 +133,7 @@ function labelFromSourceHost(url: string): string {
     const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
     if (host.includes('tcdb.com')) return 'TCDB Source';
     if (host.includes('comicvine.gamespot.com')) return 'Comic Vine Source';
+    if (host.includes('covrprice.com')) return 'CovrPrice Source';
     if (host.includes('amazon.')) return 'Amazon Source';
     if (host.includes('books.google.')) return 'Google Books Source';
     if (host.includes('openlibrary.org')) return 'Open Library Source';

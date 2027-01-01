@@ -46,8 +46,10 @@ import {
   COVRPRICE_ID_KEY,
   METADATA_SYNCED_AT_KEY,
   SOURCE_URL_KEY,
+  getCovrPriceUrl,
   lookupByComicVineId,
   parseComicVineIdInput,
+  parseCovrPriceIdInput,
 } from '../lib/metadataSync';
 import { prepareCoverDataUrl } from '../lib/imageUpload';
 import {
@@ -215,6 +217,7 @@ export function ItemFormModal({
   const [cardSeries, setCardSeries] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
+  const [covrPriceInput, setCovrPriceInput] = useState('');
   const [fetchingComicVine, setFetchingComicVine] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
@@ -311,6 +314,8 @@ export function ItemFormModal({
     );
     const initialCvId = initialItem?.customFields?.[COMIC_VINE_ID_KEY];
     setComicVineInput(typeof initialCvId === 'string' ? initialCvId : '');
+    const initialCpId = initialItem?.customFields?.[COVRPRICE_ID_KEY];
+    setCovrPriceInput(typeof initialCpId === 'string' ? initialCpId : '');
     const initialHasBarcode = Boolean(initialItem?.barcode?.trim());
     setLockedEditionFields({
       barcode: initialHasBarcode,
@@ -570,6 +575,9 @@ export function ItemFormModal({
     }
     if (typeof cf[COMIC_VINE_ID_KEY] === 'string' && cf[COMIC_VINE_ID_KEY]) {
       setComicVineInput((prev) => (prev.trim() ? prev : String(cf[COMIC_VINE_ID_KEY])));
+    }
+    if (typeof cf[COVRPRICE_ID_KEY] === 'string' && cf[COVRPRICE_ID_KEY]) {
+      setCovrPriceInput((prev) => (prev.trim() ? prev : String(cf[COVRPRICE_ID_KEY])));
     }
     setCustomFields((prev) => ({ ...cf, ...prev }));
     if (matched.encryptedPrivateNotes && isEncryptedEnvelope(matched.encryptedPrivateNotes)) {
@@ -1006,7 +1014,9 @@ export function ItemFormModal({
           next[COMIC_VINE_ID_KEY] = imported.externalId;
           setComicVineInput(imported.externalId);
         } else if (imported.provider === 'covrprice') {
-          next[COVRPRICE_ID_KEY] = imported.externalId.trim().toLowerCase();
+          const normalizedCp = imported.externalId.trim().toLowerCase();
+          next[COVRPRICE_ID_KEY] = normalizedCp;
+          setCovrPriceInput(normalizedCp);
         }
       }
       return next;
@@ -1337,6 +1347,17 @@ export function ItemFormModal({
         nextCustomFields[COMIC_VINE_ID_KEY] = parsedCv;
       } else {
         delete nextCustomFields[COMIC_VINE_ID_KEY];
+      }
+      const trimmedCp = covrPriceInput.trim();
+      if (trimmedCp) {
+        const parsedCp = parseCovrPriceIdInput(trimmedCp);
+        if (!parsedCp) {
+          setFeedback('CovrPrice link must be a valid covrprice.com/issue/... URL or issue slug.');
+          return;
+        }
+        nextCustomFields[COVRPRICE_ID_KEY] = parsedCp;
+      } else {
+        delete nextCustomFields[COVRPRICE_ID_KEY];
       }
     }
     if (collectionType === 'games') {
@@ -2177,33 +2198,69 @@ export function ItemFormModal({
             </div>
 
             {collectionType === 'comics' && (
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
-                  Comic Vine ID or URL
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={comicVineInput}
-                    onChange={(e) => setComicVineInput(e.target.value)}
-                    placeholder="e.g. 4000-33282 or paste Comic Vine issue URL"
-                    className="flex-1 min-w-[200px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
-                  />
-                  <button
-                    type="button"
-                    disabled={fetchingComicVine || !comicVineInput.trim()}
-                    onClick={() => void handleFetchComicVineId()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {fetchingComicVine ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
-                    ) : (
-                      <Search className="w-3.5 h-3.5 text-[#D99B26]" />
-                    )}
-                    Fetch by ID
-                  </button>
+              <>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+                    Comic Vine ID or URL
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={comicVineInput}
+                      onChange={(e) => setComicVineInput(e.target.value)}
+                      placeholder="e.g. 4000-33282 or paste Comic Vine issue URL"
+                      className="flex-1 min-w-[200px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                    />
+                    <button
+                      type="button"
+                      disabled={fetchingComicVine || !comicVineInput.trim()}
+                      onClick={() => void handleFetchComicVineId()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {fetchingComicVine ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5 text-[#D99B26]" />
+                      )}
+                      Fetch by ID
+                    </button>
+                  </div>
                 </div>
-              </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#98A2B3] mb-1.5">
+                    CovrPrice URL or ID
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={covrPriceInput}
+                      onChange={(e) => setCovrPriceInput(e.target.value)}
+                      placeholder="https://covrprice.com/issue/... or issue slug"
+                      className="flex-1 min-w-[200px] px-3.5 py-2 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                    />
+                    {(() => {
+                      const parsedCp = parseCovrPriceIdInput(covrPriceInput);
+                      const cpHref = parsedCp ? getCovrPriceUrl(parsedCp) : undefined;
+                      if (!cpHref) return null;
+                      return (
+                        <a
+                          href={cpHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-[#D99B26]" />
+                          Open Page
+                        </a>
+                      );
+                    })()}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#667085]">
+                    Linked separately from Comic Vine so Auto-Importer can match and update valuation from CovrPrice.
+                  </p>
+                </div>
+              </>
             )}
 
             {collectionType === 'cards' && (

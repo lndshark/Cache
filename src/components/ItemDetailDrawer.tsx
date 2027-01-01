@@ -43,6 +43,7 @@ import { decryptString, isEncryptedEnvelope } from '../lib/crypto';
 import {
   BOOK_COVER_SOURCE_LABELS,
   BookCoverSource,
+  COVRPRICE_ID_KEY,
   SOURCE_URL_KEY,
   clearItemSyncFlag,
   getComicVineUrl,
@@ -55,6 +56,7 @@ import {
   lookupMetadataWithBackoff,
   mergeCandidateIntoItem,
   parseComicVineIdInput,
+  parseCovrPriceIdInput,
   resolveItemSourceLink,
   stampItemSynced,
   SyncMergeMode,
@@ -137,6 +139,11 @@ export function ItemDetailDrawer({
   const [syncMsg, setSyncMsg] = useState('');
   const [syncError, setSyncError] = useState('');
   const [comicVineInput, setComicVineInput] = useState('');
+  const [covrPriceEditing, setCovrPriceEditing] = useState(false);
+  const [covrPriceInput, setCovrPriceInput] = useState('');
+  const [covrPriceSaving, setCovrPriceSaving] = useState(false);
+  const [covrPriceError, setCovrPriceError] = useState('');
+  const [covrPriceMsg, setCovrPriceMsg] = useState('');
   const [statusBusy, setStatusBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
@@ -170,6 +177,10 @@ export function ItemDetailDrawer({
     setSyncMsg('');
     setSyncError('');
     setComicVineInput(item ? getItemComicVineId(item) : '');
+    setCovrPriceEditing(false);
+    setCovrPriceInput(item ? getItemCovrPriceId(item) : '');
+    setCovrPriceError('');
+    setCovrPriceMsg('');
     setMarketOpen(false);
     setMarketResult(null);
     setMarketError('');
@@ -283,6 +294,55 @@ export function ItemDetailDrawer({
       }
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleSaveCovrPrice = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!item || !onSyncSave) return;
+    const raw = covrPriceInput.trim();
+    if (!raw) {
+      await handleRemoveCovrPrice();
+      return;
+    }
+    const parsed = parseCovrPriceIdInput(raw);
+    if (!parsed) {
+      setCovrPriceError('Enter a valid covrprice.com/issue/... URL or issue slug.');
+      setCovrPriceMsg('');
+      return;
+    }
+    setCovrPriceSaving(true);
+    setCovrPriceError('');
+    setCovrPriceMsg('');
+    try {
+      const nextCf = { ...(item.customFields || {}), [COVRPRICE_ID_KEY]: parsed };
+      await onSyncSave({ ...item, customFields: nextCf });
+      setCovrPriceInput(parsed);
+      setCovrPriceEditing(false);
+      setCovrPriceMsg('CovrPrice link saved. Open it to pull the latest FMV via Auto-Importer.');
+    } catch {
+      setCovrPriceError('Could not save CovrPrice link.');
+    } finally {
+      setCovrPriceSaving(false);
+    }
+  };
+
+  const handleRemoveCovrPrice = async () => {
+    if (!item || !onSyncSave) return;
+    setCovrPriceSaving(true);
+    setCovrPriceError('');
+    setCovrPriceMsg('');
+    try {
+      const nextCf = { ...(item.customFields || {}) };
+      delete nextCf[COVRPRICE_ID_KEY];
+      await onSyncSave({ ...item, customFields: nextCf });
+      setCovrPriceInput('');
+      setCovrPriceEditing(false);
+      setCovrPriceMsg('CovrPrice link removed.');
+    } catch {
+      setCovrPriceError('Could not remove CovrPrice link.');
+    } finally {
+      setCovrPriceSaving(false);
     }
   };
 
@@ -924,10 +984,23 @@ export function ItemDetailDrawer({
                   <span className="text-[11px] text-[#667085]">
                     {item.collectionType === 'cards'
                       ? 'Live quotes via eBay · Reload from TCDB to update value'
-                      : 'Live quotes via PriceCharting, Discogs & eBay'}
+                      : item.collectionType === 'comics' && covrPriceUrl
+                        ? 'Live quotes via eBay · Open CovrPrice to update FMV'
+                        : 'Live quotes via PriceCharting, Discogs & eBay'}
                   </span>
                 )}
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  {item.collectionType === 'comics' && covrPriceUrl && (
+                    <a
+                      href={covrPriceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#98A2B3] hover:text-[#D99B26] whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      Update via CovrPrice
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  )}
                   <button
                     type="button"
                     disabled={marketLoading}
@@ -1209,22 +1282,108 @@ export function ItemDetailDrawer({
                 </dd>
               </div>
             )}
-            {covrPriceId && (
-              <div>
-                <dt className="text-xs text-[#98A2B3]">CovrPrice ID</dt>
-                <dd className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                  {covrPriceUrl ? (
-                    <a
-                      href={covrPriceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors truncate max-w-full"
+            {(covrPriceId || (item.collectionType === 'comics' && canEdit && onSyncSave)) && (
+              <div className={covrPriceEditing ? 'col-span-2' : undefined}>
+                <dt className="text-xs text-[#98A2B3]">CovrPrice</dt>
+                <dd className="space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    {covrPriceId ? (
+                      covrPriceUrl ? (
+                        <a
+                          href={covrPriceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#D99B26] hover:text-[#E6AC3C] transition-colors truncate max-w-full"
+                        >
+                          <span className="truncate">{covrPriceId}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      ) : (
+                        <span className="text-[#F1F3F5] truncate">{covrPriceId}</span>
+                      )
+                    ) : (
+                      <span className="text-[#667085] font-sans">Not linked</span>
+                    )}
+                    {item.collectionType === 'comics' && canEdit && onSyncSave && !covrPriceEditing && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCovrPriceInput(covrPriceUrl || covrPriceId);
+                          setCovrPriceEditing(true);
+                          setCovrPriceError('');
+                          setCovrPriceMsg('');
+                        }}
+                        className="text-[11px] font-sans text-[#98A2B3] hover:text-[#E6AC3C] underline underline-offset-2 cursor-pointer"
+                      >
+                        {covrPriceId ? 'Change' : 'Add URL'}
+                      </button>
+                    )}
+                  </div>
+
+                  {covrPriceEditing && item.collectionType === 'comics' && canEdit && onSyncSave && (
+                    <form
+                      onSubmit={(e) => void handleSaveCovrPrice(e)}
+                      className="rounded-lg bg-[#151920] border border-[#252B36] p-3 space-y-2"
                     >
-                      <span className="truncate">{covrPriceId}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                  ) : (
-                    <span className="text-[#F1F3F5] truncate">{covrPriceId}</span>
+                      <input
+                        type="text"
+                        value={covrPriceInput}
+                        onChange={(e) => {
+                          setCovrPriceInput(e.target.value);
+                          if (covrPriceError) setCovrPriceError('');
+                        }}
+                        placeholder="https://covrprice.com/issue/... or issue slug"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-xs font-mono text-[#F1F3F5] placeholder:text-[#667085] placeholder:font-sans focus:outline-none focus:border-[#D99B26]"
+                        autoFocus
+                      />
+                      <p className="text-[11px] text-[#667085]">
+                        Paste a CovrPrice issue URL or slug. Open the saved link to update FMV valuation via Auto-Importer.
+                      </p>
+                      {covrPriceError && (
+                        <p className="inline-flex items-center gap-1.5 text-[11px] text-rose-400">
+                          <AlertCircle className="w-3 h-3 shrink-0" />
+                          {covrPriceError}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={covrPriceSaving}
+                          className="px-2.5 py-1 rounded-lg bg-[#D99B26] hover:bg-[#E6AC3C] text-[#0D0F12] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                        >
+                          {covrPriceSaving ? 'Saving...' : 'Save'}
+                        </button>
+                        {covrPriceId && (
+                          <button
+                            type="button"
+                            disabled={covrPriceSaving}
+                            onClick={() => void handleRemoveCovrPrice()}
+                            className="px-2.5 py-1 rounded-lg bg-[#1C212A] border border-[#2C3340] text-[11px] text-rose-300 hover:border-rose-400/50 disabled:opacity-50 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={covrPriceSaving}
+                          onClick={() => {
+                            setCovrPriceEditing(false);
+                            setCovrPriceError('');
+                            setCovrPriceInput(covrPriceId);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[11px] text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {!covrPriceEditing && covrPriceMsg && (
+                    <p className="inline-flex items-center gap-1.5 text-[11px] text-emerald-400 font-sans">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      {covrPriceMsg}
+                    </p>
                   )}
                 </dd>
               </div>
