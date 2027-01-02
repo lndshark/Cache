@@ -15,8 +15,10 @@ import {
   List,
   ListPlus,
   ListChecks,
+  MapPin,
   Monitor,
   Plus,
+  QrCode,
   RotateCw,
   ScanBarcode,
   Search,
@@ -108,6 +110,12 @@ interface CollectionBrowserProps {
     tag: string;
   } | null;
   onConsumedTagNav?: () => void;
+  incomingLocationNav?: {
+    id: number;
+    location: string;
+  } | null;
+  onConsumedLocationNav?: () => void;
+  onOpenLocationQr?: (location: string) => void;
 }
 
 type SortKey = 'newest' | 'title' | 'year_desc' | 'value_desc' | 'purchase_desc' | 'rating_desc';
@@ -144,6 +152,9 @@ export function CollectionBrowser({
   onConsumedMusicNav,
   incomingTagNav,
   onConsumedTagNav,
+  incomingLocationNav,
+  onConsumedLocationNav,
+  onOpenLocationQr,
 }: CollectionBrowserProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ItemStatus | 'loaned'>('all');
@@ -307,6 +318,30 @@ export function CollectionBrowser({
   }, [incomingTagNav, onConsumedTagNav]);
 
   useEffect(() => {
+    if (!incomingLocationNav) return;
+    const rawLoc = incomingLocationNav.location.trim();
+    if (rawLoc) {
+      const lower = rawLoc.toLowerCase();
+      const matched = items.find(
+        (i) => i.location && i.location.trim().toLowerCase() === lower
+      )?.location;
+      setSearch('');
+      setStatusFilter('all');
+      setTypeFilter('all');
+      setConditionFilter('all');
+      setSelectedTagKeys([]);
+      setComicGroupMode('none');
+      setCardGroupMode('none');
+      setGameGroupMode('none');
+      setMusicGroupMode('none');
+      setSeriesGroupMode('none');
+      setLocationFilter(matched || rawLoc);
+      setVisibleCount(PAGE_SIZE);
+    }
+    onConsumedLocationNav?.();
+  }, [incomingLocationNav, items, onConsumedLocationNav]);
+
+  useEffect(() => {
     if (typeFilter !== 'all' && !enabledCollections.includes(typeFilter)) {
       setTypeFilter('all');
     }
@@ -389,7 +424,12 @@ export function CollectionBrowser({
         }
       }
       if (conditionFilter !== 'all' && item.condition !== conditionFilter) return false;
-      if (locationFilter !== 'all' && item.location !== locationFilter) return false;
+      if (
+        locationFilter !== 'all' &&
+        (item.location || '').trim().toLowerCase() !== locationFilter.trim().toLowerCase()
+      ) {
+        return false;
+      }
       if (!itemMatchesTagKeys(item, selectedTagKeys)) return false;
       if (q) {
         const hay = [
@@ -1021,7 +1061,7 @@ export function CollectionBrowser({
             ))}
           </select>
 
-          {locations.length > 0 && (
+          {(locations.length > 0 || locationFilter !== 'all') && (
             <select
               value={locationFilter}
               onChange={(e) => setLocationFilter(e.target.value)}
@@ -1029,6 +1069,10 @@ export function CollectionBrowser({
               className="px-3 py-2 rounded-lg bg-[#151920] border border-[#252B36] text-xs font-medium text-[#F1F3F5] focus:outline-none focus:border-[#D99B26]"
             >
               <option value="all">All Locations</option>
+              {locationFilter !== 'all' &&
+                !locations.some((loc) => loc.toLowerCase() === locationFilter.toLowerCase()) && (
+                  <option value={locationFilter}>{locationFilter}</option>
+                )}
               {locations.map((loc) => (
                 <option key={loc} value={loc}>
                   {loc}
@@ -1319,6 +1363,49 @@ export function CollectionBrowser({
             >
               <X className="w-3.5 h-3.5" />
               Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Storage Location Contents Banner */}
+      {locationFilter !== 'all' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#151920] border border-[#D99B26]/45">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <MapPin className="w-4 h-4 text-[#D99B26] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#F1F3F5] truncate">
+                Storage Location: {locationFilter}
+              </p>
+              <p className="text-[11px] text-[#98A2B3] font-mono tabular-nums">
+                {filteredItems.reduce((sum, i) => sum + (i.quantity || 1), 0).toLocaleString()} item
+                {filteredItems.reduce((sum, i) => sum + (i.quantity || 1), 0) === 1 ? '' : 's'}
+                {' · '}
+                {formatMoney(
+                  filteredItems.reduce((sum, i) => sum + i.currentValue * (i.quantity || 1), 0),
+                  currency
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenLocationQr && (
+              <button
+                type="button"
+                onClick={() => onOpenLocationQr(locationFilter)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#F1F3F5] hover:border-[#D99B26] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5 text-[#D99B26]" />
+                QR Label
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLocationFilter('all')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1C212A] border border-[#2C3340] text-xs font-medium text-[#98A2B3] hover:text-[#F1F3F5] transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              Clear
             </button>
           </div>
         </div>

@@ -4,6 +4,7 @@ import { Camera, CameraOff, Loader2, Search, Sparkles, X } from 'lucide-react';
 import { ALL_COLLECTION_TYPES, COLLECTION_META, CollectionType, MetadataCandidate } from '../types';
 import { CoverArtwork } from './CoverArtwork';
 import { PhotoIdentifyPanel } from './PhotoIdentifyPanel';
+import { parseLocationQrPayload } from '../lib/locationQr';
 
 interface BarcodeScannerModalProps {
   open: boolean;
@@ -12,6 +13,7 @@ interface BarcodeScannerModalProps {
   onClose: () => void;
   onSelectCandidate: (candidate: MetadataCandidate, collectionType: CollectionType) => void;
   onUseManualBarcode: (barcode: string, collectionType: CollectionType) => void;
+  onScanLocation?: (location: string) => void;
 }
 
 export function BarcodeScannerModal({
@@ -21,6 +23,7 @@ export function BarcodeScannerModal({
   onClose,
   onSelectCandidate,
   onUseManualBarcode,
+  onScanLocation,
 }: BarcodeScannerModalProps) {
   const [mode, setMode] = useState<'barcode' | 'photo'>('barcode');
   const [collectionType, setCollectionType] = useState<CollectionType>(defaultType);
@@ -73,6 +76,15 @@ export function BarcodeScannerModal({
     const targetQuery = (queryOverride ?? query).trim();
     if (!targetCode && !targetQuery) return;
 
+    const detectedLocation = parseLocationQrPayload(targetCode || targetQuery);
+    if (detectedLocation && onScanLocation) {
+      await stopCamera();
+      setBarcode('');
+      setQuery('');
+      onScanLocation(detectedLocation);
+      return;
+    }
+
     setLoading(true);
     setLookupError('');
     setResults([]);
@@ -108,12 +120,21 @@ export function BarcodeScannerModal({
         { facingMode: 'environment' },
         {
           fps: 10,
-          qrbox: { width: 260, height: 120 },
+          qrbox: (viewfinderWidth, viewfinderHeight) => {
+            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+            const size = Math.max(160, Math.min(260, Math.floor(minEdge * 0.72)));
+            return { width: size, height: size };
+          },
         },
         async (decodedText) => {
           const clean = decodedText.trim();
-          setBarcode(clean);
+          const detectedLocation = parseLocationQrPayload(clean);
           await stopCamera();
+          if (detectedLocation && onScanLocation) {
+            onScanLocation(detectedLocation);
+            return;
+          }
+          setBarcode(clean);
           await runLookup(clean, '');
         },
         () => {
@@ -145,7 +166,7 @@ export function BarcodeScannerModal({
             </h2>
             <p className="text-sm text-[#98A2B3] mt-0.5">
               {mode === 'barcode'
-                ? 'Scan an ISBN, UPC, or EAN with your camera, or search external catalogs.'
+                ? 'Scan an ISBN, UPC, EAN, or a storage location QR label to view its contents.'
                 : 'No barcode handy? Upload or snap a cover, spine, disc, or label photo.'}
             </p>
           </div>
@@ -238,7 +259,7 @@ export function BarcodeScannerModal({
           )}
           {scanning && (
             <div className="px-4 py-3 flex items-center justify-between border-t border-[#252B36]">
-              <span className="text-xs text-[#98A2B3]">Point camera at barcode…</span>
+              <span className="text-xs text-[#98A2B3]">Point camera at barcode or location QR label…</span>
               <button
                 onClick={stopCamera}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C212A] text-xs font-medium text-[#F1F3F5] hover:bg-[#252B36] cursor-pointer"
@@ -268,7 +289,7 @@ export function BarcodeScannerModal({
             type="text"
             value={barcode}
             onChange={(e) => setBarcode(e.target.value)}
-            placeholder="ISBN / UPC barcode"
+            placeholder="ISBN / UPC / location QR link"
             className="sm:col-span-5 px-3.5 py-2.5 rounded-lg bg-[#0D0F12] border border-[#252B36] text-sm font-mono text-[#F1F3F5] placeholder:text-[#667085] focus:outline-none focus:border-[#D99B26]"
           />
           <input

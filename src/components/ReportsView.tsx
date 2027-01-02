@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, Printer } from 'lucide-react';
+import { Download, Printer, QrCode } from 'lucide-react';
 import {
   ALL_COLLECTION_TYPES,
   COLLECTION_META,
@@ -31,6 +31,8 @@ interface ReportsViewProps {
   onExportCsv: () => void;
   onExportCollectionClzCsv?: (type: CollectionType) => void;
   onExportJson: () => void;
+  onViewLocation?: (location: string) => void;
+  onOpenLocationQr?: (location: string) => void;
 }
 
 export function ReportsView({
@@ -41,6 +43,8 @@ export function ReportsView({
   onExportCsv,
   onExportCollectionClzCsv,
   onExportJson,
+  onViewLocation,
+  onOpenLocationQr,
 }: ReportsViewProps) {
   const populatedTypes = useMemo(() => {
     const types: Array<{ type: CollectionType; label: string; count: number }> = [
@@ -333,19 +337,47 @@ export function ReportsView({
           ) : (
             <table className="w-full text-left text-sm">
               <tbody className="divide-y divide-[#1E232C]">
-                {byLocation.map((row) => (
-                  <tr key={row.location}>
-                    <td className="py-3 px-5">
-                      <p className="font-medium text-[#F1F3F5]">{row.location}</p>
-                      <p className="text-xs text-[#98A2B3] font-mono tabular-nums">
-                        {row.count} item{row.count === 1 ? '' : 's'}
-                      </p>
-                    </td>
-                    <td className="py-3 px-5 text-right font-mono tabular-nums font-medium text-[#F1F3F5] whitespace-nowrap">
-                      {formatMoney(row.value, currency)}
-                    </td>
-                  </tr>
-                ))}
+                {byLocation.map((row) => {
+                  const isRealLoc = row.location !== 'Unassigned';
+                  return (
+                    <tr key={row.location}>
+                      <td className="py-3 px-5">
+                        {isRealLoc && onViewLocation ? (
+                          <button
+                            type="button"
+                            onClick={() => onViewLocation(row.location)}
+                            className="text-left font-medium text-[#F1F3F5] hover:text-[#D99B26] transition-colors cursor-pointer"
+                          >
+                            {row.location}
+                          </button>
+                        ) : (
+                          <p className="font-medium text-[#F1F3F5]">{row.location}</p>
+                        )}
+                        <p className="text-xs text-[#98A2B3] font-mono tabular-nums">
+                          {row.count} item{row.count === 1 ? '' : 's'}
+                        </p>
+                      </td>
+                      <td className="py-3 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          <span className="font-mono tabular-nums font-medium text-[#F1F3F5]">
+                            {formatMoney(row.value, currency)}
+                          </span>
+                          {isRealLoc && onOpenLocationQr && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenLocationQr(row.location)}
+                              title={`Show QR label for ${row.location}`}
+                              aria-label={`Show QR label for ${row.location}`}
+                              className="p-1.5 rounded-md text-[#98A2B3] hover:text-[#D99B26] hover:bg-[#1C212A] transition-colors cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

@@ -16,6 +16,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  QrCode,
   ScanSearch,
   Settings,
   Users,
@@ -114,12 +115,15 @@ import { SalesView } from './components/SalesView';
 import { SellItemsModal, SellSubmissionPayload } from './components/SellItemsModal';
 import { buildSaleRecord } from './lib/sales';
 import { ReportsView } from './components/ReportsView';
+import { LocationsView } from './components/LocationsView';
+import { LocationQrModal } from './components/LocationQrModal';
 import { LocalUsersView } from './components/LocalUsersView';
 import { DatabaseConfigPanel } from './components/DatabaseConfigPanel';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MetadataSyncProvider } from './components/MetadataSyncContext';
 import { BackgroundSyncBar } from './components/BackgroundSyncBar';
+import { clearLocationQueryFromWindowUrl, getLocationFromWindowUrl } from './lib/locationQr';
 
 type RuntimeMode = 'none' | 'sql' | 'browser';
 
@@ -142,6 +146,7 @@ const MGMT_NAV: { id: AppSection; label: string; icon: typeof Users }[] = [
   { id: 'loans', label: 'Loans', icon: ArrowLeftRight },
   { id: 'sales', label: 'Sales', icon: BadgeDollarSign },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'locations', label: 'Locations', icon: QrCode },
   { id: 'family', label: 'Users & Family', icon: Users },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -230,6 +235,14 @@ export default function App() {
     id: number;
     tag: string;
   } | null>(null);
+  const [incomingLocationNav, setIncomingLocationNav] = useState<{
+    id: number;
+    location: string;
+  } | null>(null);
+  const [pendingLocationQr, setPendingLocationQr] = useState<string | null>(() =>
+    getLocationFromWindowUrl()
+  );
+  const [qrModalLocation, setQrModalLocation] = useState<string | null>(null);
   const [checklistRevision, setChecklistRevision] = useState(0);
   const [checklistNotice, setChecklistNotice] = useState('');
 
@@ -269,6 +282,16 @@ export default function App() {
   useEffect(() => {
     runtimeModeRef.current = runtimeMode;
   }, [runtimeMode]);
+
+  // Apply scanned ?location=... deep-link as soon as the vault is unlocked/signed in
+  useEffect(() => {
+    if (runtimeMode === 'none' || !pendingLocationQr) return;
+    const loc = pendingLocationQr;
+    setPendingLocationQr(null);
+    clearLocationQueryFromWindowUrl();
+    setActiveSection('all');
+    setIncomingLocationNav({ id: Date.now(), location: loc });
+  }, [runtimeMode, pendingLocationQr]);
 
   // Origin-locked receiver for 1-click "Send to Cache" from Universal Auto-Importer (Tampermonkey / Chrome Extension)
   useEffect(() => {
@@ -1159,6 +1182,7 @@ export default function App() {
     if (activeSection === 'loans') return 'Loans';
     if (activeSection === 'sales') return 'Sales';
     if (activeSection === 'reports') return 'Reports';
+    if (activeSection === 'locations') return 'Locations & QR';
     if (activeSection === 'family') return isSqlMode ? 'Users & Family' : 'Family Sharing';
     if (activeSection === 'settings') return 'Settings';
     return COLLECTION_META[activeSection].label;
@@ -1338,7 +1362,7 @@ export default function App() {
       onRefreshVault={loadSqlVault}
     >
     <div className="min-h-screen bg-[#0D0F12] text-[#F1F3F5] flex">
-      <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0">
+      <aside className="hidden lg:block w-[248px] shrink-0 h-screen sticky top-0 print:hidden">
         {sidebarContent}
       </aside>
 
@@ -1402,7 +1426,7 @@ export default function App() {
           )}
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto print:p-0 print:max-w-none">
           {!isOnline && (
             <div className="mb-5 flex items-center gap-2 rounded-lg bg-[#D99B26]/10 border border-[#D99B26]/30 px-4 py-2.5 text-xs text-[#E6AC3C]">
               <WifiOff className="w-4 h-4 shrink-0" />
@@ -1457,6 +1481,23 @@ export default function App() {
               onExportCsv={() => exportItemsToCsv(items)}
               onExportCollectionClzCsv={(type) => exportCollectionClzCsv(type, items)}
               onExportJson={() => exportVaultToJson(items, customFieldDefs)}
+              onViewLocation={(loc) => {
+                setActiveSection('all');
+                setIncomingLocationNav({ id: Date.now(), location: loc });
+              }}
+              onOpenLocationQr={(loc) => setQrModalLocation(loc)}
+            />
+          ) : activeSection === 'locations' ? (
+            <LocationsView
+              items={visibleItems}
+              currency={activeCurrency}
+              onViewLocationContents={(loc) => {
+                setActiveSection('all');
+                setIncomingLocationNav({ id: Date.now(), location: loc });
+              }}
+              onOpenLocationQr={(loc) => setQrModalLocation(loc)}
+              onOpenScanner={() => setScannerOpen(true)}
+              suppressPrintSheet={Boolean(qrModalLocation)}
             />
           ) : activeSection === 'family' ? (
             isSqlMode ? (
@@ -1588,6 +1629,9 @@ export default function App() {
               onConsumedMusicNav={() => setIncomingMusicNav(null)}
               incomingTagNav={incomingTagNav}
               onConsumedTagNav={() => setIncomingTagNav(null)}
+              incomingLocationNav={incomingLocationNav}
+              onConsumedLocationNav={() => setIncomingLocationNav(null)}
+              onOpenLocationQr={(loc) => setQrModalLocation(loc)}
             />
           )}
         </main>
@@ -1630,6 +1674,22 @@ export default function App() {
             quantity: 1,
           });
           setFormOpen(true);
+        }}
+        onScanLocation={(loc) => {
+          setScannerOpen(false);
+          setActiveSection('all');
+          setIncomingLocationNav({ id: Date.now(), location: loc });
+        }}
+      />
+
+      <LocationQrModal
+        location={qrModalLocation}
+        items={visibleItems}
+        currency={activeCurrency}
+        onClose={() => setQrModalLocation(null)}
+        onViewContents={(loc) => {
+          setActiveSection('all');
+          setIncomingLocationNav({ id: Date.now(), location: loc });
         }}
       />
 

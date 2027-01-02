@@ -33,6 +33,7 @@ export type AppSection =
   | 'loans'
   | 'sales'
   | 'reports'
+  | 'locations'
   | 'family'
   | 'settings';
 
