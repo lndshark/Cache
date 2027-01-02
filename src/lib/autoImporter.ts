@@ -352,12 +352,65 @@ export function parseAutoImportJson(raw: string): ParsedAutoImportPayload {
       throw new Error('Imported item payload is missing a title.');
     }
 
+    const rawSubtitle = cleanStr(rawItem.subtitle, 240);
+    const cleanedSubtitle =
+      provider === 'covrprice' &&
+      rawSubtitle &&
+      /^(?:s\s*(?:\(\d+\))?|\(\d+\)|variants?\s*(?:\(\d+\)|\d+)?|none|n\/a|na|unknown)$/i.test(
+        rawSubtitle
+      )
+        ? ''
+        : rawSubtitle;
+
+    let cleanedIssueNumber = cleanStr(rawItem.issueNumber, 40);
+    if (provider === 'covrprice' && cleanedIssueNumber) {
+      const strippedIssue = cleanedIssueNumber.replace(/^#\s*/, '').trim();
+      const validIssue =
+        /^(?:-?\d+(?:\.\d+|\/\d+)?[A-Za-z]{0,4}|½|\.\d+[A-Za-z]{0,3}|annual\s*\d+[A-Za-z]{0,3}|special\s*\d+[A-Za-z]{0,3})$/i.test(
+          strippedIssue
+        );
+      cleanedIssueNumber = validIssue ? strippedIssue : '';
+    }
+    const safeSourceUrl = cleanSourceUrl(rawItem.sourceUrl);
+    if (provider === 'covrprice' && !cleanedIssueNumber) {
+      const fromTitle = title.match(
+        /#\s*(-?\d+(?:\.\d+|\/\d+)?[A-Za-z]{0,4}|½|\.\d+[A-Za-z]{0,3})/
+      );
+      if (fromTitle) {
+        cleanedIssueNumber = fromTitle[1];
+      } else {
+        const slugForIssue = extractCovrPriceSlugFromUrl(safeSourceUrl) || cleanStr(rawItem.externalId, 120);
+        if (slugForIssue) {
+          const volMatch = slugForIssue.match(/-vol-\d+-(\d+(?:-5)?[a-z]?)(?:-|$)/i);
+          if (volMatch) {
+            cleanedIssueNumber = volMatch[1].replace(/-5$/, '.5');
+          } else {
+            const parts = slugForIssue.split('-');
+            for (let i = 1; i < parts.length; i++) {
+              const tok = parts[i];
+              if (!/^\d+[a-z]?$/i.test(tok)) continue;
+              if (
+                /^(?:19|20)\d{2}$/.test(tok) &&
+                i + 1 < parts.length &&
+                /^\d{1,4}[a-z]?$/i.test(parts[i + 1]) &&
+                !/^(?:19|20)\d{2}$/.test(parts[i + 1])
+              ) {
+                continue;
+              }
+              cleanedIssueNumber = tok;
+              break;
+            }
+          }
+        }
+      }
+    }
+
     const providerLabel = PROVIDER_LABELS[provider];
     const item: ImportedUniversalItem = {
       provider,
       collectionType,
       title,
-      subtitle: cleanStr(rawItem.subtitle, 240) || undefined,
+      subtitle: cleanedSubtitle || undefined,
       creator: cleanStr(rawItem.creator, 240) || undefined,
       publisher: cleanStr(rawItem.publisher, 180) || undefined,
       releaseYear: cleanYear(rawItem.releaseYear),
@@ -367,13 +420,13 @@ export function parseAutoImportJson(raw: string): ParsedAutoImportPayload {
       style: cleanStr(rawItem.style, 180) || undefined,
       series: cleanStr(rawItem.series, 200) || undefined,
       platform: cleanStr(rawItem.platform, 100) || undefined,
-      issueNumber: cleanStr(rawItem.issueNumber, 40) || undefined,
+      issueNumber: cleanedIssueNumber || undefined,
       volume: cleanStr(rawItem.volume, 40) || undefined,
       rating: cleanRating(rawItem.rating),
       estimatedValue: cleanMoney(rawItem.estimatedValue),
       coverUrl: cleanCoverUrl(rawItem.coverUrl),
       notes: cleanMultiline(rawItem.notes, 2000) || undefined,
-      sourceUrl: cleanSourceUrl(rawItem.sourceUrl),
+      sourceUrl: safeSourceUrl,
       externalId: cleanStr(rawItem.externalId, 120) || undefined,
       externalIdSource: cleanStr(rawItem.externalIdSource, 80) || providerLabel,
       metadataSource: cleanStr(rawItem.metadataSource, 80) || `${providerLabel} Auto-Importer`,

@@ -7,7 +7,7 @@
  * server-side scraping of protected sites like Amazon, IMDb, or CovrPrice.
  */
 
-export const AUTO_IMPORTER_VERSION = '2.4.0';
+export const AUTO_IMPORTER_VERSION = '2.4.1';
 
 export const UNIVERSAL_SITE_MATCH_PATTERNS: readonly string[] = [
   // TCDB (existing card & checklist support)
@@ -665,27 +665,107 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     var slug = slugM ? slugM[1].toLowerCase() : '';
     var bodyText = document.body ? document.body.innerText : '';
 
-    function findLabeled(re) {
+    function findLabeled(labelSrc, valueSrc) {
+      var re = new RegExp('(?:^|\\\\n)\\\\s*(?:' + labelSrc + ')(?:\\\\s*[:\\\\-]\\\\s*|\\\\t+\\\\s*|\\\\s*\\\\n\\\\s*)(' + (valueSrc || '[^\\\\n]{1,120}') + ')', 'i');
       var m = bodyText.match(re);
       return m && m[1] ? m[1].replace(/\\s+/g, ' ').trim() : '';
+    }
+
+    function cleanIssueToken(raw) {
+      var s = String(raw || '').replace(/\\s+/g, ' ').replace(/^#\\s*/, '').replace(/[\\s.,;:]+$/, '').trim();
+      if (!s || s.length > 24) return '';
+      if (/^(?:-?\\d+(?:\\.\\d+|\\/\\d+)?[A-Za-z]{0,4}|½|\\.\\d+[A-Za-z]{0,3})$/.test(s)) return s;
+      var ann = s.match(/^(?:annual|special)\\s*#?\\s*(\\d+[A-Za-z]{0,3})$/i);
+      if (ann) return 'Annual ' + ann[1];
+      return '';
+    }
+
+    function cleanVariantText(raw) {
+      var s = String(raw || '').replace(/\\s+/g, ' ').trim();
+      if (!s || s.length < 2) return '';
+      if (/^s\\s*(?:\\(\\d+\\))?$/i.test(s)) return '';
+      if (/^\\(\\d+\\)$/.test(s)) return '';
+      if (/^variants?\\s*(?:\\(\\d+\\)|\\d+)?$/i.test(s)) return '';
+      if (/^(?:none|n\\/a|na|unknown|see all|view all|load more|more|all|details|info|covers?|issues?|sales?|results?|-+|\\u2014+|\\u2013+)$/i.test(s)) return '';
+      return s;
+    }
+
+    function parseTitleSeriesAndIssue(t) {
+      var cleaned = String(t || '').replace(/\\s*[\\|\\u2014\\-]\\s*CovrPrice.*$/i, '').replace(/\\s+/g, ' ').trim();
+      if (!cleaned) return null;
+      // Handles "Series #300", "Series #300A - Venom", "Series - #300", "Series #1/2", "Series #1 (2022)", "Series #0.5 2nd Print"
+      var m = cleaned.match(/^(.+?)\\s*(?:[-\\u2013\\u2014]\\s*)?#\\s*(-?\\d+(?:\\.\\d+|\\/\\d+)?[A-Za-z]{0,4}|½|\\.\\d+[A-Za-z]{0,3})(?:\\s+([^\\n]*))?$/);
+      if (!m) {
+        m = cleaned.match(/^(.+?)\\s+(?:no\\.?|issue)\\s*#?\\s*(-?\\d+(?:\\.\\d+|\\/\\d+)?[A-Za-z]{0,4}|½)(?:\\s+([^\\n]*))?$/i);
+      }
+      if (!m) return null;
+      var iss = cleanIssueToken(m[2]);
+      if (!iss) return null;
+      var tail = String(m[3] || '').trim();
+      // Strip leading standalone year "(2022)" if present, keep real trailing subtitle/variant
+      tail = tail.replace(/^\\((?:19|20)\\d{2}(?:\\s*[-\\u2013]\\s*(?:(?:19|20)\\d{2}|present)?)?\\)\\s*/i, '').trim();
+      tail = tail.replace(/^[-\\u2013\\u2014:]+\\s*/, '').trim();
+      return {
+        series: m[1].replace(/[\\s\\-\\u2013\\u2014:]+$/, '').trim(),
+        issueNumber: iss,
+        subtitle: cleanVariantText(tail),
+      };
+    }
+
+    function parseSlugSeriesAndIssue(s) {
+      if (!s) return null;
+      // Explicit -vol-N-ISSUE pattern
+      var volM = s.match(/^(.+?)-vol-(\\d+)-(\\d+(?:-5)?[a-z]?)(?:-|$)/i);
+      if (volM) {
+        return {
+          series: volM[1].replace(/-/g, ' ').replace(/\\b\\w/g, function (c) { return c.toUpperCase(); }),
+          volume: volM[2],
+          issueNumber: volM[3].replace(/-5$/, '.5'),
+        };
+      }
+      // Token scan skipping series-year tokens like "batman-2020-89-dc-2020" -> issue "89"
+      var tokens = s.split('-');
+      for (var ti = 1; ti < tokens.length; ti++) {
+        var tok = tokens[ti];
+        if (!/^\\d+[a-z]?$/i.test(tok)) continue;
+        // Skip a 4-digit year if the immediately following token is a plausible issue number
+        if (/^(?:19|20)\\d{2}$/.test(tok) && ti + 1 < tokens.length && /^\\d{1,4}[a-z]?$/i.test(tokens[ti + 1]) && !/^(?:19|20)\\d{2}$/.test(tokens[ti + 1])) {
+          continue;
+        }
+        return {
+          series: tokens.slice(0, ti).join(' ').replace(/\\b\\w/g, function (c) { return c.toUpperCase(); }),
+          volume: '',
+          issueNumber: tok,
+        };
+      }
+      return null;
     }
 
     var h1 = txt(document.querySelector('h1.issue-title, h1.entry-title, main h1, h1'));
     var ogTitle = metaContent('meta[property="og:title"]')
       .replace(/\\s*[\\|\\u2014\\-]\\s*CovrPrice.*$/i, '')
       .trim();
-    var rawTitle = h1 || String(ld.name || '').trim() || ogTitle || '';
+    var docTitle = String(document.title || '')
+      .replace(/\\s*[\\|\\u2014\\-]\\s*CovrPrice.*$/i, '')
+      .trim();
+    var rawTitle = h1 || String(ld.name || '').trim() || ogTitle || docTitle || '';
     var isGenericTitle = !rawTitle || /^covrprice\\b/i.test(rawTitle) || /^loading\\b/i.test(rawTitle);
 
     var series = '';
     var issueNumber = '';
     var volume = '';
     var titleSubtitle = '';
-    var seriesMatch = rawTitle.match(/^(.+?)\\s+#\\s*([A-Za-z0-9./\\-]+)(?:\\s*[-\\u2013\\u2014:]\\s*(.+))?$/);
-    if (seriesMatch) {
-      series = seriesMatch[1].trim();
-      issueNumber = seriesMatch[2].replace(/[\\s.,;:]+$/, '').trim();
-      if (seriesMatch[3]) titleSubtitle = seriesMatch[3].trim();
+    var titleCandidates = [rawTitle, String(ld.name || ''), ogTitle, docTitle];
+    var seriesMatch = null;
+    for (var tc = 0; tc < titleCandidates.length; tc++) {
+      var parsedT = parseTitleSeriesAndIssue(titleCandidates[tc]);
+      if (parsedT) {
+        if (!seriesMatch) seriesMatch = parsedT;
+        if (!series && parsedT.series) series = parsedT.series;
+        if (!issueNumber && parsedT.issueNumber) issueNumber = parsedT.issueNumber;
+        if (!titleSubtitle && parsedT.subtitle) titleSubtitle = parsedT.subtitle;
+        if (series && issueNumber) break;
+      }
     }
     var breadcrumbLinks = Array.prototype.slice.call(
       document.querySelectorAll('.breadcrumb a, nav[aria-label*="breadcrumb" i] a, a[href*="/series/"]')
@@ -699,16 +779,36 @@ export const UNIVERSAL_EXTRACTORS_JS = `
         }
       }
     }
-    if (!issueNumber) {
-      var issueLab = findLabeled(/(?:^|\\n)\\s*Issue(?:\\s*#)?\\s*[:\\-]?\\s*#?([A-Za-z0-9./\\-]{1,20})/i);
-      if (issueLab) issueNumber = issueLab;
+    if (!issueNumber && ld.issueNumber) {
+      issueNumber = cleanIssueToken(ld.issueNumber);
     }
-    if (!series && slug) {
-      var slugParts = slug.match(/^(.+?)(?:-vol-(\\d+))?-(\\d+[a-z]?)(?:-|$)/i);
+    if (!issueNumber) {
+      var issueEl = document.querySelector('.issue-number, .issue-num, [itemprop="issueNumber"], [data-issue-number]');
+      if (issueEl) {
+        issueNumber = cleanIssueToken(issueEl.getAttribute('data-issue-number') || txt(issueEl));
+      }
+    }
+    if (!issueNumber) {
+      var issueLab = findLabeled('Issue\\\\s*#|Issue\\\\s+Number|Issue\\\\s+No\\\\.?|Issue', '#?(-?\\\\d+(?:\\\\.\\\\d+|\\\\/\\\\d+)?[A-Za-z]{0,4}|½|\\\\.\\\\d+[A-Za-z]{0,3})');
+      if (issueLab) issueNumber = cleanIssueToken(issueLab);
+    }
+    if (!issueNumber) {
+      var hashEls = document.querySelectorAll('main h2, main h3, .issue-meta, .issue-header span, .comic-header span');
+      for (var hi = 0; hi < hashEls.length; hi++) {
+        var ht = txt(hashEls[hi]);
+        var hm = ht.match(/^(?:Issue\\s*)?#\\s*(-?\\d+(?:\\.\\d+|\\/\\d+)?[A-Za-z]{0,4}|½)$/i);
+        if (hm) {
+          issueNumber = cleanIssueToken(hm[1]);
+          break;
+        }
+      }
+    }
+    if ((!series || !issueNumber || !volume) && slug) {
+      var slugParts = parseSlugSeriesAndIssue(slug);
       if (slugParts) {
-        series = slugParts[1].replace(/-/g, ' ').replace(/\\b\\w/g, function (c) { return c.toUpperCase(); });
-        if (slugParts[2]) volume = slugParts[2];
-        if (!issueNumber) issueNumber = slugParts[3];
+        if (!series && slugParts.series) series = slugParts.series;
+        if (!volume && slugParts.volume) volume = slugParts.volume;
+        if (!issueNumber && slugParts.issueNumber) issueNumber = cleanIssueToken(slugParts.issueNumber);
       }
     }
     var volInSeries = series.match(/\\b(?:vol\\.?|volume)\\s*(\\d+)\\b/i);
@@ -721,33 +821,35 @@ export const UNIVERSAL_EXTRACTORS_JS = `
       series = series.replace(seriesYearM[0], '').trim();
     }
     if (!volume) {
-      var volLab = findLabeled(/(?:^|\\n)\\s*(?:Vol\\.?|Volume)\\s*[:\\-]?\\s*(\\d{1,3})/i) ||
+      var volLab = findLabeled('Vol\\\\.?|Volume', '(\\\\d{1,3})\\\\b') ||
         (slug.match(/-vol-(\\d+)(?:-|$)/i) ? slug.match(/-vol-(\\d+)(?:-|$)/i)[1] : '');
       if (volLab) volume = volLab;
     }
 
     var publisher = (
       txt(document.querySelector('a[href*="/publisher/"], .publisher a, [itemprop="publisher"]')) ||
-      findLabeled(/(?:^|\\n)\\s*Publisher\\s*[:\\-]?\\s*([^\\n]{2,60})/i)
+      findLabeled('Publisher', '[^\\\\n]{2,60}')
     );
     var coverDateRaw = (
-      findLabeled(/(?:^|\\n)\\s*(?:Cover Date|Release Date|Publication Date|Street Date)\\s*[:\\-]?\\s*([^\\n]{4,40})/i) ||
+      findLabeled('Cover Date|Release Date|Publication Date|Street Date', '[^\\\\n]{4,40}') ||
       String(ld.datePublished || '')
     );
     var releaseYear = cleanYearStr(coverDateRaw) || cleanYearStr(rawTitle) || (seriesYearM ? parseInt(seriesYearM[1], 10) || 0 : 0);
 
     var upcRaw = (
-      findLabeled(/(?:^|\\n)\\s*(?:UPC|Barcode|ISBN)\\s*[:\\-]?\\s*([0-9Xx\\-\\s]{10,24})/i) ||
+      findLabeled('UPC|Barcode|ISBN', '[0-9Xx\\\\-\\\\s]{10,24}') ||
       String(ld.gtin13 || ld.gtin12 || ld.gtin || '')
     );
     var barcode = upcRaw.replace(/[^0-9Xx]/g, '').slice(0, 17);
     if (barcode.length < 10) barcode = '';
 
-    var variantText = (
-      txt(document.querySelector('.variant-description, .variant-title, .issue-subtitle, h2.variant')) ||
-      findLabeled(/(?:^|\\n)\\s*Variant(?:\\s+Description)?\\s*[:\\-]?\\s*([^\\n]{2,120})/i) ||
-      titleSubtitle
+    var domVariant = cleanVariantText(
+      txt(document.querySelector('.variant-description, .variant-title, .issue-subtitle, h2.variant'))
     );
+    var labeledVariant = cleanVariantText(
+      findLabeled('Variant\\\\s+Description|Variant\\\\s+Title|Variant\\\\s+Name|Variant', '[^\\\\n]{2,120}')
+    );
+    var variantText = domVariant || labeledVariant || cleanVariantText(titleSubtitle);
     var formatHint = (rawTitle + ' ' + variantText + ' ' + slug).toLowerCase();
     var format = 'Single Issue';
     if (/facsimile/.test(formatHint)) format = 'Facsimile Edition';
@@ -884,7 +986,7 @@ export const UNIVERSAL_EXTRACTORS_JS = `
     if (metaCover && isLikelyNonCover(metaCover, '', '')) metaCover = '';
     var coverRaw = bestCoverUrl || metaCover || '';
 
-    var keyInfo = findLabeled(/(?:^|\\n)\\s*Key(?:\\s+Info|\\s+Notes|\\s+Issue)?\\s*[:\\-]?\\s*([^\\n]{4,300})/i);
+    var keyInfo = findLabeled('Key\\\\s+Info|Key\\\\s+Notes|Key\\\\s+Issue|Key', '[^\\\\n]{4,300}');
     var desc = String(ld.description || '').trim() ||
       metaContent('meta[property="og:description"]') ||
       metaContent('meta[name="description"]');
