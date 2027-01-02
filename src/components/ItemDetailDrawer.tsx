@@ -11,7 +11,10 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  Minus,
   Pencil,
+  Plus,
+  QrCode,
   RefreshCw,
   RotateCw,
   Tag,
@@ -27,6 +30,7 @@ import {
   CONDITION_LABELS,
   CurrencyCode,
   CustomFieldDef,
+  FIELD_LIMITS,
   LoanRecord,
   MetadataCandidate,
   STATUS_LABELS,
@@ -61,6 +65,7 @@ import {
   stampItemSynced,
   SyncMergeMode,
 } from '../lib/metadataSync';
+import { AutocompleteInput } from './AutocompleteInput';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { CoverArtwork } from './CoverArtwork';
 import { CardImageLightbox } from './CardImageLightbox';
@@ -81,6 +86,7 @@ interface ItemDetailDrawerProps {
   valuationHistory?: ValuationHistoryEntry[];
   valuationHistoryLoading?: boolean;
   loans?: LoanRecord[];
+  locationOptions?: string[];
   onClose: () => void;
   onEdit: (item: CollectionItem) => void;
   onDelete: (item: CollectionItem) => void | Promise<void>;
@@ -100,6 +106,8 @@ interface ItemDetailDrawerProps {
     fromWishlist: boolean
   ) => void;
   onOpenTag?: (tag: string, collectionType: CollectionType, fromWishlist: boolean) => void;
+  onOpenLocation?: (location: string) => void;
+  onOpenLocationQr?: (location: string) => void;
 }
 
 export function ItemDetailDrawer({
@@ -111,6 +119,7 @@ export function ItemDetailDrawer({
   valuationHistory = [],
   valuationHistoryLoading = false,
   loans = [],
+  locationOptions = [],
   onClose,
   onEdit,
   onDelete,
@@ -121,6 +130,8 @@ export function ItemDetailDrawer({
   onOpenSeries,
   onOpenMusicGroup,
   onOpenTag,
+  onOpenLocation,
+  onOpenLocationQr,
 }: ItemDetailDrawerProps) {
   const [decryptedNote, setDecryptedNote] = useState<string>('');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'ok' | 'locked'>('idle');
@@ -147,6 +158,16 @@ export function ItemDetailDrawer({
   const [statusBusy, setStatusBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  // Quick inline Location & Quantity editing state
+  const [locationEditing, setLocationEditing] = useState(false);
+  const [locationInput, setLocationInput] = useState('');
+  const [locationSaving, setLocationSaving] = useState(false);
+  const [locationError, setLocationError] = useState('');
+  const [qtyEditing, setQtyEditing] = useState(false);
+  const [qtyInput, setQtyInput] = useState('1');
+  const [qtyBusy, setQtyBusy] = useState(false);
+  const [qtyError, setQtyError] = useState('');
+
   // Market valuation state
   const [marketOpen, setMarketOpen] = useState(false);
   const [marketLoading, setMarketLoading] = useState(false);
@@ -163,7 +184,16 @@ export function ItemDetailDrawer({
   const [activeTab, setActiveTab] = useState<'details' | 'loans'>('details');
   useEffect(() => {
     setActiveTab('details');
+    setLocationEditing(false);
+    setLocationError('');
+    setQtyEditing(false);
+    setQtyError('');
   }, [item?.id]);
+
+  useEffect(() => {
+    setLocationInput(item?.location || '');
+    setQtyInput(String(Math.max(1, Number(item?.quantity) || 1)));
+  }, [item?.id, item?.location, item?.quantity]);
 
   useEffect(() => {
     setShowLoanForm(false);
@@ -344,6 +374,65 @@ export function ItemDetailDrawer({
     } finally {
       setCovrPriceSaving(false);
     }
+  };
+
+  const handleSaveLocation = async (e?: React.FormEvent, overrideValue?: string) => {
+    e?.preventDefault();
+    if (!item || !onSyncSave) return;
+    const cleaned = String(overrideValue !== undefined ? overrideValue : locationInput)
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, FIELD_LIMITS.location);
+    if (cleaned === (item.location || '').trim()) {
+      setLocationEditing(false);
+      setLocationError('');
+      return;
+    }
+    setLocationSaving(true);
+    setLocationError('');
+    try {
+      await onSyncSave({ ...item, location: cleaned || undefined });
+      setLocationInput(cleaned);
+      setLocationEditing(false);
+    } catch {
+      setLocationError('Could not update storage location.');
+    } finally {
+      setLocationSaving(false);
+    }
+  };
+
+  const handleQuickQuantityUpdate = async (nextRaw: number) => {
+    if (!item || !onSyncSave || qtyBusy) return;
+    const clamped = Math.max(1, Math.min(9999, Math.round(nextRaw)));
+    const current = Math.max(1, Number(item.quantity) || 1);
+    if (clamped === current) {
+      setQtyEditing(false);
+      setQtyInput(String(current));
+      setQtyError('');
+      return;
+    }
+    setQtyBusy(true);
+    setQtyError('');
+    try {
+      await onSyncSave({ ...item, quantity: clamped });
+      setQtyInput(String(clamped));
+      setQtyEditing(false);
+    } catch {
+      setQtyError('Could not update quantity.');
+      setQtyInput(String(current));
+    } finally {
+      setQtyBusy(false);
+    }
+  };
+
+  const handleQuantityFormSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const parsed = Number(qtyInput);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setQtyError('Enter a quantity of at least 1.');
+      return;
+    }
+    await handleQuickQuantityUpdate(parsed);
   };
 
   const handleApplyCandidate = async (candidate: MetadataCandidate) => {
@@ -938,9 +1027,175 @@ export function ItemDetailDrawer({
                 </div>
               );
             })()}
-            <div className="space-y-1">
-              <p className="text-xs text-[#98A2B3]">Location</p>
-              <p className="text-sm text-[#F1F3F5]">{item.location || 'Unassigned'}</p>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-[#98A2B3]">Location</p>
+                {canEdit && onSyncSave && !locationEditing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationInput(item.location || '');
+                      setLocationError('');
+                      setLocationEditing(true);
+                    }}
+                    className="text-[11px] text-[#98A2B3] hover:text-[#E6AC3C] underline underline-offset-2 cursor-pointer"
+                  >
+                    {item.location ? 'Change' : 'Assign'}
+                  </button>
+                )}
+              </div>
+              {locationEditing && canEdit && onSyncSave ? (
+                <form
+                  onSubmit={(e) => void handleSaveLocation(e)}
+                  className="space-y-2 rounded-lg bg-[#151920] border border-[#252B36] p-2.5"
+                >
+                  <AutocompleteInput
+                    value={locationInput}
+                    onChange={(v) => {
+                      setLocationInput(v);
+                      if (locationError) setLocationError('');
+                    }}
+                    options={locationOptions}
+                    placeholder="e.g. Shelf A · Long Box 2"
+                    ariaLabel="Storage Location"
+                    compact
+                    disabled={locationSaving}
+                    maxResults={60}
+                  />
+                  {locationError && (
+                    <p className="text-[11px] text-rose-400">{locationError}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="submit"
+                      disabled={locationSaving}
+                      className="px-2.5 py-1 rounded-md bg-[#D99B26] hover:bg-[#E6AC3C] text-[#0D0F12] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      {locationSaving ? 'Saving…' : 'Save'}
+                    </button>
+                    {item.location && (
+                      <button
+                        type="button"
+                        disabled={locationSaving}
+                        onClick={() => void handleSaveLocation(undefined, '')}
+                        className="px-2 py-1 rounded-md bg-[#1C212A] border border-[#2C3340] text-[11px] text-rose-300 hover:border-rose-400/50 disabled:opacity-50 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={locationSaving}
+                      onClick={() => {
+                        setLocationEditing(false);
+                        setLocationError('');
+                        setLocationInput(item.location || '');
+                      }}
+                      className="px-2 py-1 rounded-md text-[11px] text-[#98A2B3] hover:text-[#F1F3F5] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-center gap-2 min-w-0">
+                  {item.location && onOpenLocation ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLocation(item.location!)}
+                      className="text-sm text-[#D99B26] hover:text-[#E6AC3C] hover:underline underline-offset-2 transition-colors cursor-pointer text-left truncate"
+                    >
+                      {item.location}
+                    </button>
+                  ) : (
+                    <p className={`text-sm truncate ${item.location ? 'text-[#F1F3F5]' : 'text-[#667085]'}`}>
+                      {item.location || 'Unassigned'}
+                    </p>
+                  )}
+                  {item.location && onOpenLocationQr && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLocationQr(item.location!)}
+                      title={`QR label for ${item.location}`}
+                      aria-label={`QR label for ${item.location}`}
+                      className="p-1 rounded text-[#98A2B3] hover:text-[#D99B26] hover:bg-[#1C212A] transition-colors shrink-0 cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs text-[#98A2B3]">Quantity</p>
+              {canEdit && onSyncSave ? (
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#151920] border border-[#252B36] p-0.5">
+                    <button
+                      type="button"
+                      disabled={qtyBusy || (item.quantity || 1) <= 1}
+                      onClick={() => void handleQuickQuantityUpdate((item.quantity || 1) - 1)}
+                      aria-label="Decrease quantity"
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] disabled:opacity-35 disabled:hover:bg-transparent transition-colors cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    {qtyEditing ? (
+                      <form onSubmit={(e) => void handleQuantityFormSubmit(e)} className="inline-flex">
+                        <input
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={qtyInput}
+                          onChange={(e) => {
+                            setQtyInput(e.target.value);
+                            if (qtyError) setQtyError('');
+                          }}
+                          onBlur={() => void handleQuantityFormSubmit()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setQtyEditing(false);
+                              setQtyInput(String(Math.max(1, Number(item.quantity) || 1)));
+                              setQtyError('');
+                            }
+                          }}
+                          aria-label="Quantity"
+                          autoFocus
+                          className="w-14 h-7 px-1.5 text-center rounded bg-[#0D0F12] border border-[#D99B26] font-mono tabular-nums text-xs text-[#F1F3F5] focus:outline-none"
+                        />
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={qtyBusy}
+                        onClick={() => {
+                          setQtyInput(String(Math.max(1, Number(item.quantity) || 1)));
+                          setQtyError('');
+                          setQtyEditing(true);
+                        }}
+                        title="Click to enter exact quantity"
+                        aria-label={`Quantity ${item.quantity || 1}. Click to edit`}
+                        className="min-w-[2.5rem] h-7 px-2 rounded-md font-mono tabular-nums text-xs font-semibold text-[#F1F3F5] hover:bg-[#1C212A] hover:text-[#E6AC3C] transition-colors cursor-pointer inline-flex items-center justify-center"
+                      >
+                        {qtyBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B26]" /> : item.quantity || 1}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={qtyBusy || (item.quantity || 1) >= 9999}
+                      onClick={() => void handleQuickQuantityUpdate((item.quantity || 1) + 1)}
+                      aria-label="Increase quantity"
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-[#98A2B3] hover:text-[#F1F3F5] hover:bg-[#1C212A] disabled:opacity-35 disabled:hover:bg-transparent transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {qtyError && <p className="text-[11px] text-rose-400">{qtyError}</p>}
+                </div>
+              ) : (
+                <p className="text-sm font-mono tabular-nums text-[#F1F3F5]">{item.quantity || 1}</p>
+              )}
             </div>
             {item.barcode && (
               <div className="space-y-1">
@@ -1217,10 +1472,6 @@ export function ItemDetailDrawer({
                   item.genre || '—'
                 )}
               </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-[#98A2B3]">Quantity</dt>
-              <dd className="font-mono tabular-nums text-[#F1F3F5]">{item.quantity}</dd>
             </div>
             <div>
               <dt className="text-xs text-[#98A2B3]">Rating</dt>

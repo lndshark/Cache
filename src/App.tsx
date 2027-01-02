@@ -1165,6 +1165,14 @@ export default function App() {
     [sales]
   );
 
+  const existingLocations = useMemo(
+    () =>
+      Array.from(
+        new Set(items.map((i) => i.location?.trim() || '').filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
+    [items]
+  );
+
   const currentCollectionType: CollectionType =
     (activeSection === 'books' ||
       activeSection === 'movies' ||
@@ -1823,6 +1831,7 @@ export default function App() {
         valuationHistory={selectedItemHistory}
         valuationHistoryLoading={selectedItemHistoryLoading}
         loans={loans}
+        locationOptions={existingLocations}
         onClose={() => setSelectedItem(null)}
         onEdit={(item) => {
           setSelectedItem(null);
@@ -1863,6 +1872,12 @@ export default function App() {
             tag,
           });
         }}
+        onOpenLocation={(loc) => {
+          setSelectedItem(null);
+          setActiveSection('all');
+          setIncomingLocationNav({ id: Date.now(), location: loc });
+        }}
+        onOpenLocationQr={(loc) => setQrModalLocation(loc)}
       />
 
       <SellItemsModal
